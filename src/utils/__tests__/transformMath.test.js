@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { lengthToScale, scaleToLength } from "../transformMath.js";
+import {
+  displayValue,
+  lengthToScale,
+  scaleToLength,
+} from "../transformMath.js";
 
 const S = (x, y, z) => ({ x, y, z });
 
@@ -37,5 +41,26 @@ describe("transformMath", () => {
     expect(lengthToScale(S(1, 1, 1), local, "x", 0, false)).toBe(null);
     expect(lengthToScale(S(1, 1, 1), local, "x", -5, true)).toBe(null);
     expect(lengthToScale(S(1, 1, 1), null, "x", 10, false)).toBe(null);
+  });
+});
+
+describe("displayValue", () => {
+  // The panel's lengths come off float32 mesh vertices: a 108 mm body reads
+  // as 108.00000190734863, which is what the panel used to show.
+  it("shows a length read from float32 vertices as the round number it is", () => {
+    const f32 = new Float32Array([5.4, -5.4]);
+    const mm = (f32[0] - f32[1]) * 10;
+    expect(mm, "the raw reading carries float32 noise").not.toBe(108);
+    expect(displayValue(mm, 4), `raw ${mm}`).toBe(108);
+  });
+
+  it("keeps the digits a user can actually type", () => {
+    expect(displayValue(12.3456, 4)).toBe(12.3456);
+    expect(displayValue(0.1 + 0.2, 4)).toBe(0.3);
+    expect(displayValue(-45.00000000001, 3)).toBe(-45);
+  });
+
+  it("passes a missing value through for the input to show as empty", () => {
+    expect(Number.isNaN(displayValue(NaN, 4))).toBe(true);
   });
 });
