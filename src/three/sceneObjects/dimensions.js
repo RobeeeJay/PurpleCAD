@@ -163,15 +163,14 @@ export function getObjectExtent(itemType, uniformScale) {
 
 // Draw a dimension label as plain coloured text with a thin dark outline for
 // legibility — no filled/bordered background box.
+// Plain text, no outline (the owner's choice): it reads cleanly on the bare
+// viewport, though over a body's faces some axis colours come close to the
+// face's own brightness -- lilac Y on a lit face is 1.4:1 in the dark theme.
 function drawDimText(ctx, W, H, text, cssColor) {
   ctx.clearRect(0, 0, W, H);
   ctx.font = `30px ${MONO_FONT}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.lineJoin = "round";
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = "rgba(12,12,12,0.85)";
-  ctx.strokeText(text, W / 2, H / 2);
   ctx.fillStyle = cssColor;
   ctx.fillText(text, W / 2, H / 2);
 }
