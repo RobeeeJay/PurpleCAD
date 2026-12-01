@@ -16,7 +16,8 @@ import {
   placeDimLabels,
 } from "../sceneObjects.js";
 import { rotationQuaternionForDrag } from "./rotationHandle.js";
-import { axisColorFor, toCssHex } from "../theme.js";
+import { axisColorFor, gizmoHoverColor, toCssHex } from "../theme.js";
+import { requestRender } from "../renderRequest.js";
 
 const axisCss = (axis) =>
   toCssHex(axisColorFor(axis, useStore.getState().theme));
@@ -69,6 +70,35 @@ export function createTransformHandleDrag({
   };
   // For e2e: whether a finger landing at (x, y) would grab a handle.
   controls.handleAt = handleAt;
+
+  // Light up the handle under the cursor so the user sees what a press will
+  // grab. Not called during a drag, so the grabbed handle stays lit until
+  // the next move after release. Returns whether a handle is under (x, y).
+  let hovered = null;
+  const setLit = (mesh, lit) => {
+    const mat = mesh.material;
+    if (mat.userData.baseColor == null)
+      mat.userData.baseColor = mat.color.getHex();
+    const base = mat.userData.baseColor;
+    mat.color.setHex(lit ? gizmoHoverColor(base) : base);
+  };
+  const hoverHandle = (x, y) => {
+    const handleMeshes = handlesRef.current.map((h) => h.mesh);
+    let hit = null;
+    if (handleMeshes.length > 0 && handleAt(x, y)) {
+      hit = raycasterRef.current.intersectObjects(handleMeshes)[0].object;
+    }
+    if (hit === hovered) return hit != null;
+    if (hovered) setLit(hovered, false);
+    if (hit) setLit(hit, true);
+    hovered = hit;
+    requestRender();
+    return hit != null;
+  };
+  controls.hoverHandle = hoverHandle;
+  // For tests: the type of the handle lit now (e.g. "rotX"), or null.
+  controls.hoveredHandle = () =>
+    handlesRef.current.find((h) => h.mesh === hovered)?.type ?? null;
 
   const tryBeginHandleDrag = (e) => {
     // While the change-origin tool is armed, clicks pick an origin — never grab

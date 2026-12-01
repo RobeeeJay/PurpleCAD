@@ -104,6 +104,16 @@ const AXIS = {
 export const axisColorFor = (axis, theme) =>
   AXIS[theme === "light" ? "light" : "dark"][axis];
 
+// A transform-gizmo handle under the cursor: its own colour lifted most of the
+// way to white, so it lights up yet still says which axis it belongs to.
+export const GIZMO_HOVER_MIX = 0.55;
+export function gizmoHoverColor(hex) {
+  return [16, 8, 0].reduce((n, s) => {
+    const c = (hex >> s) & 255;
+    return n | (Math.round(c + (255 - c) * GIZMO_HOVER_MIX) << s);
+  }, 0);
+}
+
 // Navigation cube faces: the dark-theme axis colours scaled toward black so the
 // white face labels stay legible (>= 4.5:1 at rest). The cube carries its own
 // labels, so it is judged against them, not the viewport, and looks the same

@@ -662,7 +662,7 @@ export function attachCameraControls(ctx) {
     clearSketchVisualsFor3D();
 
     if (updateHandleDrag(e)) return;
-
+    controls.hoverHandle(e.clientX, e.clientY);
     onViewHover(e);
   };
 
