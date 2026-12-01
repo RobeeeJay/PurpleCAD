@@ -102,7 +102,7 @@ const RevolveEditDialog = () => {
     color: "var(--text-primary)",
     padding: "6px 8px",
     borderRadius: 3,
-    fontFamily: "monospace",
+    fontFamily: "var(--font-mono)",
     fontSize: 13,
     width: 80,
   });

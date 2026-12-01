@@ -27,7 +27,7 @@ const numStyle = {
   color: "var(--text-primary)",
   padding: "4px 6px",
   borderRadius: 3,
-  fontFamily: "monospace",
+  fontFamily: "var(--font-mono)",
   fontSize: 13,
   textAlign: "right",
 };

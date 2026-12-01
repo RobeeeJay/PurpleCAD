@@ -30,6 +30,29 @@ test("app boots and the toolbar renders", async () => {
   await expect(page.locator(".toolbar")).toBeVisible();
 });
 
+// The app draws with its own Figtree and Roboto Mono, not the OS's fonts --
+// and canvas labels draw once with whatever has loaded, so both must be
+// loaded by the time the app is up (main.jsx waits for them).
+test("the bundled fonts are loaded and in use when the app is up", async () => {
+  const fonts = await page.evaluate(() => ({
+    loaded: [...document.fonts]
+      .filter((f) => f.status === "loaded")
+      .map((f) => f.family.replace(/"/g, "")),
+    ui: getComputedStyle(document.body).fontFamily,
+    mono: getComputedStyle(document.documentElement)
+      .getPropertyValue("--font-mono")
+      .trim(),
+  }));
+  expect(new Set(fonts.loaded), JSON.stringify(fonts)).toEqual(
+    new Set(["Figtree", "Roboto Mono"]),
+  );
+  // A computed font list drops the quotes round a one-word name ("Figtree"
+  // comes back as Figtree), so compare without them.
+  const first = (list) => list.split(",")[0].replace(/["']/g, "").trim();
+  expect(first(fonts.ui), fonts.ui).toBe("Figtree");
+  expect(first(fonts.mono), fonts.mono).toBe("Roboto Mono");
+});
+
 test("every toolbar button and dropdown item has a hover tooltip", async () => {
   const missing = await page.evaluate(
     () =>

@@ -3,6 +3,7 @@ import * as THREE from "three";
 import "../styles/RotationWidget.css";
 import SvgIcon from "./icons/SvgIcon.jsx";
 import { navCubeFaceColor } from "../three/theme.js";
+import { UI_FONT } from "../utils/appFonts.js";
 
 const FACE_CONFIGS = [
   {
@@ -142,7 +143,7 @@ const makeFaceCanvas = (label, bgColor) => {
   ctx.lineWidth = 5;
   ctx.strokeRect(2.5, 2.5, size - 5, size - 5);
   ctx.fillStyle = "#ffffff";
-  ctx.font = "bold 18px sans-serif";
+  ctx.font = `bold 18px ${UI_FONT}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(label, size / 2, size / 2);

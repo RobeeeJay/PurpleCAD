@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { MM_PER_UNIT } from "./sceneObjects/dimensions.js";
+import { MONO_FONT, UI_FONT } from "../utils/appFonts.js";
 import {
   axisColorFor,
   LIGHT_COLOR,
@@ -156,7 +157,7 @@ function makeRulerLabel(text, tier = "coarse", theme) {
   const ctx = canvas.getContext("2d");
   // Match the 2D sketch-mode ruler font: plain (no outline), non-bold
   // monospace in the same ink colour.
-  ctx.font = `${t.fontSize}px monospace`;
+  ctx.font = `${t.fontSize}px ${MONO_FONT}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillStyle = toCssHex(rulerTickColorFor(theme));
@@ -576,7 +577,7 @@ export function createAxisGroup(scene, theme) {
     canvas.height = 64;
     const ctx = canvas.getContext("2d");
     ctx.fillStyle = color;
-    ctx.font = "bold 48px sans-serif";
+    ctx.font = `bold 48px ${UI_FONT}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(text, 32, 32);

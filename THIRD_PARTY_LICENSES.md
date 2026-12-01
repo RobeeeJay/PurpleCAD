@@ -118,8 +118,14 @@ its MIT notice is `native/occ-addon/third_party/meshoptimizer/LICENSE.md`.
 | `src/assets/fonts/optimer_regular.typeface.json` | three.js examples fonts; MgOpen Cosmetica by Magenta Ltd, renamed | MgOpen font licence, as above |
 | `src/assets/fonts/gentilis_regular.typeface.json` | three.js examples fonts; Gentium by SIL International, renamed (Reserved Font Name "Gentium") | SIL Open Font License 1.1 |
 
-Each font's full licence text is embedded in its JSON
-(`original_font_information.license_description`).
+| `src/assets/fonts/figtree-latin*-wght-normal.woff2` | Figtree variable, Latin and Latin Extended subsets, from `@fontsource-variable/figtree` 5.3.0 (https://github.com/erikdkennedy/figtree); the interface font | SIL Open Font License 1.1 (no Reserved Font Name) |
+| `src/assets/fonts/roboto-mono-latin*-wght-normal.woff2` | Roboto Mono variable, Latin and Latin Extended subsets, from `@fontsource-variable/roboto-mono` 5.3.0 (https://github.com/googlefonts/robotomono); numbers and dimensions | SIL Open Font License 1.1 (no Reserved Font Name) |
+
+Each three.js font's full licence text is embedded in its JSON
+(`original_font_information.license_description`). The two `.woff2` fonts'
+licence texts are in `licenses/fonts/`, which the packaged app carries. They
+are vendored files, not npm dependencies: the app has to run offline, and its
+Content Security Policy allows no font host.
 
 ## Bundled into the MCP shim
 
