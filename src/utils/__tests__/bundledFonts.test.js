@@ -14,7 +14,9 @@ function sourceFiles(dir) {
   for (const e of fs.readdirSync(path.join(root, dir), {
     withFileTypes: true,
   })) {
-    const p = path.join(dir, e.name);
+    // posix separators on every OS, so the allow-list below matches on
+    // Windows too (path.join gave "src\\utils\\appFonts.js" there).
+    const p = path.posix.join(dir, e.name);
     if (e.isDirectory()) {
       if (e.name !== "__tests__") out.push(...sourceFiles(p));
     } else if (/\.(js|jsx|css)$/.test(e.name)) out.push(p);
