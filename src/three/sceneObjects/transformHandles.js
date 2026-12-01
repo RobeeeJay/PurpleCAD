@@ -2,6 +2,9 @@
 // frame and dimension sprites used by the transform-edit gizmo.
 
 import * as THREE from "three";
+import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
+import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import {
   HANDLE_CONFIGS,
   MM_PER_UNIT,
@@ -11,25 +14,23 @@ import {
   makeDimSprite,
   placeDimLabels,
 } from "./dimensions.js";
-import {
-  AXIS_X_COLOR,
-  AXIS_Y_COLOR,
-  AXIS_Z_COLOR,
-  toCssHex,
-} from "../theme.js";
+import { axisColorFor, toCssHex } from "../theme.js";
 
 // Fixed gizmo radius (scene units), used for the ring radius (ext + 0.85) and
 // the axis/scale handle offset (ext + 0.5).  Object-size-independent so the
 // widget doesn't grow/shrink as the object is resized.
 const GIZMO_EXT = 1.0;
 
+// Tube radius of the rotation rings; also the size of their click target.
+const RING_TUBE_RADIUS = 0.063;
+
 // Unit-box (±0.5) wireframe whose 12 edges are vertex-coloured by their axis:
-// the 4 X-running edges red, the 4 Y-running green, the 4 Z-running blue.
-function buildAxisColoredBoxEdges() {
+// each set of 4 parallel edges in its axis colour.
+function buildAxisColoredBoxEdges(theme) {
   const s = 0.5;
-  const cX = new THREE.Color(AXIS_X_COLOR);
-  const cY = new THREE.Color(AXIS_Y_COLOR);
-  const cZ = new THREE.Color(AXIS_Z_COLOR);
+  const cX = new THREE.Color(axisColorFor("x", theme));
+  const cY = new THREE.Color(axisColorFor("y", theme));
+  const cZ = new THREE.Color(axisColorFor("z", theme));
   const positions = [];
   const colors = [];
   const edge = (ax, ay, az, bx, by, bz, c) => {
@@ -42,7 +43,7 @@ function buildAxisColoredBoxEdges() {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  return new THREE.LineSegments(
+  const box = new THREE.LineSegments(
     geo,
     new THREE.LineBasicMaterial({
       vertexColors: true,
@@ -51,9 +52,47 @@ function buildAxisColoredBoxEdges() {
       opacity: 0.9,
     }),
   );
+  box.add(buildMeasuredEdges(cX, cY, cZ));
+  return box;
 }
 
-export function buildTransformHandles(selectedId, items, objectsRef) {
+// The three edges the size labels measure, drawn thick so each label reads as
+// belonging to one edge rather than to the four parallel ones. They must match
+// placeDimLabels: X's label sits below the front (y-, z+), Y's at the right
+// front (x+, z+), Z's at the right bottom (x+, y-). A child of the box, so it
+// takes the box's scale and rotation. LineSegments2 because WebGL draws plain
+// lines 1 px wide whatever linewidth says.
+export const MEASURED_EDGE_WIDTH_PX = 3;
+function buildMeasuredEdges(cX, cY, cZ) {
+  const s = 0.5;
+  const geo = new LineSegmentsGeometry();
+  const edges = [
+    [-s, -s, s, s, -s, s], // X: bottom front
+    [s, -s, s, s, s, s], // Y: right front
+    [s, -s, -s, s, -s, s], // Z: bottom right
+  ];
+  geo.setPositions(edges.flat());
+  geo.setColors([cX, cX, cY, cY, cZ, cZ].flatMap((c) => [c.r, c.g, c.b]));
+  const res =
+    typeof window !== "undefined"
+      ? new THREE.Vector2(window.innerWidth, window.innerHeight)
+      : new THREE.Vector2(1280, 720);
+  const line = new LineSegments2(
+    geo,
+    new LineMaterial({
+      vertexColors: true,
+      linewidth: MEASURED_EDGE_WIDTH_PX,
+      depthTest: false,
+      transparent: true,
+      resolution: res,
+    }),
+  );
+  line.renderOrder = 998;
+  line.userData.measuredEdges = true;
+  return line;
+}
+
+export function buildTransformHandles(selectedId, items, objectsRef, theme) {
   const mesh = objectsRef.current[selectedId];
   if (!mesh) return null;
   const item = items.find((i) => i.id === selectedId);
@@ -79,10 +118,10 @@ export function buildTransformHandles(selectedId, items, objectsRef) {
   // for MeshBasicMaterial) draws BEFORE the transparent solid and gets
   // overdrawn by it.  Marking the handle transparent puts it in the
   // same queue, where its renderOrder (998/999) keeps it on top.
-  HANDLE_CONFIGS.forEach(({ type, color, dir }) => {
+  HANDLE_CONFIGS.forEach(({ type, axis, color, dir }) => {
     const geo = new THREE.SphereGeometry(0.24, 12, 12);
     const mat = new THREE.MeshBasicMaterial({
-      color,
+      color: axis ? axisColorFor(axis, theme) : color,
       depthTest: false,
       transparent: true,
     });
@@ -99,11 +138,23 @@ export function buildTransformHandles(selectedId, items, objectsRef) {
 
   const torusRadius = ext + 0.85;
   [
-    { type: "rotX", color: AXIS_X_COLOR, rx: 0, ry: Math.PI / 2, rz: 0 },
-    { type: "rotY", color: AXIS_Y_COLOR, rx: Math.PI / 2, ry: 0, rz: 0 },
-    { type: "rotZ", color: AXIS_Z_COLOR, rx: 0, ry: 0, rz: 0 },
+    {
+      type: "rotX",
+      color: axisColorFor("x", theme),
+      rx: 0,
+      ry: Math.PI / 2,
+      rz: 0,
+    },
+    {
+      type: "rotY",
+      color: axisColorFor("y", theme),
+      rx: Math.PI / 2,
+      ry: 0,
+      rz: 0,
+    },
+    { type: "rotZ", color: axisColorFor("z", theme), rx: 0, ry: 0, rz: 0 },
   ].forEach(({ type, color, rx, ry, rz }) => {
-    const geo = new THREE.TorusGeometry(torusRadius, 0.09, 8, 64);
+    const geo = new THREE.TorusGeometry(torusRadius, RING_TUBE_RADIUS, 8, 64);
     const mat = new THREE.MeshBasicMaterial({
       color,
       depthTest: false,
@@ -119,9 +170,9 @@ export function buildTransformHandles(selectedId, items, objectsRef) {
   });
 
   const dim = getMeshDimensions(mesh);
-  // Colour each unit-box edge by the axis it runs along (X red, Y green, Z blue)
+  // Colour each unit-box edge by the axis it runs along
   // so every dimension of the surrounding box is highlighted in its axis colour.
-  const boxMesh = buildAxisColoredBoxEdges();
+  const boxMesh = buildAxisColoredBoxEdges(theme);
   boxMesh.renderOrder = 998;
   boxMesh.scale.set(dim.w, dim.h, dim.d);
   boxMesh.position.copy(bboxCenter);
@@ -132,9 +183,9 @@ export function buildTransformHandles(selectedId, items, objectsRef) {
   const mmX = Math.round(dim.w * MM_PER_UNIT);
   const mmY = Math.round(dim.h * MM_PER_UNIT);
   const mmZ = Math.round(dim.d * MM_PER_UNIT);
-  const labelX = makeDimSprite(mmX + "mm", toCssHex(AXIS_X_COLOR));
-  const labelY = makeDimSprite(mmY + "mm", toCssHex(AXIS_Y_COLOR));
-  const labelZ = makeDimSprite(mmZ + "mm", toCssHex(AXIS_Z_COLOR));
+  const labelX = makeDimSprite(mmX + "mm", toCssHex(axisColorFor("x", theme)));
+  const labelY = makeDimSprite(mmY + "mm", toCssHex(axisColorFor("y", theme)));
+  const labelZ = makeDimSprite(mmZ + "mm", toCssHex(axisColorFor("z", theme)));
 
   const boundingBox = { boxMesh, labelX, labelY, labelZ };
   placeDimLabels(boundingBox, bboxCenter, dim);

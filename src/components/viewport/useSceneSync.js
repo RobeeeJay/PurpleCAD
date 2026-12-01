@@ -20,6 +20,7 @@ import {
   applyStressDisplay,
 } from "../../three/sceneObjects/stressDisplay.js";
 import { buildSketchUnderlayGroup } from "../../three/sceneObjects/sketchUnderlay.js";
+import { axisColorFor } from "../../three/theme.js";
 import { requestRender } from "../../three/cameraControls/animateLoop.js";
 import {
   updateEmissive,
@@ -108,6 +109,7 @@ export function useSceneSync({
   const booleanCutIds = useStore((s) => s.booleanCutIds);
   const pattern3dTool = useStore((s) => s.pattern3dTool);
   const mirror3dTool = useStore((s) => s.mirror3dTool);
+  const theme = useStore((s) => s.theme);
   // The Emboss tool reuses the extrude-select fills to pick sketch geometry.
   const embossGeomPicking = useStore(
     (s) => s.embossTool?.picking === "geometry",
@@ -165,14 +167,14 @@ export function useSceneSync({
     const center = targetRef.current.clone();
     const SIZE = 4;
     [
-      { name: "XZ", rx: -Math.PI / 2, ry: 0, rz: 0, color: 0x4488ff },
-      { name: "XY", rx: 0, ry: 0, rz: 0, color: 0x44bb44 },
-      { name: "YZ", rx: 0, ry: Math.PI / 2, rz: 0, color: 0xff4444 },
-    ].forEach(({ name, rx, ry, rz, color }) => {
+      { name: "XZ", rx: -Math.PI / 2, ry: 0, rz: 0, axis: "y" },
+      { name: "XY", rx: 0, ry: 0, rz: 0, axis: "z" },
+      { name: "YZ", rx: 0, ry: Math.PI / 2, rz: 0, axis: "x" },
+    ].forEach(({ name, rx, ry, rz, axis }) => {
       const mesh = new THREE.Mesh(
         new THREE.PlaneGeometry(SIZE, SIZE),
         new THREE.MeshBasicMaterial({
-          color,
+          color: axisColorFor(axis, useStore.getState().theme),
           transparent: true,
           opacity: 0.18,
           side: THREE.DoubleSide,
@@ -446,8 +448,11 @@ export function useSceneSync({
       scene.remove(labelX.sprite);
       scene.remove(labelY.sprite);
       scene.remove(labelZ.sprite);
-      boxMesh.geometry.dispose();
-      boxMesh.material.dispose();
+      // The thick measured edges are a child of the box.
+      boxMesh.traverse((o) => {
+        o.geometry?.dispose();
+        o.material?.dispose();
+      });
       labelX.mat.map.dispose();
       labelX.mat.dispose();
       labelY.mat.map.dispose();
@@ -463,7 +468,7 @@ export function useSceneSync({
     // entirely while one of those dialogs is open.
     if (!selectedId || booleanTool || pattern3dTool || mirror3dTool) return;
 
-    const result = buildTransformHandles(selectedId, items, objectsRef);
+    const result = buildTransformHandles(selectedId, items, objectsRef, theme);
     if (!result) return;
 
     const { handles, boundingBox } = result;
@@ -499,8 +504,10 @@ export function useSceneSync({
           sceneRef.current.remove(ly.sprite);
           sceneRef.current.remove(lz.sprite);
         }
-        boxMesh.geometry.dispose();
-        boxMesh.material.dispose();
+        boxMesh.traverse((o) => {
+          o.geometry?.dispose();
+          o.material?.dispose();
+        });
         lx.mat.map.dispose();
         lx.mat.dispose();
         ly.mat.map.dispose();
@@ -517,6 +524,7 @@ export function useSceneSync({
     booleanTool,
     pattern3dTool,
     mirror3dTool,
+    theme,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Sketch mode (top-down view + grid) ───────────────────────────────────

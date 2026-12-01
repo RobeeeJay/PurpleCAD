@@ -19,6 +19,11 @@ import { applyScreenDashes } from "../screenDash.js";
 import { requestRender, takeRenderRequest } from "../renderRequest.js";
 import { placeBesideLabel } from "../sceneObjects/constraintIconSprites.js";
 import {
+  dimLabelOffsets,
+  keepLabelOnScreen,
+  screenConstantScale,
+} from "../sceneObjects/dimensions.js";
+import {
   CROSS_SECTION_PLANE,
   updateCrossSectionPlane,
   crossSectionViewPlane,
@@ -296,30 +301,37 @@ export function createAnimateLoop({
           }
         });
       }
-      // Bounding-box dimension labels (the W/H/D "mm" sprites): sit each on the
-      // midpoint of its axis edge of the (object-oriented) bounding box, held at
-      // a constant on-screen SIZE only.  Restamped every frame; each sprite
+      // Bounding-box dimension labels (the W/H/D "mm" sprites): sit each past
+      // the free end of its measured edge of the (object-oriented) bounding
+      // box, at a constant on-screen size.  Restamped every frame; each sprite
       // caches its authored scale so we multiply not compound.
       if (boundingBoxRef?.current) {
         const bbox = boundingBoxRef.current;
         const center = bbox.boxMesh.position;
         const s = gizmoScale(center);
-        // Sit each dimension label at the midpoint of its axis edge on the
-        // bounding box (X bottom-front, Y front-right, Z bottom-right), nudged
-        // just outward so it hugs the edge.  Only the SIZE is held constant on
-        // screen (scale by s); the position tracks the box, not the gizmo.
-        const hw = bbox.boxMesh.scale.x / 2,
-          hh = bbox.boxMesh.scale.y / 2,
-          hd = bbox.boxMesh.scale.z / 2;
-        const G = 0.3 * s;
-        // Local (box-frame) edge-midpoint offsets, then rotated into the box's
-        // orientation so labels track the edges of a rotated bounding box.
+        // Each label sits past the free end of its thick measured edge
+        // (dimLabelOffsets); the position tracks the box, not the gizmo.  Each
+        // is sized from its OWN view depth, so all three show the same text
+        // size whatever their distance to the camera.  Offsets are in
+        // the box frame, rotated so labels follow a rotated bounding box.
         const q = bbox.boxMesh.quaternion;
-        const edgeOff = [
-          [0, -hh - G, hd + G], // X
-          [hw + G, 0, hd + G], // Y
-          [hw + G, -hh - G, 0], // Z
-        ];
+        // The corner the three measured edges share, in world space.
+        const corner = new THREE.Vector3(
+          bbox.boxMesh.scale.x / 2,
+          -bbox.boxMesh.scale.y / 2,
+          bbox.boxMesh.scale.z / 2,
+        )
+          .applyQuaternion(q)
+          .add(center);
+        const canvasW = renderer.domElement.clientWidth || 1;
+        const canvasH = renderer.domElement.clientHeight || 1;
+        const panelPx = Math.min(LEFT_PANEL_PX, canvasW * 0.8);
+        const edgeOff = dimLabelOffsets(
+          bbox.boxMesh.scale.x / 2,
+          bbox.boxMesh.scale.y / 2,
+          bbox.boxMesh.scale.z / 2,
+          s,
+        );
         [bbox.labelX, bbox.labelY, bbox.labelZ].forEach((label, i) => {
           if (!label?.sprite) return;
           const sp = label.sprite;
@@ -330,10 +342,26 @@ export function createAnimateLoop({
               z: sp.scale.z,
             };
           }
-          const b = sp.userData.baseScale;
-          sp.scale.set(b.x * s, b.y * s, b.z * s);
           const o = edgeOff[i];
           sp.position.set(o[0], o[1], o[2]).applyQuaternion(q).add(center);
+          const b = sp.userData.baseScale;
+          // A long edge zoomed in on runs off the viewport and takes its label
+          // with it: slide the label back along the edge until it fits inside
+          // the visible area (canvas minus the left panel).  Label sizes are
+          // constant on screen: b / REFERENCE_HEIGHT of the canvas height,
+          // with the text about two thirds of the sprite's width.
+          const halfWpx = ((0.65 * b.x) / REFERENCE_HEIGHT) * canvasH * 0.5 + 4;
+          const halfHpx = (b.y / REFERENCE_HEIGHT) * canvasH * 0.5 + 4;
+          sp.position.copy(
+            keepLabelOnScreen(cam, sp.position, corner, {
+              xMin: -1 + (2 * (panelPx + halfWpx)) / canvasW,
+              xMax: 1 - (2 * halfWpx) / canvasW,
+              yMin: -1 + (2 * halfHpx) / canvasH,
+              yMax: 1 - (2 * halfHpx) / canvasH,
+            }),
+          );
+          const k = screenConstantScale(cam, sp.position, REFERENCE_HEIGHT);
+          sp.scale.set(b.x * k, b.y * k, b.z * k);
         });
       }
       // Constraint annotations: keep a constant on-screen size so they don't

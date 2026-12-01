@@ -15,7 +15,7 @@ import {
 } from "../../three/sceneObjects.js";
 import { useStore } from "../../store";
 import { activePrecision } from "../../three/resolution.js";
-import { gridMinorColorFor } from "../../three/theme.js";
+import { axisColorFor, gridMinorColorFor } from "../../three/theme.js";
 import {
   worldPolylineToLocal2D,
   fitProjectedShapes,
@@ -441,14 +441,14 @@ export function useSketchModeEffect({
       makeAxis(
         new THREE.Vector3(-AXIS_HALF, 0, 0),
         new THREE.Vector3(AXIS_HALF, 0, 0),
-        0xff4444,
+        axisColorFor("x", useStore.getState().theme),
       ),
     );
     gridGroup.add(
       makeAxis(
         new THREE.Vector3(0, -AXIS_HALF, 0),
         new THREE.Vector3(0, AXIS_HALF, 0),
-        0x4488ff,
+        axisColorFor("y", useStore.getState().theme),
       ),
     );
 

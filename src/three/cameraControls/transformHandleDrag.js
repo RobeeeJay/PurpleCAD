@@ -16,6 +16,10 @@ import {
   placeDimLabels,
 } from "../sceneObjects.js";
 import { rotationQuaternionForDrag } from "./rotationHandle.js";
+import { axisColorFor, toCssHex } from "../theme.js";
+
+const axisCss = (axis) =>
+  toCssHex(axisColorFor(axis, useStore.getState().theme));
 
 export function createTransformHandleDrag({
   renderer,
@@ -303,9 +307,9 @@ export function createTransformHandleDrag({
         const mmX = Math.round(dim.w * MM_PER_UNIT);
         const mmY = Math.round(dim.h * MM_PER_UNIT);
         const mmZ = Math.round(dim.d * MM_PER_UNIT);
-        redrawDimSprite(bb.labelX, mmX + "mm", "#ff4444");
-        redrawDimSprite(bb.labelY, mmY + "mm", "#4488ff");
-        redrawDimSprite(bb.labelZ, mmZ + "mm", "#44ff44");
+        redrawDimSprite(bb.labelX, mmX + "mm", axisCss("x"));
+        redrawDimSprite(bb.labelY, mmY + "mm", axisCss("y"));
+        redrawDimSprite(bb.labelZ, mmZ + "mm", axisCss("z"));
         placeDimLabels(bb, bboxCenter, dim);
       }
     }
