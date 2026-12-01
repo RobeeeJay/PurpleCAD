@@ -4,6 +4,7 @@
 
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
+import { MONO_FONT } from "../../utils/appFonts.js";
 import { MM_PER_UNIT } from "../../three/sceneObjects.js";
 import { useStore } from "../../store";
 import {
@@ -70,7 +71,7 @@ function drawRulerStrip(
   const startN = Math.floor(lo / minorLocal);
   const endN = Math.ceil(hi / minorLocal);
 
-  ctx.font = "10px monospace";
+  ctx.font = `10px ${MONO_FONT}`;
   ctx.lineWidth = 1;
   for (let n = startN; n <= endN; n++) {
     const localV = n * minorLocal;

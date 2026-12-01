@@ -6,6 +6,7 @@
 // on the shape/region geometry.
 
 import * as THREE from "three";
+import { UI_FONT } from "../../utils/appFonts.js";
 import { addAngleDimensionIcon, addCornerAngleIcon } from "./angleIcons.js";
 import { addCentreConstraintIcon } from "./centreConstraintIcon.js";
 import {
@@ -75,7 +76,7 @@ export function makeDimLabelSprite(
   { theme, isFormula = false, baseW = 0.7, color = null },
 ) {
   const labelText = (isFormula ? "ƒ " : "") + text;
-  const labelFont = "bold 18px sans-serif";
+  const labelFont = `bold 18px ${UI_FONT}`;
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
   ctx.font = labelFont;

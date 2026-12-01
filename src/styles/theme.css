@@ -38,7 +38,12 @@
   --scrollbar-thumb-hover: #555555;
 
   /* Fonts */
-  --font-mono: monospace;
+  /* Bundled (styles/fonts.css); the rest of each stack covers characters
+     outside their Latin ranges. */
+  --font-ui:
+    "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto",
+    "Ubuntu", "Cantarell", "Helvetica Neue", sans-serif;
+  --font-mono: "Roboto Mono", monospace;
   --font-size-2xs: 9px;
   --font-size-xs: 10px;
   --font-size-sm: 11px;

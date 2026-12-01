@@ -5,6 +5,7 @@
 
 import * as THREE from "three";
 import { LIGHT_COLOR } from "../theme.js";
+import { MONO_FONT } from "../../utils/appFonts.js";
 
 export const MM_PER_UNIT = 10;
 
@@ -164,7 +165,7 @@ export function getObjectExtent(itemType, uniformScale) {
 // legibility — no filled/bordered background box.
 function drawDimText(ctx, W, H, text, cssColor) {
   ctx.clearRect(0, 0, W, H);
-  ctx.font = "30px monospace";
+  ctx.font = `30px ${MONO_FONT}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
@@ -288,7 +289,7 @@ export function makeMeasureLabel(text, cssColor) {
   const ctx = canvas.getContext("2d");
   ctx.clearRect(0, 0, W, H);
   ctx.fillStyle = cssColor;
-  ctx.font = "bold 22px monospace";
+  ctx.font = `bold 22px ${MONO_FONT}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(text, W / 2, H / 2);

@@ -69,7 +69,7 @@
 }
 
 .si-id {
-  font-family: monospace;
+  font-family: var(--font-mono);
   color: var(--accent, #6c3fd4);
   font-weight: 600;
 }
@@ -97,7 +97,7 @@
 .si-card-body {
   padding: 8px 12px 12px 30px;
   border-top: 1px solid var(--border-color);
-  font-family: monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
   /* Explicit: this is a readout, so the values must stay full-contrast even
      though the surrounding chrome is muted. */
