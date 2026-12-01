@@ -1,5 +1,6 @@
 import { useStore } from "../../store";
 import ToolbarSection from "./ToolbarSection";
+import ToolbarDropdown from "./ToolbarDropdown";
 import CentreConstraintButton from "./CentreConstraintButton";
 import { nearestAxis } from "../../three/sketchConstraints.js";
 import { openGapDistanceFromSelection } from "../../three/sketchModifyActions.js";
@@ -127,14 +128,16 @@ const ConstrainSection = ({ isSketchMode }) => {
     }
   };
 
-  // Drop-to-ground (3D "Move" group) opens its dialog: pick a face to lay the
-  // body on, or confirm to drop the selection as it stands.
+  // Ground menu (3D "Move" group): Drop to Ground drops the selection straight
+  // down at once; Face to Ground opens its dialog to lay a body on a face.
   const faceToGroundTool = useStore((s) => s.faceToGroundTool);
-  const handleDrop = () => {
-    const s = useStore.getState();
-    if (s.faceToGroundTool) s.cancelFaceToGroundTool();
-    else s.startFaceToGroundTool();
-  };
+  const selectedIds = useStore((s) => s.selectedIds);
+  const canDrop = (selectedIds.length ? selectedIds : [selectedId]).some(
+    (id) => {
+      const it = items.find((i) => i.id === id);
+      return it && it.type !== "sketch";
+    },
+  );
 
   return (
     <ToolbarSection label={isSketchMode ? "Constrain" : "Move"}>
@@ -275,13 +278,36 @@ const ConstrainSection = ({ isSketchMode }) => {
           })()}
         </>
       ) : (
-        <button
-          className={`toolbar-btn ${faceToGroundTool ? "active" : ""}`}
-          title="Drop to ground — pick a face to lay the body on, or drop the selection so its lowest point sits on Z=0"
-          onClick={handleDrop}
-        >
-          <SvgIcon name="move-to-ground" size={20} />
-        </button>
+        <ToolbarDropdown
+          trigger={<SvgIcon name="move-to-ground" size={20} />}
+          title="Ground — Drop to Ground / Face to Ground"
+          triggerActive={!!faceToGroundTool}
+          items={[
+            {
+              key: "drop",
+              label: "Drop to Ground",
+              title:
+                "Drop to Ground — move the selection straight down until its lowest point sits on Z=0",
+              icon: <SvgIcon name="move-to-ground" size={20} />,
+              disabled: !canDrop,
+              onClick: () =>
+                useStore.getState()._cameraControls.dropSelectedToGround(),
+            },
+            {
+              key: "face",
+              label: "Face to Ground",
+              title:
+                "Face to Ground — turn a body so a picked face looks straight down, then drop it onto the ground",
+              icon: <SvgIcon name="face-to-ground" size={20} />,
+              active: !!faceToGroundTool,
+              onClick: () => {
+                const s = useStore.getState();
+                if (s.faceToGroundTool) s.cancelFaceToGroundTool();
+                else s.startFaceToGroundTool();
+              },
+            },
+          ]}
+        />
       )}
       {!isSketchMode && (
         <button

@@ -140,16 +140,39 @@ export const createUiConstructToolsSlice = (set) => ({
       t.picking = which === "A" && !t.b ? "B" : null;
       return { pointToPointTool: t };
     }),
+  // Face to Ground: works on one body. It starts on the selected body when
+  // there is one (straight into the face pick), else asks for a body first.
+  // `picking` is "object", "face" or null.
   startFaceToGroundTool: () =>
-    set({
-      ...TOOL_RESET_PATCH,
-      faceToGroundTool: { picking: true, face: null },
+    set((s) => {
+      const it = s.items.find((i) => i.id === s.selectedId);
+      const itemId = it && it.type !== "sketch" ? it.id : null;
+      return {
+        ...TOOL_RESET_PATCH,
+        faceToGroundTool: {
+          picking: itemId != null ? "face" : "object",
+          itemId,
+          face: null,
+        },
+      };
     }),
   cancelFaceToGroundTool: () => set({ faceToGroundTool: null }),
-  setFaceToGroundPicking: (on) =>
+  setFaceToGroundPicking: (mode) =>
     set((s) =>
       s.faceToGroundTool
-        ? { faceToGroundTool: { ...s.faceToGroundTool, picking: !!on } }
+        ? { faceToGroundTool: { ...s.faceToGroundTool, picking: mode } }
+        : {},
+    ),
+  // A new body becomes the selection too, and drops any face picked on the
+  // old one.
+  setFaceToGroundObject: (itemId) =>
+    set((s) =>
+      s.faceToGroundTool
+        ? {
+            selectedId: itemId,
+            selectedIds: [itemId],
+            faceToGroundTool: { picking: "face", itemId, face: null },
+          }
         : {},
     ),
   setFaceToGroundFace: (itemId, normal, point) =>
@@ -157,7 +180,8 @@ export const createUiConstructToolsSlice = (set) => ({
       s.faceToGroundTool
         ? {
             faceToGroundTool: {
-              picking: false,
+              picking: null,
+              itemId,
               face: { itemId, normal, point },
             },
           }
