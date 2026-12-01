@@ -6,10 +6,11 @@ function fakeCanvas(log) {
   const ctx = new Proxy(
     {},
     {
-      get: (t, k) => (k in t ? t[k] : () => {}),
+      get: (t, k) => (k in t ? t[k] : (...args) => log.push({ call: k, args })),
       set: (t, k, v) => {
         t[k] = v;
         if (k === "font") log.push(v);
+        if (k === "strokeStyle" || k === "lineWidth") log.push({ set: k });
         return true;
       },
     },
@@ -29,8 +30,9 @@ describe("selection size labels", () => {
     const fonts = [];
     globalThis.document = { createElement: () => fakeCanvas(fonts) };
     makeDimSprite("40mm", "#ff6ad5");
-    expect(fonts.length, "no font was set").toBeGreaterThan(0);
-    for (const f of fonts) expect(f, `font "${f}"`).not.toMatch(/bold/);
+    const set = fonts.filter((f) => typeof f === "string");
+    expect(set.length, "no font was set").toBeGreaterThan(0);
+    for (const f of set) expect(f, `font "${f}"`).not.toMatch(/bold/);
   });
 
   // Asked for a third smaller than the 1.5 x 0.46 sprite they were drawn at.
@@ -59,5 +61,18 @@ describe("selection size labels", () => {
       0.35 * 0.67,
       9,
     );
+  });
+
+  // No outline round the text: only the fill is drawn.
+  it("are drawn as plain text with no outline", () => {
+    const log = [];
+    globalThis.document = { createElement: () => fakeCanvas(log) };
+    makeDimSprite("40mm", "#ff6ad5");
+    const calls = log.filter((e) => e.call).map((e) => e.call);
+    expect(calls, "drawing calls").toContain("fillText");
+    expect(
+      log.filter((e) => e.call === "strokeText" || e.set),
+      "outline drawing",
+    ).toEqual([]);
   });
 });
