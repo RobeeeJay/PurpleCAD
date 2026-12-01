@@ -109,6 +109,7 @@ export function useSceneSync({
   const booleanCutIds = useStore((s) => s.booleanCutIds);
   const pattern3dTool = useStore((s) => s.pattern3dTool);
   const mirror3dTool = useStore((s) => s.mirror3dTool);
+  const faceToGroundTool = useStore((s) => s.faceToGroundTool);
   const theme = useStore((s) => s.theme);
   // The Emboss tool reuses the extrude-select fills to pick sketch geometry.
   const embossGeomPicking = useStore(
@@ -465,8 +466,17 @@ export function useSceneSync({
     // Object-picking tools (boolean, 3D pattern, mirror) gather whole objects
     // as their source; the transform gizmo has no meaning there (and its
     // bounding box jumps around as the picked object changes), so suppress it
-    // entirely while one of those dialogs is open.
-    if (!selectedId || booleanTool || pattern3dTool || mirror3dTool) return;
+    // entirely while one of those dialogs is open.  Face to Ground too: its
+    // face pick selects the body, and the gizmo that then appears covers the
+    // faces, so a click meant for a face grabbed a handle instead.
+    if (
+      !selectedId ||
+      booleanTool ||
+      pattern3dTool ||
+      mirror3dTool ||
+      faceToGroundTool
+    )
+      return;
 
     const result = buildTransformHandles(selectedId, items, objectsRef, theme);
     if (!result) return;
@@ -524,6 +534,7 @@ export function useSceneSync({
     booleanTool,
     pattern3dTool,
     mirror3dTool,
+    !!faceToGroundTool,
     theme,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 

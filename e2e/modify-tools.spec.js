@@ -1021,8 +1021,8 @@ test.describe.serial("modify tools through their dialogs", () => {
       }),
       "the clicked body is the tool's body and the selection",
     ).toEqual([70, 70]);
-    // What a press here meets: a gizmo handle appears on the body as soon as
-    // the first click selects it, and a press on one starts a drag instead.
+    // The first click selected the body; its transform gizmo must not come up
+    // over the faces, or the press grabs a handle instead of picking a face.
     const atPress = await page.evaluate(
       ([x, y]) => ({
         handle: window.__store.getState()._cameraControls.handleAt(x, y),
@@ -1030,6 +1030,10 @@ test.describe.serial("modify tools through their dialogs", () => {
       }),
       [centre.x, centre.y],
     );
+    expect(atPress, "what a press on the face meets").toEqual({
+      handle: false,
+      element: "CANVAS",
+    });
     await page.mouse.click(centre.x, centre.y);
     const afterClick = () =>
       page.evaluate(() => {

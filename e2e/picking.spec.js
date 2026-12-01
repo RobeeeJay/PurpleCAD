@@ -269,15 +269,25 @@ test.describe.serial("real raycast picking", () => {
     // Find a pixel over a handle by asking the same hit test a press uses --
     // one the mouse can reach: handleAt raycasts the scene alone, so it also
     // finds handles under a hint or a tool bar, which take the mouse instead.
+    // The gizmo is built at a fixed size and the render loop rescales it to
+    // its on-screen size, so a pixel found before that frame can be off the
+    // handle a frame later: keep only one still on a handle two frames on.
     const findHandle = () =>
-      page.evaluate(() => {
+      page.evaluate(async () => {
+        const frame = () => new Promise((r) => requestAnimationFrame(r));
         const cc = window.__store.getState()._cameraControls;
         const canvas = document.querySelector(".viewport canvas");
         const r = canvas.getBoundingClientRect();
         for (let y = r.top + 10; y < r.bottom - 10; y += 6)
           for (let x = r.left + 260; x < r.right - 10; x += 6)
-            if (cc.handleAt(x, y) && document.elementFromPoint(x, y) === canvas)
-              return { x, y };
+            if (
+              cc.handleAt(x, y) &&
+              document.elementFromPoint(x, y) === canvas
+            ) {
+              await frame();
+              await frame();
+              if (cc.handleAt(x, y)) return { x, y };
+            }
         return null;
       });
     await expect
