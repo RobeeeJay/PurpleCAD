@@ -90,12 +90,45 @@ export const dimConflictColorFor = (theme) => pcad("dimConflict", theme);
 // --- Lighting -----------------------------------------------------------
 export const LIGHT_COLOR = 0xffffff;
 
-// --- Axis colors (X red / Y blue / Z green) -----------------------------
-// Shared by the axis indicator, dimension lines, and rotation handles so
-// every "which axis is this" cue agrees.
-export const AXIS_X_COLOR = 0xff4444;
-export const AXIS_Y_COLOR = 0x4488ff;
-export const AXIS_Z_COLOR = 0x44ff44;
+// --- Axis colors (magenta / lilac / indigo) --------------------------------
+// Shared by the axis indicator, move/rotate handles, the bounding box and its
+// labels, the sketch axes and the sketch-plane picker, so every "which axis is
+// this" cue agrees. Keys are INTERNAL axes: internal y is the user's Z (up)
+// and internal z the user's Y (see utils/axisDisplay.js). The three purples
+// differ mostly in lightness, so each theme gets its own set, each at least
+// 3:1 against that theme's background (axisColors.test.js).
+const AXIS = {
+  dark: { x: 0xff6ad5, y: 0x7b78ff, z: 0xc4a8ff },
+  light: { x: 0xc21f96, y: 0x312ba0, z: 0x8b5cf6 },
+};
+export const axisColorFor = (axis, theme) =>
+  AXIS[theme === "light" ? "light" : "dark"][axis];
+
+// A transform-gizmo handle under the cursor: its own colour lifted most of the
+// way to white, so it lights up yet still says which axis it belongs to.
+export const GIZMO_HOVER_MIX = 0.55;
+export function gizmoHoverColor(hex) {
+  return [16, 8, 0].reduce((n, s) => {
+    const c = (hex >> s) & 255;
+    return n | (Math.round(c + (255 - c) * GIZMO_HOVER_MIX) << s);
+  }, 0);
+}
+
+// Navigation cube faces: the dark-theme axis colours scaled toward black so the
+// white face labels stay legible (>= 4.5:1 at rest). The cube carries its own
+// labels, so it is judged against them, not the viewport, and looks the same
+// in both themes; the light set darkened this far comes out almost black.
+// "near" is the positive face, "far" its opposite.
+const NAV_CUBE_SHADE = { near: 0.6, far: 0.45, nearHover: 0.75, farHover: 0.6 };
+export function navCubeFaceColor(axis, shade) {
+  const c = AXIS.dark[axis];
+  const k = NAV_CUBE_SHADE[shade];
+  const scaled = [16, 8, 0].reduce(
+    (n, s) => n | (Math.round(((c >> s) & 255) * k) << s),
+    0,
+  );
+  return toCssHex(scaled);
+}
 
 // --- Object materials -----------------------------------------------------
 // Fallback used when an object has no recorded original material color.

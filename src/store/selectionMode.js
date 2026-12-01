@@ -16,7 +16,9 @@ function toolSelectionLock(s) {
   if (s.embossTool) return s.embossTool.picking === "faces" ? ["face"] : [];
   // Point-to-Point: pick vertices while a point is armed.
   if (s.pointToPointTool && s.pointToPointTool.picking) return ["point"];
-  if (s.faceToGroundTool && s.faceToGroundTool.picking) return ["face"];
+  // Face to Ground: a body, then one of its faces.
+  if (s.faceToGroundTool?.picking === "object") return ["object"];
+  if (s.faceToGroundTool?.picking === "face") return ["face"];
   // Draft: pick faces (the neutral plane, then the faces to taper).
   if (s.draftTool && s.draftTool.picking) return ["face"];
   // Shell: pick the faces to leave open.

@@ -2,7 +2,12 @@
 // with the body's lowest point on the ground, wherever the body was turned.
 import { describe, it, expect } from "vitest";
 import * as THREE from "three";
-import { faceDownPose, flatFaceNormal, itemPose } from "../faceToGround.js";
+import {
+  faceDownPose,
+  flatEndOf,
+  flatFaceNormal,
+  itemPose,
+} from "../faceToGround.js";
 
 const v = (x, y, z) => new THREE.Vector3(x, y, z);
 
@@ -112,5 +117,86 @@ describe("laying a body on a face", () => {
       rebuilt.distanceTo(position),
       `rebuilt at ${rebuilt.toArray()}`,
     ).toBeLessThan(1e-9);
+  });
+});
+
+describe("flat ends of shader-drawn bodies", () => {
+  const cyl = { radius: 1.5, height: 4 };
+  const cone = { radiusBottom: 2, radiusTop: 0, height: 3 };
+
+  it("takes a click on a cylinder's end as that end, exactly", () => {
+    const end = flatEndOf("cylinder", cyl, v(0.0004, -1, 0), v(0.3, -2, 0.7));
+    expect(end).toEqual({
+      normal: { x: 0, y: -1, z: 0 },
+      point: { x: 0.3, y: -2, z: 0.7 },
+    });
+  });
+
+  // The curved side isn't flat, and the box it is dropped by only touches it
+  // along a line: refuse rather than leave the body floating.
+  it("refuses the curved side", () => {
+    expect(flatEndOf("cylinder", cyl, v(1, 0, 0), v(1.5, 0.4, 0))).toBeNull();
+    expect(flatEndOf("cylinder", cyl, v(0.7, 0.7, 0), v(1, 1, 0))).toBeNull();
+  });
+
+  // The cone's click test is a cylinder of its larger radius, so its pointed
+  // end reports a "cap" that isn't there, and so does a click beyond a
+  // narrow end's rim.
+  it("takes a cone's base but not its point, nor a click outside an end", () => {
+    expect(flatEndOf("cone", cone, v(0, -1, 0), v(1, -1.5, 1))?.normal).toEqual(
+      { x: 0, y: -1, z: 0 },
+    );
+    expect(flatEndOf("cone", cone, v(0, 1, 0), v(0, 1.5, 0))).toBeNull();
+    const frustum = { radiusBottom: 2, radiusTop: 1, height: 3 };
+    expect(
+      flatEndOf("cone", frustum, v(0, 1, 0), v(0.5, 1.5, 0)),
+    ).not.toBeNull();
+    expect(flatEndOf("cone", frustum, v(0, 1, 0), v(1.6, 1.5, 0))).toBeNull();
+  });
+
+  it("has nothing to offer for a sphere or torus", () => {
+    expect(
+      flatEndOf("sphere", { radius: 1 }, v(0, 1, 0), v(0, 1, 0)),
+    ).toBeNull();
+    expect(
+      flatEndOf("torus", { major: 2, minor: 0.5 }, v(0, 1, 0), v(2, 0.5, 0)),
+    ).toBeNull();
+  });
+
+  // The whole point: dropped by its box, a tilted cylinder laid on an end
+  // stands upright with that end exactly on the ground -- measured on the
+  // cylinder's own rims, not on the box.
+  it("lays a tilted cylinder on its end with the end on the ground", () => {
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(2 * cyl.radius, cyl.height, 2 * cyl.radius),
+    );
+    mesh.position.set(4, 6, -1);
+    mesh.rotation.set(0.7, 0.3, -0.5);
+    const end = flatEndOf("cylinder", cyl, v(0, 1, 0), v(0.2, 2, -0.4));
+    const { position, quaternion } = faceDownPose(
+      mesh,
+      v(end.normal.x, end.normal.y, end.normal.z),
+      v(end.point.x, end.point.y, end.point.z),
+    );
+    const axis = v(0, 1, 0).applyQuaternion(quaternion);
+    expect(axis.y, `axis ${axis.toArray()}`).toBeCloseTo(-1, 9);
+
+    const m = new THREE.Matrix4().compose(position, quaternion, v(1, 1, 1));
+    let low = Infinity;
+    let top = -Infinity;
+    for (let k = 0; k < 360; k++) {
+      const a = (k * Math.PI) / 180;
+      for (const y of [-cyl.height / 2, cyl.height / 2]) {
+        const p = v(
+          cyl.radius * Math.cos(a),
+          y,
+          cyl.radius * Math.sin(a),
+        ).applyMatrix4(m);
+        low = Math.min(low, p.y);
+        top = Math.max(top, p.y);
+      }
+    }
+    expect(low, "lowest rim point").toBeCloseTo(0, 9);
+    expect(top, "the other end, one height up").toBeCloseTo(cyl.height, 9);
   });
 });

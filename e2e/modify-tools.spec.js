@@ -790,7 +790,142 @@ test.describe.serial("modify tools through their dialogs", () => {
     await page.getByTitle("Cancel").click();
   });
 
-  test("drop to ground lays a tilted body on the picked face", async () => {
+  test("Drop to Ground drops the selection straight down at once", async () => {
+    await addCube(71, -15);
+    await page.evaluate(() => {
+      const s = window.__store.getState();
+      s.setItemsTransform([{ id: 71, position: { x: -15, y: 6, z: 0 } }]);
+      s.selectItem(71);
+    });
+    // The mesh's lowest and its x, read off what is drawn.
+    const placed = () =>
+      page.evaluate(() => {
+        const d = window.__store.getState()._cameraControls.meshWorldData(71);
+        const m = d.matrix;
+        let low = Infinity;
+        for (let i = 0; i < d.positions.length; i += 3) {
+          const [x, y, z] = [
+            d.positions[i],
+            d.positions[i + 1],
+            d.positions[i + 2],
+          ];
+          const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+          low = Math.min(low, (m[1] * x + m[5] * y + m[9] * z + m[13]) / w);
+        }
+        return { low, x: m[12] };
+      });
+    await expect.poll(async () => (await placed()).low).toBeGreaterThan(1);
+    const before = await placed();
+
+    await page.getByTitle(/^Ground —/).click();
+    await page.getByTitle(/^Drop to Ground/).click();
+    await expect.poll(async () => (await placed()).low).toBeCloseTo(0, 6);
+    expect((await placed()).x, "no sideways move").toBeCloseTo(before.x, 9);
+    expect(
+      await page.evaluate(() => window.__store.getState().history.at(-1).label),
+    ).toBe("Moved");
+    expect(
+      await page.evaluate(() => window.__store.getState().faceToGroundTool),
+      "no dialog for the plain drop",
+    ).toBeNull();
+  });
+
+  // A cylinder is drawn by a shader inside a box, so its faces aren't mesh
+  // triangles: an end is taken from the click test's own normal, and the
+  // curved side is refused rather than dropped by the box's corner.
+  test("Face to Ground lays a cylinder on its flat end, not its side", async () => {
+    await page.evaluate(() => {
+      const s = window.__store.getState();
+      s.addItem({
+        id: 72,
+        name: "Cylinder 72",
+        type: "cylinder",
+        children: [],
+        position: { x: -25, y: 5, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+      });
+      s.selectItem(72);
+    });
+    await page.getByTitle(/^Ground —/).click();
+    await page.getByTitle(/^Face to Ground/).click();
+    await expect(
+      page.getByText("Click the face to lay on the ground"),
+    ).toBeVisible();
+    await page.evaluate(() =>
+      window.__store.getState()._cameraControls.frameObject(72),
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__store.getState()._cameraControls.isCameraAnimating(),
+        ),
+      )
+      .toBe(false);
+    // On screen: a point of the curved side facing the camera (radius 1),
+    // and the centre of the top end (height 2).
+    const { side, top } = await page.evaluate(() => {
+      const cc = window.__store.getState()._cameraControls;
+      const cam = cc.getCameraPosition();
+      const dx = cam.x + 25,
+        dz = cam.z;
+      const k = 1 / Math.hypot(dx, dz);
+      return {
+        side: cc.worldToScreen(-25 + 0.98 * dx * k, 4.5, 0.98 * dz * k),
+        top: cc.worldToScreen(-25, 6, 0),
+      };
+    });
+
+    await page.mouse.click(side.x, side.y);
+    await expect
+      .poll(() => page.evaluate(() => window.__store.getState().notification))
+      .toContain("only on a flat end");
+    expect(
+      await page.evaluate(
+        () => window.__store.getState().faceToGroundTool.face,
+      ),
+      "no face from the curved side",
+    ).toBeNull();
+
+    expect(
+      await page.evaluate(
+        () => window.__store.getState().faceToGroundTool.picking,
+      ),
+      "a refused click leaves the face pick on",
+    ).toBe("face");
+    await page.mouse.click(top.x, top.y);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.__store.getState().faceToGroundTool?.face?.normal,
+        ),
+      )
+      .toEqual({ x: 0, y: 1, z: 0 });
+    await page.getByTitle("Lay the body on the face").click();
+
+    // Upside down, resting on the end that was on top.
+    const pose = await page.evaluate(() => {
+      const d = window.__store.getState()._cameraControls.meshWorldData(72);
+      const m = d.matrix;
+      let low = Infinity;
+      for (let i = 0; i < d.positions.length; i += 3) {
+        const [x, y, z] = [
+          d.positions[i],
+          d.positions[i + 1],
+          d.positions[i + 2],
+        ];
+        low = Math.min(low, m[1] * x + m[5] * y + m[9] * z + m[13]);
+      }
+      return { low, axisY: m[5] / Math.hypot(m[4], m[5], m[6]) };
+    });
+    expect(pose.axisY, "the cylinder's axis points down").toBeCloseTo(-1, 6);
+    expect(pose.low, "its end on the ground").toBeCloseTo(0, 6);
+    expect(
+      await page.evaluate(() => window.__store.getState().history.at(-1).label),
+    ).toBe("Laid on face");
+  });
+
+  test("Face to Ground lays a tilted body on the picked face", async () => {
     // Where the cube's +Y face looks, and how low the body reaches, read off
     // the mesh on screen -- which is what the preview moves.
     const pose = () =>
@@ -820,6 +955,10 @@ test.describe.serial("modify tools through their dialogs", () => {
         );
       return min;
     };
+    const openFaceToGround = async () => {
+      await page.getByTitle(/^Ground —/).click();
+      await page.getByTitle(/^Face to Ground/).click();
+    };
     const seedFace = () =>
       page.evaluate(() =>
         window.__store
@@ -845,10 +984,77 @@ test.describe.serial("modify tools through their dialogs", () => {
       () => window.__store.getState().history.length,
     );
 
-    await page.getByTitle(/^Drop to ground/).click();
+    // Face to Ground is the second entry of the Move group's Ground menu.
+    // Nothing is selected, so it asks for a body first, and the face pick
+    // and Confirm wait for one.
+    await page.evaluate(() => window.__store.getState().selectItem(null));
+    await openFaceToGround();
+    await expect(
+      page.getByText("Click the body to lay on the ground"),
+    ).toBeVisible();
+    await expect(page.getByTitle("Select an object first")).toBeDisabled();
+    await expect(page.getByTitle("Select a face first")).toBeDisabled();
+
+    // Real clicks on the body: the first takes the body, the second a face
+    // of it.
+    await page.evaluate(() =>
+      window.__store.getState()._cameraControls.frameObject(70),
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__store.getState()._cameraControls.isCameraAnimating(),
+        ),
+      )
+      .toBe(false);
+    const centre = await page.evaluate(() =>
+      window.__store.getState()._cameraControls.worldToScreen(15, 3, 0),
+    );
+    await page.mouse.click(centre.x, centre.y);
     await expect(
       page.getByText("Click the face to lay on the ground"),
     ).toBeVisible();
+    expect(
+      await page.evaluate(() => {
+        const s = window.__store.getState();
+        return [s.faceToGroundTool.itemId, s.selectedId];
+      }),
+      "the clicked body is the tool's body and the selection",
+    ).toEqual([70, 70]);
+    // The first click selected the body; its transform gizmo must not come up
+    // over the faces, or the press grabs a handle instead of picking a face.
+    const atPress = await page.evaluate(
+      ([x, y]) => ({
+        handle: window.__store.getState()._cameraControls.handleAt(x, y),
+        element: document.elementFromPoint(x, y)?.tagName,
+      }),
+      [centre.x, centre.y],
+    );
+    expect(atPress, "what a press on the face meets").toEqual({
+      handle: false,
+      element: "CANVAS",
+    });
+    await page.mouse.click(centre.x, centre.y);
+    const afterClick = () =>
+      page.evaluate(() => {
+        const s = window.__store.getState();
+        return JSON.stringify({
+          tool: s.faceToGroundTool,
+          note: s.notification,
+          rotation: s.items.find((i) => i.id === 70)?.rotation,
+        });
+      });
+    await expect(
+      page.getByText("Confirm to lay the body on this face"),
+      `at the press: ${JSON.stringify(atPress)}; after: ${await afterClick()}`,
+    ).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => window.__store.getState().faceToGroundTool.face?.itemId,
+      ),
+    ).toBe(70);
+
+    // From here a known face (+Y) so the pose can be checked exactly.
     await seedFace();
     // The preview turns the real mesh but leaves the model alone.
     await expect.poll(async () => faceY(await pose())).toBeCloseTo(-1, 6);
@@ -862,7 +1068,7 @@ test.describe.serial("modify tools through their dialogs", () => {
     await page.getByTitle("Cancel").click();
     await expect.poll(async () => faceY(await pose())).not.toBeCloseTo(-1, 2);
 
-    await page.getByTitle(/^Drop to ground/).click();
+    await openFaceToGround();
     await seedFace();
     await page.getByTitle("Lay the body on the face").click();
     await expect(

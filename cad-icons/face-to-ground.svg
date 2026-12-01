@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <line stroke="#D4A33F" fill="none" stroke-width="1.5" stroke-linecap="square" x1="2" y1="21" x2="22" y2="21" />
+  <line stroke="#D4A33F" fill="none" stroke-width="1" x1="4" y1="22.5" x2="7" y2="21" />
+  <line stroke="#D4A33F" fill="none" stroke-width="1" x1="9" y1="22.5" x2="12" y2="21" />
+  <line stroke="#D4A33F" fill="none" stroke-width="1" x1="14" y1="22.5" x2="17" y2="21" />
+  <line stroke="#D4A33F" fill="none" stroke-width="1" x1="19" y1="22.5" x2="22" y2="21" />
+  <polygon stroke="#c4c2b8" fill="none" stroke-width="1.5" stroke-linejoin="miter" points="12,4 18,7.5 15,13 9,9.5" />
+  <polygon stroke="#6C3FD4" fill="#6C3FD4" fill-opacity="0.45" stroke-width="1.5" stroke-linejoin="miter" points="9,9.5 15,13 13,16.5 7,13" />
+  <polyline stroke="#c4c2b8" fill="none" stroke-width="1.5" stroke-linejoin="miter" points="12,4 10,7.5 9,9.5" />
+  <path stroke="#6C3FD4" fill="none" stroke-width="1.5" d="M 4.5 9 A 7 7 0 0 0 5 17" />
+  <polygon fill="#6C3FD4" points="5.6,19.2 3.4,16.6 6.8,16.4" />
+</svg>

@@ -4,12 +4,7 @@
 // can pull from here without creating cycles.
 
 import * as THREE from "three";
-import {
-  AXIS_X_COLOR,
-  AXIS_Y_COLOR,
-  AXIS_Z_COLOR,
-  LIGHT_COLOR,
-} from "../theme.js";
+import { LIGHT_COLOR } from "../theme.js";
 
 export const MM_PER_UNIT = 10;
 
@@ -31,9 +26,9 @@ export function snapUnitToIntervalMm(value, intervalMm) {
 export const DISPLAY_PRECISION_MM = 0.01;
 
 export const HANDLE_CONFIGS = [
-  { type: "axisX", color: AXIS_X_COLOR, dir: new THREE.Vector3(1, 0, 0) },
-  { type: "axisY", color: AXIS_Y_COLOR, dir: new THREE.Vector3(0, 1, 0) },
-  { type: "axisZ", color: AXIS_Z_COLOR, dir: new THREE.Vector3(0, 0, 1) },
+  { type: "axisX", axis: "x", dir: new THREE.Vector3(1, 0, 0) },
+  { type: "axisY", axis: "y", dir: new THREE.Vector3(0, 1, 0) },
+  { type: "axisZ", axis: "z", dir: new THREE.Vector3(0, 0, 1) },
   {
     type: "scale",
     color: LIGHT_COLOR,
@@ -169,7 +164,7 @@ export function getObjectExtent(itemType, uniformScale) {
 // legibility — no filled/bordered background box.
 function drawDimText(ctx, W, H, text, cssColor) {
   ctx.clearRect(0, 0, W, H);
-  ctx.font = "bold 30px monospace";
+  ctx.font = "30px monospace";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
@@ -206,20 +201,82 @@ export function redrawDimSprite(dimObj, text, cssColor) {
   mat.map.needsUpdate = true;
 }
 
-// Sit each label at the MIDPOINT of the matching-colour bounding-box edge: the
-// X label on a bottom-front X edge, Y on a front-right vertical edge, Z on a
-// bottom-right edge — so it reads as the length of that edge.
+// Box-frame offsets of the X, Y and Z size labels from the box centre. The
+// three thick measured edges meet at the bottom-front-right corner, so each
+// label sits just past its edge's FREE end -- X beyond the left end, Y above
+// the top, Z beyond the back -- where none can crowd another. The gap is about
+// half the label's text width (half its height for Y, which sits above its
+// edge) times the on-screen scale `s`, so the text clears the line's end.
+export function dimLabelOffsets(hw, hh, hd, s = 1) {
+  const along = 0.55 * s,
+    above = 0.35 * s;
+  return [
+    [-hw - along, -hh, hd], // X
+    [hw, hh + above, hd], // Y
+    [hw, -hh, -hd - along], // Z
+  ];
+}
+
+// Scale factor that keeps a sprite the same size on screen wherever it is: a
+// perspective camera shows 2 d tan(fov/2) of world height at VIEW DEPTH d
+// (along the camera's forward axis, not the straight-line distance, which
+// grows toward the screen edges), an orthographic one the same everywhere.
+const _fwd = new THREE.Vector3();
+export function screenConstantScale(camera, worldPos, referenceHeight) {
+  if (camera.isOrthographicCamera) {
+    return (camera.top - camera.bottom) / camera.zoom / referenceHeight;
+  }
+  camera.getWorldDirection(_fwd);
+  const depth = _fwd.dot(worldPos.clone().sub(camera.position));
+  return (2 * depth * Math.tan((camera.fov * Math.PI) / 360)) / referenceHeight;
+}
+
+// Where to draw a label that belongs at `preferred` on the line running back
+// to `anchor`, so that it stays on screen: `preferred` itself when it is inside
+// `rect` (NDC bounds, already shrunk by the label's half size), else the point
+// of the line nearest `preferred` that is -- so a size label slides back along
+// its edge when the edge runs off the viewport. A line with no point on screen
+// keeps `preferred`. Sampled, then bisected, because a perspective projection
+// is not linear along the line; points behind the camera don't count.
+const _p = new THREE.Vector3();
+function onScreen(camera, p, rect) {
+  if (!camera.isOrthographicCamera) {
+    camera.getWorldDirection(_fwd);
+    if (_fwd.dot(_p.copy(p).sub(camera.position)) <= camera.near) return false;
+  }
+  _p.copy(p).project(camera);
+  return (
+    _p.x >= rect.xMin &&
+    _p.x <= rect.xMax &&
+    _p.y >= rect.yMin &&
+    _p.y <= rect.yMax
+  );
+}
+export function keepLabelOnScreen(camera, preferred, anchor, rect) {
+  if (onScreen(camera, preferred, rect)) return preferred.clone();
+  const at = (t) => preferred.clone().lerp(anchor, t);
+  const STEPS = 64;
+  for (let i = 1; i <= STEPS; i++) {
+    if (!onScreen(camera, at(i / STEPS), rect)) continue;
+    let lo = (i - 1) / STEPS,
+      hi = i / STEPS;
+    for (let j = 0; j < 20; j++) {
+      const mid = (lo + hi) / 2;
+      if (onScreen(camera, at(mid), rect)) hi = mid;
+      else lo = mid;
+    }
+    return at(hi);
+  }
+  return preferred.clone();
+}
+
 export function placeDimLabels(boundingBox, pos, dim) {
   const { labelX, labelY, labelZ } = boundingBox;
-  const hw = dim.w / 2,
-    hh = dim.h / 2,
-    hd = dim.d / 2;
-  // Centre each label on its axis edge, nudged just outward (along the two
-  // perpendicular axes) so it sits against the edge instead of over the box.
-  const G = 0.35;
-  labelX.sprite.position.set(pos.x, pos.y - hh - G, pos.z + hd + G);
-  labelY.sprite.position.set(pos.x + hw + G, pos.y, pos.z + hd + G);
-  labelZ.sprite.position.set(pos.x + hw + G, pos.y - hh - G, pos.z);
+  const off = dimLabelOffsets(dim.w / 2, dim.h / 2, dim.d / 2);
+  [labelX, labelY, labelZ].forEach((label, i) => {
+    const [x, y, z] = off[i];
+    label.sprite.position.set(pos.x + x, pos.y + y, pos.z + z);
+  });
 }
 
 export function makeMeasureLabel(text, cssColor) {

@@ -250,4 +250,88 @@ test.describe.serial("real raycast picking", () => {
     expect(edgePicks, "clicks that picked an edge").toBeGreaterThan(0);
     expect(longest, "segments in the longest edge picked").toBeGreaterThan(8);
   });
+
+  // Pointing at a gizmo handle -- a move or scale knob, or a rotation ring --
+  // lights it, so the user sees what a press will grab. Driven through the
+  // real mouse handler: the hover call lives in onMouseMove.
+  test("the gizmo handle under the cursor lights up, and goes back after", async () => {
+    // The test before leaves chamfer edge picking on; end it so no tool is
+    // open and its bar can't sit over the gizmo.
+    await page.keyboard.press("Escape");
+    const id = await page.evaluate(() => {
+      const s = window.__store.getState();
+      s.setChamferSelectMode(null);
+      s.setSelectedSubGeometry(null);
+      const body = s.items.find((i) => i.type !== "sketch" && !i.hidden);
+      s.selectItem(body.id);
+      return body.id;
+    });
+    // Find a pixel over a handle by asking the same hit test a press uses --
+    // one the mouse can reach: handleAt raycasts the scene alone, so it also
+    // finds handles under a hint or a tool bar, which take the mouse instead.
+    // The gizmo is built at a fixed size and the render loop rescales it to
+    // its on-screen size, so a pixel found before that frame can be off the
+    // handle a frame later: keep only one still on a handle two frames on.
+    const findHandle = () =>
+      page.evaluate(async () => {
+        const frame = () => new Promise((r) => requestAnimationFrame(r));
+        const cc = window.__store.getState()._cameraControls;
+        const canvas = document.querySelector(".viewport canvas");
+        const r = canvas.getBoundingClientRect();
+        for (let y = r.top + 10; y < r.bottom - 10; y += 6)
+          for (let x = r.left + 260; x < r.right - 10; x += 6)
+            if (
+              cc.handleAt(x, y) &&
+              document.elementFromPoint(x, y) === canvas
+            ) {
+              await frame();
+              await frame();
+              if (cc.handleAt(x, y)) return { x, y };
+            }
+        return null;
+      });
+    await expect
+      .poll(findHandle, { message: `no gizmo handle on screen for item ${id}` })
+      .not.toBeNull();
+    const at = await findHandle();
+    const lit = () =>
+      page.evaluate(() =>
+        window.__store.getState()._cameraControls.hoveredHandle(),
+      );
+
+    await page.mouse.move(at.x - 1, at.y);
+    await page.mouse.move(at.x, at.y);
+    // What the move met, for a failure: a tool still open makes onMouseMove
+    // return before the hover call.
+    const state = () =>
+      page.evaluate(
+        ([x, y]) => {
+          const s = window.__store.getState();
+          const open = Object.keys(s).filter(
+            (k) =>
+              /(Tool|Mode|Pick|Target)$/.test(k) &&
+              s[k] != null &&
+              s[k] !== false &&
+              typeof s[k] !== "function",
+          );
+          return JSON.stringify({
+            handle: s._cameraControls.handleAt(x, y),
+            element: document.elementFromPoint(x, y)?.tagName,
+            selected: s.selectedId,
+            open: open.map((k) => `${k}=${JSON.stringify(s[k]).slice(0, 40)}`),
+          });
+        },
+        [at.x, at.y],
+      );
+    await expect
+      .poll(lit, {
+        message: `nothing lit at ${at.x}, ${at.y}: ${await state()}`,
+      })
+      .not.toBeNull();
+
+    // Off every handle: the top-right corner of the canvas.
+    const box = await page.locator(".viewport canvas").first().boundingBox();
+    await page.mouse.move(box.x + box.width - 12, box.y + 12);
+    await expect.poll(lit).toBeNull();
+  });
 });

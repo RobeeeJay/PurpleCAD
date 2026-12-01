@@ -1,9 +1,7 @@
 import * as THREE from "three";
 import { MM_PER_UNIT } from "./sceneObjects/dimensions.js";
 import {
-  AXIS_X_COLOR,
-  AXIS_Y_COLOR,
-  AXIS_Z_COLOR,
+  axisColorFor,
   LIGHT_COLOR,
   grid3dColorFor,
   rulerTickColorFor,
@@ -522,7 +520,7 @@ export function updateRuler3D(rulerGroup, cx, cz, viewHeight, theme) {
   }
 }
 
-export function createAxisGroup(scene) {
+export function createAxisGroup(scene, theme) {
   const AXIS_R = 0.028;
   const AXIS_LEN = 2.5;
   const CONE_R = 0.065;
@@ -552,13 +550,13 @@ export function createAxisGroup(scene) {
   };
 
   addAxisArrow(
-    AXIS_X_COLOR,
+    axisColorFor("x", theme),
     new THREE.Euler(0, 0, -Math.PI / 2),
     new THREE.Vector3(AXIS_LEN / 2, 0, 0),
     new THREE.Vector3(AXIS_LEN + CONE_H / 2, 0, 0),
   );
   addAxisArrow(
-    AXIS_Y_COLOR,
+    axisColorFor("y", theme),
     new THREE.Euler(0, 0, 0),
     new THREE.Vector3(0, AXIS_LEN / 2, 0),
     new THREE.Vector3(0, AXIS_LEN + CONE_H / 2, 0),
@@ -566,7 +564,7 @@ export function createAxisGroup(scene) {
   // The UX frame is Z-up matching exports (user Y = internal −z), so the
   // third arrow points along internal −z and is labeled "Y" below.
   addAxisArrow(
-    AXIS_Z_COLOR,
+    axisColorFor("z", theme),
     new THREE.Euler(-Math.PI / 2, 0, 0),
     new THREE.Vector3(0, 0, -AXIS_LEN / 2),
     new THREE.Vector3(0, 0, -(AXIS_LEN + CONE_H / 2)),
@@ -592,13 +590,13 @@ export function createAxisGroup(scene) {
     return sprite;
   };
 
-  const xLabel = makeAxisLabel("X", toCssHex(AXIS_X_COLOR));
+  const xLabel = makeAxisLabel("X", toCssHex(axisColorFor("x", theme)));
   xLabel.position.set(LABEL_DIST, 0, 0);
   axisGroup.add(xLabel);
-  const zLabel = makeAxisLabel("Z", toCssHex(AXIS_Y_COLOR));
+  const zLabel = makeAxisLabel("Z", toCssHex(axisColorFor("y", theme)));
   zLabel.position.set(0, LABEL_DIST, 0);
   axisGroup.add(zLabel);
-  const yLabel = makeAxisLabel("Y", toCssHex(AXIS_Z_COLOR));
+  const yLabel = makeAxisLabel("Y", toCssHex(axisColorFor("z", theme)));
   yLabel.position.set(0, 0, -LABEL_DIST);
   axisGroup.add(yLabel);
 

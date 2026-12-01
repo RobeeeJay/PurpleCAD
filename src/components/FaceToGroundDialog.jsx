@@ -4,13 +4,11 @@ import { LAID_ON_FACE } from "../store/uiToolReset.js";
 import { useEscapeKey } from "./inputs.jsx";
 import { BAR_STYLE, Field, barBtn, pickBtn } from "./viewport/overlayBar.js";
 
-// Drop to ground overlay.  Pick a face: the body turns so that face looks
-// straight down, then drops onto the ground.  With no face picked, Confirm
-// drops the selection as it stands, as the button always used to.
+// Face to Ground overlay. Pick a body, then a face of it: the body turns so
+// that face looks straight down, then drops onto the ground. The plain drop
+// is the Drop to Ground entry beside it in the toolbar menu.
 const FaceToGroundDialog = () => {
   const tool = useStore((s) => s.faceToGroundTool);
-  const selectedId = useStore((s) => s.selectedId);
-  const selectedIds = useStore((s) => s.selectedIds);
   const items = useStore((s) => s.items);
   const setPicking = useStore((s) => s.setFaceToGroundPicking);
   const cancel = useStore((s) => s.cancelFaceToGroundTool);
@@ -30,52 +28,57 @@ const FaceToGroundDialog = () => {
 
   if (!open) return null;
 
-  const canDropSelection = (
-    selectedIds.length > 0 ? selectedIds : [selectedId]
-  ).some((id) => {
-    const it = items.find((i) => i.id === id);
-    return it && it.type !== "sketch";
-  });
-  const ready = !!face || canDropSelection;
+  const body = items.find((i) => i.id === tool.itemId);
+  const toggle = (mode) => setPicking(tool.picking === mode ? null : mode);
 
   const confirm = () => {
-    const cc = useStore.getState()._cameraControls;
-    if (face) {
-      const pose = cc?.faceToGroundItemPose?.();
-      if (!pose) return;
-      const s = useStore.getState();
-      s.setItemsTransform([{ id: face.itemId, ...pose }]);
-      s.recordTransformHistory(face.itemId, LAID_ON_FACE);
-    } else if (canDropSelection) {
-      cc?.dropSelectedToGround?.();
-    }
+    const pose = useStore.getState()._cameraControls?.faceToGroundItemPose?.();
+    if (!pose) return;
+    const s = useStore.getState();
+    s.setItemsTransform([{ id: face.itemId, ...pose }]);
+    s.recordTransformHistory(face.itemId, LAID_ON_FACE);
     cancel();
   };
 
-  const faceName = face
-    ? (items.find((i) => i.id === face.itemId)?.name ?? "Face")
-    : null;
-  const hint = tool.picking
-    ? "Click the face to lay on the ground · Esc to cancel"
-    : face
-      ? "Confirm to lay the body on this face · Esc to cancel"
-      : "Pick a face, or Confirm to drop the selection as it is · Esc to cancel";
+  const hint =
+    tool.picking === "object"
+      ? "Click the body to lay on the ground · Esc to cancel"
+      : tool.picking === "face"
+        ? "Click the face to lay on the ground · Esc to cancel"
+        : face
+          ? "Confirm to lay the body on this face · Esc to cancel"
+          : "Select a face of the body · Esc to cancel";
 
   return (
     <>
       <div className="sketch-placement-hint">{hint}</div>
       <div className="sketch-distance-input-overlay" style={BAR_STYLE}>
+        <Field label="Object" hint="The body to lay on the ground.">
+          <button
+            type="button"
+            style={pickBtn(tool.picking === "object")}
+            onClick={() => toggle("object")}
+            title="Select object — pick the body to lay on the ground"
+          >
+            {body ? `${body.name} ✓` : "Select object"}
+          </button>
+        </Field>
         <Field
           label="Face"
           hint="The body turns so this face looks straight down, then drops until its lowest point touches the ground."
         >
           <button
             type="button"
-            style={pickBtn(tool.picking)}
-            onClick={() => setPicking(!tool.picking)}
-            title="Pick the face that goes on the ground"
+            style={pickBtn(tool.picking === "face", !body)}
+            disabled={!body}
+            onClick={() => toggle("face")}
+            title={
+              body
+                ? "Select face — pick the face that goes on the ground"
+                : "Select an object first"
+            }
           >
-            {face ? `${faceName} ✓` : "Pick face"}
+            {face ? "Face ✓" : "Select face"}
           </button>
         </Field>
         <button type="button" onClick={cancel} title="Cancel" style={barBtn()}>
@@ -84,15 +87,9 @@ const FaceToGroundDialog = () => {
         <button
           type="button"
           onClick={confirm}
-          disabled={!ready}
-          title={
-            face
-              ? "Lay the body on the face"
-              : ready
-                ? "Drop the selection to the ground"
-                : "Pick a face first"
-          }
-          style={barBtn(true, !ready)}
+          disabled={!face}
+          title={face ? "Lay the body on the face" : "Select a face first"}
+          style={barBtn(true, !face)}
         >
           Confirm
         </button>

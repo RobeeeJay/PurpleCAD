@@ -44,9 +44,12 @@ With an object selected:
 - Or type exact **Position**, **Length**, and **Rotation** values into the
   properties panel. The lock toggle next to Length keeps the proportions when
   you change one dimension.
-- The **Move** group adds helpers: **Drop to ground** (sits the selection on
-  Z = 0), **Point to Point** (align a vertex of one object to a vertex of
-  another), and **Change origin** (pick the pivot used for rotation/scale).
+- The **Move** group adds helpers: the **Ground** menu, with **Drop to
+  Ground** (sits the selection on Z = 0) and **Face to Ground** (pick a body
+  and one of its flat faces -- a curved one is refused; the body turns so
+  that face looks straight down, then drops onto the ground), **Point to
+  Point** (align a vertex of one object to a vertex of another), and
+  **Change origin** (pick the pivot used for rotation/scale).
 
 Values that matter can be **formulas** referencing named variables — see
 [Materials & Variables](materials-variables.md).

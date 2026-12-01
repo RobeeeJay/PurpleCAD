@@ -122,7 +122,7 @@ export function useViewportInit({
     shadowGroundRef.current = createShadowGround(scene);
     const { gridPlane, gridMaterial, rulerGroup } = createGrid(scene, theme);
     planeRef.current = gridPlane;
-    axisGroupRef.current = createAxisGroup(scene);
+    axisGroupRef.current = createAxisGroup(scene, theme);
     axisGroupRef.current.visible = useStore.getState().axisVisible;
 
     const {
