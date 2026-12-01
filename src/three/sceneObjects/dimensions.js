@@ -176,6 +176,12 @@ function drawDimText(ctx, W, H, text, cssColor) {
   ctx.fillText(text, W / 2, H / 2);
 }
 
+// The selection size labels' on-screen size, as a share of the 1.5 x 0.46
+// sprite they were first drawn at: two thirds, so a number reads beside its
+// thick edge without covering the body. The sprite shrinks, not the font in
+// its texture, so the text keeps its resolution.
+export const DIM_LABEL_SCALE = 0.67;
+
 export function makeDimSprite(text, cssColor) {
   const W = 168,
     H = 52;
@@ -191,7 +197,7 @@ export function makeDimSprite(text, cssColor) {
     transparent: true,
   });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(1.5, 0.46, 1);
+  sprite.scale.set(1.5 * DIM_LABEL_SCALE, 0.46 * DIM_LABEL_SCALE, 1);
   sprite.renderOrder = 1000;
   return { sprite, canvas, ctx, mat };
 }
@@ -209,8 +215,8 @@ export function redrawDimSprite(dimObj, text, cssColor) {
 // half the label's text width (half its height for Y, which sits above its
 // edge) times the on-screen scale `s`, so the text clears the line's end.
 export function dimLabelOffsets(hw, hh, hd, s = 1) {
-  const along = 0.55 * s,
-    above = 0.35 * s;
+  const along = 0.55 * DIM_LABEL_SCALE * s,
+    above = 0.35 * DIM_LABEL_SCALE * s;
   return [
     [-hw - along, -hh, hd], // X
     [hw, hh + above, hd], // Y

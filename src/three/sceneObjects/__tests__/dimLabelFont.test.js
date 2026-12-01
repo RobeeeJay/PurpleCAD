@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { makeDimSprite } from "../dimensions.js";
+import { dimLabelOffsets, makeDimSprite } from "../dimensions.js";
 
 // makeDimSprite draws on a canvas; node has none, so record what is drawn.
 function fakeCanvas(log) {
@@ -31,5 +31,33 @@ describe("selection size labels", () => {
     makeDimSprite("40mm", "#ff6ad5");
     expect(fonts.length, "no font was set").toBeGreaterThan(0);
     for (const f of fonts) expect(f, `font "${f}"`).not.toMatch(/bold/);
+  });
+
+  // Asked for a third smaller than the 1.5 x 0.46 sprite they were drawn at.
+  it("are drawn a third smaller than before", () => {
+    globalThis.document = { createElement: () => fakeCanvas([]) };
+    const { sprite } = makeDimSprite("40mm", "#ff6ad5");
+    expect(sprite.scale.x, `width ${sprite.scale.x}`).toBeCloseTo(
+      1.5 * 0.67,
+      9,
+    );
+    expect(sprite.scale.y, `height ${sprite.scale.y}`).toBeCloseTo(
+      0.46 * 0.67,
+      9,
+    );
+  });
+
+  // The gap past an edge's end is half a label wide; a smaller label sits
+  // that much closer, or it floats away from its edge.
+  it("sit closer to their edge by the same third", () => {
+    const [x, y] = dimLabelOffsets(1, 1, 1, 1);
+    expect(-x[0] - 1, "X label's gap past the edge").toBeCloseTo(
+      0.55 * 0.67,
+      9,
+    );
+    expect(y[1] - 1, "Y label's gap above the edge").toBeCloseTo(
+      0.35 * 0.67,
+      9,
+    );
   });
 });
