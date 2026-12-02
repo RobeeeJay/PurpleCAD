@@ -1,4 +1,6 @@
 import { weldForImport, openMeshWarning } from "../../three/importWeld.js";
+import { planFromProbe } from "../../three/fusionImport/plan.js";
+import { executeFusionPlan } from "../../three/fusionImport/execute.js";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "../../store";
@@ -379,8 +381,24 @@ const DocumentSection = () => {
               }
             : null,
         );
+      } else if (ext === "json") {
+        const probe = JSON.parse(await file.text());
+        const result = await executeFusionPlan(planFromProbe(probe));
+        const built = new Set(result.built.map((b) => b.step)).size;
+        // A report of several lines, which the 4-second toast is too small
+        // and too alarming for.
+        alert(
+          [
+            result.ok
+              ? `Rebuilt ${built} steps of the Fusion design.`
+              : `The Fusion import stopped after ${built} steps.`,
+            ...result.notes,
+          ].join("\n\n"),
+        );
       } else {
-        alert("Import STL or STEP files in the 3D view, or SVG in a sketch.");
+        alert(
+          "Import STL, STEP or a Fusion probe (.json) in the 3D view, or SVG in a sketch.",
+        );
       }
     } catch (err) {
       console.error("Import failed:", err);
@@ -492,6 +510,13 @@ const DocumentSection = () => {
               onClick={() => handleImportKind(".step,.stp")}
             >
               Import STEP
+            </button>
+            <button
+              className="toolbar-dropdown-item"
+              title="Rebuild a Fusion design from the .json the PurpleCAD probe script writes"
+              onClick={() => handleImportKind(".json")}
+            >
+              Import Fusion design
             </button>
             <button
               className="toolbar-dropdown-item"

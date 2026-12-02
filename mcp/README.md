@@ -77,7 +77,7 @@ stealing it. Not yet available on Windows.
 
 ## What an Agent Can't Do Yet
 
-There are nine tools, and between them an agent can build a part out of sketches, extrudes and booleans, look at it, and drive it with variables. That's a real part, and the e2e suite builds one. But it can't save that part, can't undo a mistake, and can't put a chamfer on it, so right now you can have a lovely conversation about a model that never leaves the app.
+There are ten tools, and between them an agent can build a part out of sketches, extrudes and booleans, look at it, and drive it with variables. The tenth, `document_importFusion`, rebuilds a Fusion design from the probe script's dump (see `src/three/fusionImport/README.md`); it can fillet, but only edges Fusion already named. That's a real part, and the e2e suite builds one. But it can't save that part, can't undo a mistake, and can't put a chamfer on it, so right now you can have a lovely conversation about a model that never leaves the app.
 
 If you're adding a tool, this is the list to work from. If you're using one, it saves you asking for something that isn't there. I got all of this by reading the commands in `src/api/commands/` rather than by trying every tool from a client, apart from the one marked as measured.
 

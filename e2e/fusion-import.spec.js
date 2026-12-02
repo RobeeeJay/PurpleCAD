@@ -1,0 +1,87 @@
+// A Fusion design rebuilt from the probe script's dump, through the agent API
+// and through the Load / Import menu.  The dump is a synthetic one
+// (test-files/fusion-block-probe.json): a 20 x 10 x 5 mm block, its depth a
+// variable, one vertical edge filleted 2 mm -- so the result has an exact
+// volume to check against.
+import fs from "node:fs";
+import { test, expect } from "./fixtures.js";
+import { launchApp } from "./launch.js";
+import { exportPartPcad, importPartPcad } from "./exportPart.js";
+
+let app;
+let page;
+let pcadFile;
+
+const probe = fs.readFileSync("test-files/fusion-block-probe.json", "utf8");
+// The fillet takes (r^2 - pi r^2 / 4) of the cross-section, along 5 mm.
+const VOLUME = 20 * 10 * 5 - (4 - Math.PI) * 5;
+
+const call = (name, args) =>
+  page.evaluate(({ name, args }) => window.__api.call(name, args), {
+    name,
+    args,
+  });
+
+test.describe.serial("Fusion import", () => {
+  test.beforeAll(async () => {
+    app = await launchApp();
+    page = await app.firstWindow();
+    page.on("pageerror", (e) => console.log(`[pageerror] ${e.message}`));
+    await expect(page.locator(".toolbar")).toBeVisible();
+  });
+
+  test.afterAll(async () => {
+    await app?.close();
+  });
+
+  test("rebuilds a filleted block at its exact size and volume", async ({}, testInfo) => {
+    await call("document.new", { discardCurrent: true });
+    const r = await call("document.importFusion", { probe: JSON.parse(probe) });
+    expect(r.ok, JSON.stringify(r.error)).toBe(true);
+    expect(r.result.ok, r.result.notes.join("\n")).toBe(true);
+    const block = r.result.bodies.find((b) => b.name === "Block");
+    expect(block.bboxMm.min.map((v) => v + 0)).toEqual([0, 0, 0]);
+    expect(block.bboxMm.max).toEqual([20, 10, 5]);
+    // Measured off the tessellated fillet, so within a tenth of a mm3.
+    expect(
+      Math.abs(block.volumeMm3 - VOLUME),
+      `volume ${block.volumeMm3}, expected ${VOLUME.toFixed(3)}`,
+    ).toBeLessThan(0.1);
+    // The depth is the design's variable, so changing it still drives the part.
+    const vars = await call("variables.list", {});
+    expect(vars.result.variables).toContainEqual(
+      expect.objectContaining({ name: "Thick", valueMm: 5 }),
+    );
+    pcadFile = (await exportPartPcad(page, testInfo, "fusion-block")).file;
+  });
+
+  test("imports through the Load / Import menu and reports what it built", async () => {
+    await call("document.new", { discardCurrent: true });
+    const report = new Promise((resolve) =>
+      page.once("dialog", async (d) => {
+        resolve(d.message());
+        await d.accept();
+      }),
+    );
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByTitle("Load / Import").click();
+    await page.getByRole("button", { name: "Import Fusion design" }).click();
+    await (
+      await chooser
+    ).setFiles({
+      name: "Block-probe.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(probe),
+    });
+    expect(await report).toMatch(/^Rebuilt 3 steps of the Fusion design\./);
+    const names = await page.evaluate(() =>
+      window.__store.getState().items.map((i) => i.name),
+    );
+    expect(names).toEqual(["Sketch1", "Block"]);
+  });
+
+  test("the saved part reopens", async () => {
+    const reopened = await importPartPcad(page, pcadFile);
+    expect(reopened.solids).toBe(1);
+  });
+});
