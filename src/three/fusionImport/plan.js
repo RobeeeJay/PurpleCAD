@@ -14,9 +14,6 @@ import { nurbsToCubics } from "./nurbs.js";
 // How far a spline's cubic chain may stray from the Fusion curve: 1 um.
 export const SPLINE_TOLERANCE = 1e-4;
 
-// adsk.fusion.FeatureOperations
-const NEW_BODY = 3;
-
 const kind = (type) =>
   String(type ?? "")
     .split("::")
@@ -82,6 +79,26 @@ function sketchShapes(sketch, report) {
           ...dashed,
         });
         break;
+      case "SketchArc": {
+        // Fusion's sketch arcs run counter-clockwise about the sketch normal
+        // from start to end (checked against every profile area in the
+        // sample designs); a PurpleCAD arc sweeps from startAngle to
+        // endAngle, so the end angle is taken past the start.
+        const [cx, cy] = c.center.xyz;
+        const startAngle = Math.atan2(c.start.xyz[1] - cy, c.start.xyz[0] - cx);
+        let endAngle = Math.atan2(c.end.xyz[1] - cy, c.end.xyz[0] - cx);
+        while (endAngle <= startAngle) endAngle += 2 * Math.PI;
+        shapes.push({
+          type: "arc",
+          cx,
+          cy,
+          r: c.radius,
+          startAngle,
+          endAngle,
+          ...dashed,
+        });
+        break;
+      }
       case "SketchFittedSpline":
       case "SketchControlPointSpline":
       case "SketchFixedSpline": {
@@ -137,52 +154,99 @@ function sketchStep(entry, toScene, report) {
   };
 }
 
-function extrudeStep(entry, bodies, report) {
+// adsk.fusion.FeatureOperations
+const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
+
+// Where an extrude starts, as a distance along its sketch's normal (scene
+// units), or null with a reason.  A start from a face is supported when the
+// face is flat and parallel to the sketch: then it is PurpleCAD's startOffset.
+function startOffset(f, sketchTransform) {
+  const start = f.startExtent;
+  const k = kind(start?.type);
+  if (!start || k === "ProfilePlaneStartDefinition") return { value: 0 };
+  const offset = start.offset?.value ?? 0;
+  if (k === "OffsetStartDefinition") return { value: offset };
+  if (
+    k === "FromEntityStartDefinition" &&
+    kind(start.entity?.type) === "BRepFace"
+  ) {
+    const face = start.entity;
+    const t = sketchTransform;
+    const normal = [t[2], t[6], t[10]];
+    const origin = [t[3], t[7], t[11]];
+    const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    if (
+      face.surface !== "Plane" ||
+      Math.abs(Math.abs(dot(face.normal, normal)) - 1) > 1e-9
+    )
+      return {
+        reason: "it starts from a face that isn't parallel to its sketch",
+      };
+    const along = dot(
+      face.point.map((v, i) => v - origin[i]),
+      normal,
+    );
+    return { value: along + offset };
+  }
+  return { reason: `it starts from a ${k}` };
+}
+
+function extrudeStep(entry, bodies, sketchTransforms, report) {
   const f = { ...entry.entity, ...entry.inputs };
   const name = entry.name;
-  if (f.operation !== NEW_BODY) {
-    report.push(`${name}: only new-body extrudes are imported so far`);
+  const op = OPERATIONS[f.operation];
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
     return null;
-  }
-  if (f.hasTwoExtents || f.symmetricExtent || f.isThinExtrude) {
-    report.push(
-      `${name}: two-sided, symmetric and thin extrudes are not imported yet`,
-    );
-    return null;
-  }
-  if (kind(f.extentOne?.type) !== "DistanceExtentDefinition") {
-    report.push(`${name}: only a distance extent is imported so far`);
-    return null;
-  }
-  if (Math.abs(f.taperAngleOne?.value ?? 0) > 1e-12) {
-    report.push(`${name}: a tapered extrude is not imported yet`);
-    return null;
-  }
+  };
+  if (!op) return skip("only new-body, join and cut extrudes are imported");
+  if (f.hasTwoExtents || f.symmetricExtent || f.isThinExtrude)
+    return skip("it is two-sided, symmetric or thin");
+  if (kind(f.extentOne?.type) !== "DistanceExtentDefinition")
+    return skip(`it extends to a ${kind(f.extentOne?.type)}, not a distance`);
+  if (Math.abs(f.taperAngleOne?.value ?? 0) > 1e-12)
+    return skip("it is tapered");
   const profiles = items(f.profile);
-  if (profiles.length !== 1) {
-    report.push(
-      `${name}: extrudes of ${profiles.length} profiles are not imported yet`,
-    );
-    return null;
+  const sketches = new Set(profiles.map((p) => p.sketch));
+  if (!profiles.length || sketches.size !== 1)
+    return skip("its profiles are not all from one sketch");
+  const sketch = profiles[0].sketch;
+  const start = startOffset(f, sketchTransforms.get(sketch));
+  if (start.reason) return skip(start.reason);
+  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
+  // A join or cut works on bodies that exist already.  Which ones Fusion
+  // chose (participantBodies) the version 2 probe can't read, so they are
+  // taken from the bodies it reports afterwards, which have the same names.
+  if (op !== "new") {
+    const missing = bodyNames.filter((b) => !bodies.has(b));
+    if (!bodyNames.length || missing.length)
+      return skip(`its body ${missing.join(", ")} was not imported`);
   }
-  const distance = f.extentOne.distance;
-  const depth = length(distance);
+  if (
+    op === "new" &&
+    bodyNames.length !== 1 &&
+    bodyNames.length !== profiles.length
+  )
+    return skip(
+      `it makes ${bodyNames.length} bodies from ${profiles.length} profiles`,
+    );
+  const depth = length(f.extentOne.distance);
   if (depth.note) report.push(`${name}: ${depth.note}`);
-  const body = items(entry.entity.bodies)[0]?.name;
-  const step = {
+  for (const b of bodyNames) bodies.add(b);
+  return {
     kind: "extrude",
     name,
-    bodyName: body,
-    sketch: profiles[0].sketch,
-    profile: {
-      centroid: profiles[0].centroid.slice(0, 2),
-      area: profiles[0].area,
-    },
+    op,
+    bodyNames,
+    sketch,
+    profiles: profiles.map((p) => ({
+      centroid: p.centroid.slice(0, 2),
+      area: p.area,
+    })),
     // A negative depth extrudes the other way in both programs.
     depth: depth.formula,
+    startOffset: start.value,
   };
-  if (body) bodies.set(body, step);
-  return step;
 }
 
 // A fillet edge set: each Fusion edge as two points ON it (the ends of a
@@ -251,17 +315,32 @@ export function planFromProbe(probe, { up = "Z" } = {}) {
   }
 
   const steps = [];
-  const bodies = new Map();
+  const bodies = new Set();
+  const sketchTransforms = new Map();
   for (const entry of probe.timeline ?? []) {
     if (entry.isSuppressed || entry.isGroup) continue;
     const k = kind(entry.entityType);
-    if (k === "Sketch") steps.push(sketchStep(entry, toScene, report));
-    else if (k === "ExtrudeFeature") {
-      const s = extrudeStep(entry, bodies, report);
+    if (k === "Sketch") {
+      sketchTransforms.set(entry.entity.name, entry.entity.transform);
+      steps.push(sketchStep(entry, toScene, report));
+    } else if (k === "ExtrudeFeature") {
+      const s = extrudeStep(entry, bodies, sketchTransforms, report);
       if (s) steps.push(s);
     } else if (k === "FilletFeature")
       steps.push(...filletSteps(entry, bodies, toScene, report));
     else report.push(`${entry.name}: ${k || "this step"} is not imported yet`);
   }
-  return { variables, steps, report };
+  // Where Fusion's finished bodies sit, to tell apart the bodies one extrude
+  // makes from several separate profiles.
+  const bodyCentres = Object.fromEntries(
+    (probe.bodies ?? [])
+      .filter((b) => b.min && b.max)
+      .map((b) => [
+        b.name,
+        new THREE.Vector3(...b.min.map((v, i) => (v + b.max[i]) / 2))
+          .applyMatrix4(toScene)
+          .toArray(),
+      ]),
+  );
+  return { variables, steps, report, bodyCentres };
 }

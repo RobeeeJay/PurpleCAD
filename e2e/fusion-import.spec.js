@@ -80,6 +80,24 @@ test.describe.serial("Fusion import", () => {
     expect(names).toEqual(["Sketch1", "Block"]);
   });
 
+  test("cuts a hole, joins a boss from the top face and follows an arc", async () => {
+    await call("document.new", { discardCurrent: true });
+    const plate = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const r = await call("document.importFusion", { probe: plate });
+    expect(r.ok, JSON.stringify(r.error)).toBe(true);
+    expect(r.result.ok, r.result.notes.join("\n")).toBe(true);
+    const body = r.result.bodies.filter((b) => b.name === "Plate").at(-1);
+    const expected =
+      (200 - 4 + Math.PI) * 5 - Math.PI * 4 * 5 + Math.PI * 2.25 * 3;
+    expect(
+      Math.abs(body.volumeMm3 - expected),
+      `volume ${body.volumeMm3}, expected ${expected.toFixed(3)}`,
+    ).toBeLessThan(0.5);
+    expect(body.bboxMm.max).toEqual([20, 10, 8]);
+  });
+
   test("the saved part reopens", async () => {
     const reopened = await importPartPcad(page, pcadFile);
     expect(reopened.solids).toBe(1);

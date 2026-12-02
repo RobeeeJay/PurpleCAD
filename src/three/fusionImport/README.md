@@ -43,9 +43,9 @@ await window.__api.call("document.importFusion", { probe, up: "Z" });
 ## What Comes Across
 
 - **User parameters** become variables. Fusion writes a unit after every number (`21.1 mm`, `( ItemWidth + 2 mm ) / 2`), and each one is converted to millimetres where it stands, so a formula keeps its variables. Anything the PurpleCAD formula grammar can't say (a function, an angle) is left out and listed.
-- **Sketches** go on the plane Fusion had them on, taken from the sketch's own transform, so they don't have to be on a principal plane. Lines, circles and construction lines come across exactly.
+- **Sketches** go on the plane Fusion had them on, taken from the sketch's own transform, so they don't have to be on a principal plane. Lines, circles, arcs and construction lines come across exactly. Fusion's arcs run counter-clockwise from start to end; that isn't written down anywhere I could find, so it was checked instead: every profile with an arc in the sample designs matches its PurpleCAD region's area, and a clockwise reading misses the test plate's volume by 62 mm³.
 - **Splines** become chains of cubic beziers. Fusion's fitted splines are degree 5 and PurpleCAD only has cubics, so there's no exact conversion. Each spline is fitted to within 1 µm and the largest deviation is reported. On the stand that was 0.0008 mm.
-- **Extrudes** that make a new body, from one profile, by a distance. The depth keeps its formula, so the stand's `Thickness` variable still drives it. The profile is matched to the sketch region by its centroid, then checked against Fusion's area.
+- **Extrudes** by a distance: new bodies, joins and cuts, from any number of profiles, starting at the sketch or at a flat face parallel to it. They're committed the way the Extrude tool commits them: a join or a multi-profile body is one step with its prisms inside it, and a cut is one step per body it cuts. The depth keeps its formula, so the stand's `Thickness` variable still drives it. Each profile is matched to a sketch region by area first and centroid second. Centroid alone was tried first and was wrong for concentric rings, which all have their centroid at the centre (the medal has four of them).
 - **Constant-radius fillets.** Each edge comes across as two points on it, and each face as a point and its normal, which is how a click in PurpleCAD records them. A Fusion fillet with two radii becomes two fillet steps, because a PurpleCAD fillet has one radius.
 
 Fusion and PurpleCAD both use 10 mm as their internal unit, so lengths cross without scaling. A Z-up Fusion world is PurpleCAD's user frame; a Y-up one is its internal scene frame.
@@ -67,8 +67,10 @@ That's 0.012% on the volume. PurpleCAD's figure comes from the triangle mesh rat
 ## Known Limitations
 
 - **Sketch constraints and dimensions are not carried over.** The sketch arrives at the values Fusion solved it to, so changing a variable that only a sketch dimension used does nothing. PurpleCAD's solver has no symmetry constraint, which the stand uses fourteen times, and it holds beziers fixed, so a spline couldn't follow its constraints even if they came across.
-- **Arcs, ellipses and text are left out** of sketches, and listed. Arcs are next.
-- **Only new-body extrudes**, by a distance, from one profile. Join, cut, two-sided, symmetric, thin, tapered and to-object extrudes are reported and skipped, and so is everything that depends on them.
+- **Ellipses and text are left out** of sketches, and listed.
+- **A curve that ends partway along another isn't a junction in PurpleCAD** unless both are lines. Fusion splits a circle where a line ends on it, and a line where an arc ends on it; PurpleCAD's region finder doesn't, so a profile bounded that way has no region. The medal's hook is one, and the import takes the nearest region by area instead, which is wrong. That's a region-finder change, not an importer one.
+- **Two-sided, symmetric, thin, tapered and to-object extrudes** are reported and skipped, and so is anything that depends on them.
+- **Which bodies a join or cut works on** is guessed from the bodies Fusion reports afterwards, because the version 2 probe can't read `participantBodies`. Whether that ever differs from what Fusion chose isn't known: there's nothing yet to compare it with.
 - **No revolve, chamfer, move, copy, combine, shell, pattern or hole** yet.
 - **Mesh-based bodies never will be.** A body that starts as an imported mesh in Fusion (the chess set's pieces) has nothing to rebuild from. Import the STEP file the probe wrote instead.
 - **A fillet radius is a number**, not the formula it had in Fusion.
@@ -79,7 +81,7 @@ That's 0.012% on the volume. PurpleCAD's figure comes from the triangle mesh rat
 
 The order is set by the sample designs: what blocks the most real steps goes first.
 
-1. **Arcs, then join and cut extrudes.** These block the coaster holder and most of the medal.
+1. **Junctions where a curve ends on another**, in the region finder. This is what stops the medal.
 2. **Chamfer, move, copy and combine**, which finish the coaster holder.
 3. **Sketch constraints**, starting with the ones PurpleCAD's solver already has (coincident, horizontal, vertical, parallel, tangent, equal, distance). Symmetry needs a solver change first, and a moving spline needs the solver to treat a bezier's points as variables. That's a bigger job than the importer, so it waits.
 4. **Revolve**, for the chess pieces that aren't meshes.

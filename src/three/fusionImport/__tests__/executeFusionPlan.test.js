@@ -73,6 +73,33 @@ describe("executeFusionPlan", () => {
     expect(hi.map((v) => +v.toFixed(3) + 0)).toEqual([20, 10, 5]);
   }, 60000);
 
+  // A plate with a corner rounded by a sketch ARC, a hole CUT through it and
+  // a boss JOINED on top, started from the plate's top FACE.  A wrong arc
+  // direction sweeps 270 degrees instead of 90 and changes the plate's area;
+  // a cut or join that missed changes the volume by a whole cylinder.
+  it("cuts, joins from a face and follows a sketch arc", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const plates = useStore
+      .getState()
+      .items.filter((i) => i.name === "Plate" && i.visible !== false);
+    const plate = plates.at(-1);
+    expect(plate.regenerator?.kind).toBe("extrudeUnion");
+    const { volume, lo, hi } = measure(plate);
+    const expected =
+      (200 - 4 + Math.PI) * 5 - Math.PI * 4 * 5 + Math.PI * 2.25 * 3;
+    expect(volume, `volume ${volume}, expected ${expected}`).toBeCloseTo(
+      expected,
+      0,
+    );
+    expect(lo.map((v) => +v.toFixed(3) + 0)).toEqual([0, 0, 0]);
+    expect(hi.map((v) => +v.toFixed(3) + 0)).toEqual([20, 10, 8]);
+  }, 60000);
+
   // The designs this was built for sit in fusion-exports/, which is ignored:
   // they are the owner's own models.  Where one is present, its rebuild is
   // checked against the volume and bounding box Fusion measured.

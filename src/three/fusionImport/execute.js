@@ -7,6 +7,12 @@ import { useStore } from "../../store";
 import { maxItemId } from "../../store/internals.js";
 import { buildExtrudeDef } from "../cameraControls/extrude.js";
 import {
+  runCutExtrudes,
+  runExtrudeUnion,
+} from "../cameraControls/extrudeBoolean.js";
+import { resolveItemDepth } from "../geometryParams.js";
+import { variablesToMap } from "../../utils/formulas.js";
+import {
   buildChamferSourceAndSubGeo,
   commitChamferResult,
 } from "../cameraControls/chamferCommit.js";
@@ -14,12 +20,14 @@ import { chamferOrFilletItem, withCommitGuard } from "../occClient.js";
 import { buildBrushTransform } from "../csgUtils.js";
 import { activePrecision } from "../resolution.js";
 import { polyArea, polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
-import { extrudeProfile, sketchRegions } from "../../api/profiles.js";
+import { extrudeProfile } from "../../api/profiles.js";
+import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
 import { waitForSettled } from "../../api/settle.js";
 
-// How far a region's area may differ from the Fusion profile it stands for
-// before the import says so.  The splines' fit is 1 um, far inside this.
-const AREA_TOLERANCE = 1e-3;
+// How far a region's area may differ from the Fusion profile it stands for.
+// Regions are measured off the polygon the viewport offers them as (32
+// segments to a circle), which reads a circle's area about 0.6% low.
+const AREA_TOLERANCE = 0.02;
 
 const regionArea = (r) =>
   polyArea(r.polygon) - r.holes.reduce((s, h) => s + polyArea(h), 0);
@@ -45,41 +53,134 @@ function addSketch(step) {
   return id;
 }
 
-// The sketch region Fusion extruded: nearest by area centroid, checked by area.
+// The sketch region Fusion extruded: by area first, then the nearest centroid
+// among the regions of that area.  Centroid alone picked wrong: concentric
+// rings (the medal's) all have theirs at the centre.
 function matchRegion(sketch, profile, notes, stepName) {
-  const regions = sketchRegions(sketch);
+  // Every region, islands inside holes included: the agent API's
+  // sketchRegions offers only outermost ones, and the medal's inner rings
+  // are islands.
+  const regions = regionsWithShapes(
+    sketch.shapes,
+    32,
+    activePrecision(),
+  ).filter((r) => r.polygon.length >= 3);
   if (!regions.length)
     throw new Error(`${stepName}: the sketch has no closed region`);
   const [fx, fy] = profile.centroid;
-  let best = null;
-  for (const r of regions) {
+  const scored = regions.map((r) => {
     const c = polyAreaCentroid(r.polygon);
-    const d = Math.hypot(c.x - fx, c.y - fy);
-    if (!best || d < best.d) best = { r, d };
-  }
-  const area = regionArea(best.r);
-  const rel = Math.abs(area - profile.area) / profile.area;
-  if (rel > AREA_TOLERANCE)
+    const area = regionArea(r);
+    return {
+      r,
+      area,
+      off: Math.abs(area - profile.area) / profile.area,
+      d: Math.hypot(c.x - fx, c.y - fy),
+    };
+  });
+  const sameArea = scored.filter((x) => x.off <= AREA_TOLERANCE);
+  const best = (sameArea.length ? sameArea : scored).sort((a, b) =>
+    sameArea.length ? a.d - b.d : a.off - b.off,
+  )[0];
+  if (!sameArea.length)
     notes.push(
-      `${stepName}: the region's area is ${(area * 100).toFixed(3)} mm2, Fusion's profile ${(profile.area * 100).toFixed(3)} mm2`,
+      `${stepName}: no region has the profile's area; took the nearest, ${(best.area * 100).toFixed(1)} mm2 against Fusion's ${(profile.area * 100).toFixed(1)} mm2`,
     );
   return best.r;
 }
 
-async function addExtrude(step, sketchId, notes) {
-  const sketch = useStore.getState().items.find((i) => i.id === sketchId);
-  const region = matchRegion(sketch, step.profile, notes, step.name);
-  const id = maxItemId(useStore.getState().history) + 1;
-  const def = buildExtrudeDef(
-    extrudeProfile(sketch, region),
-    step.depth,
-    false,
-    0,
-    id,
+const itemExists = (id) => useStore.getState().items.some((i) => i.id === id);
+
+// Where a prism's middle sits in the world: its profile's centroid, half its
+// depth along the sketch normal.
+function prismCentre(sketch, def) {
+  const depth = resolveItemDepth(
+    def,
+    variablesToMap(useStore.getState().variables),
   );
-  useStore.getState().addItem({ ...def, name: step.bodyName ?? def.name });
+  const c = polyAreaCentroid(def.profile.polygon2D);
+  return new THREE.Vector3(c.x, c.y, (def.startOffset ?? 0) + depth / 2)
+    .applyEuler(
+      new THREE.Euler(sketch.rotation.x, sketch.rotation.y, sketch.rotation.z),
+    )
+    .add(
+      new THREE.Vector3(
+        sketch.position.x,
+        sketch.position.y,
+        sketch.position.z,
+      ),
+    );
+}
+
+// An extrude the way the Extrude tool commits it: a lone prism is an item, a
+// join or a multi-area body is one extrudeUnion step with the prisms embedded,
+// a cut is one extrudeCut step per body it cuts.
+async function addExtrude(step, sketchId, bodies, bodyCentres, notes) {
+  const store = useStore.getState();
+  const sketch = store.items.find((i) => i.id === sketchId);
+  const profiles = step.profiles.map((p) =>
+    extrudeProfile(sketch, matchRegion(sketch, p, notes, step.name)),
+  );
+  const isCut = step.op === "cut";
+  const defsFrom = (firstId) =>
+    profiles.map((profile, i) =>
+      buildExtrudeDef(
+        profile,
+        step.depth,
+        isCut,
+        step.startOffset,
+        firstId + i,
+      ),
+    );
+  const named = (id, name) => {
+    if (!itemExists(id))
+      throw new Error(`${step.name}: the ${step.op} produced nothing`);
+    useStore.getState().renameItem(id, name);
+    bodies.set(name, id);
+  };
+
+  if (step.op === "new" && profiles.length === 1) {
+    const id = maxItemId(store.history) + 1;
+    store.addItem({ ...defsFrom(id)[0], name: step.bodyNames[0] });
+    bodies.set(step.bodyNames[0], id);
+  } else if (step.op === "new" && step.bodyNames.length === 1) {
+    const maxId = maxItemId(store.history);
+    await runExtrudeUnion(defsFrom(maxId + 2), [], maxId + 1);
+    named(maxId + 1, step.bodyNames[0]);
+  } else if (step.op === "new") {
+    // One body per profile.  Fusion doesn't say which is which, so each
+    // prism takes the name of the nearest of Fusion's finished bodies.
+    const maxId = maxItemId(store.history);
+    // Named before they are added: a group step keeps the names it was
+    // created with, and renaming afterwards doesn't reach it.
+    const free = [...step.bodyNames];
+    const defs = defsFrom(maxId + 1).map((def) => {
+      const at = prismCentre(sketch, def);
+      free.sort(
+        (a, b) =>
+          at.distanceTo(new THREE.Vector3(...(bodyCentres[a] ?? [0, 0, 0]))) -
+          at.distanceTo(new THREE.Vector3(...(bodyCentres[b] ?? [0, 0, 0]))),
+      );
+      return { ...def, name: free.shift() };
+    });
+    store.addItems(defs, "Extruded");
+    for (const def of defs) bodies.set(def.name, def.id);
+    notes.push(
+      `${step.name}: its ${defs.length} bodies were named by matching them to the nearest of Fusion's`,
+    );
+  } else if (step.op === "join") {
+    const maxId = maxItemId(store.history);
+    const host = bodies.get(step.bodyNames[0]);
+    await runExtrudeUnion(defsFrom(maxId + 2), [host], maxId + 1);
+    named(maxId + 1, step.bodyNames[0]);
+  } else {
+    for (const name of step.bodyNames) {
+      const maxId = maxItemId(useStore.getState().history);
+      await runCutExtrudes(defsFrom(maxId + 2), bodies.get(name), maxId + 1);
+      named(maxId + 1, name);
+    }
+  }
   await waitForSettled();
-  return id;
 }
 
 // World-frame points and normals into the frame the fillet searches: the
@@ -187,9 +288,15 @@ export async function executeFusionPlan(plan) {
           );
         await waitForSettled();
       } else if (step.kind === "extrude") {
-        const id = await addExtrude(step, sketches.get(step.sketch), notes);
-        bodies.set(step.bodyName, id);
-        built.push({ step: step.name, id });
+        await addExtrude(
+          step,
+          sketches.get(step.sketch),
+          bodies,
+          plan.bodyCentres ?? {},
+          notes,
+        );
+        for (const name of step.bodyNames)
+          built.push({ step: step.name, id: bodies.get(name) });
       } else if (step.kind === "fillet") {
         const id = bodies.get(step.bodyName);
         await addFillet(step, id);

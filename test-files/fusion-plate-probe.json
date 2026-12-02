@@ -1,0 +1,375 @@
+{
+ "format": "purplecad-fusion-probe",
+ "version": 2,
+ "userParameters": [],
+ "timeline": [
+  {
+   "name": "Outline",
+   "entityType": "adsk::fusion::Sketch",
+   "entity": {
+    "name": "Outline",
+    "transform": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "curves": [
+     {
+      "type": "adsk::fusion::SketchLine",
+      "token": "l0,0-2,0",
+      "construction": false,
+      "start": {
+       "token": "p0,0",
+       "xyz": [
+        0,
+        0,
+        0
+       ]
+      },
+      "end": {
+       "token": "p2,0",
+       "xyz": [
+        2,
+        0,
+        0
+       ]
+      }
+     },
+     {
+      "type": "adsk::fusion::SketchLine",
+      "token": "l2,0-2,0.8",
+      "construction": false,
+      "start": {
+       "token": "p2,0",
+       "xyz": [
+        2,
+        0,
+        0
+       ]
+      },
+      "end": {
+       "token": "p2,0.8",
+       "xyz": [
+        2,
+        0.8,
+        0
+       ]
+      }
+     },
+     {
+      "type": "adsk::fusion::SketchArc",
+      "token": "arc",
+      "construction": false,
+      "center": {
+       "token": "p1.8,0.8",
+       "xyz": [
+        1.8,
+        0.8,
+        0
+       ]
+      },
+      "start": {
+       "token": "p2,0.8",
+       "xyz": [
+        2,
+        0.8,
+        0
+       ]
+      },
+      "end": {
+       "token": "p1.8,1",
+       "xyz": [
+        1.8,
+        1,
+        0
+       ]
+      },
+      "radius": 0.2
+     },
+     {
+      "type": "adsk::fusion::SketchLine",
+      "token": "l1.8,1-0,1",
+      "construction": false,
+      "start": {
+       "token": "p1.8,1",
+       "xyz": [
+        1.8,
+        1,
+        0
+       ]
+      },
+      "end": {
+       "token": "p0,1",
+       "xyz": [
+        0,
+        1,
+        0
+       ]
+      }
+     },
+     {
+      "type": "adsk::fusion::SketchLine",
+      "token": "l0,1-0,0",
+      "construction": false,
+      "start": {
+       "token": "p0,1",
+       "xyz": [
+        0,
+        1,
+        0
+       ]
+      },
+      "end": {
+       "token": "p0,0",
+       "xyz": [
+        0,
+        0,
+        0
+       ]
+      }
+     }
+    ],
+    "constraints": [],
+    "dimensions": []
+   }
+  },
+  {
+   "name": "Extrude1",
+   "entityType": "adsk::fusion::ExtrudeFeature",
+   "entity": {
+    "operation": 3,
+    "hasTwoExtents": false,
+    "isThinExtrude": false,
+    "extentOne": {
+     "type": "adsk::fusion::DistanceExtentDefinition",
+     "distance": {
+      "expression": "5 mm",
+      "value": 0.5
+     }
+    },
+    "taperAngleOne": {
+     "value": 0
+    },
+    "profile": {
+     "items": [
+      {
+       "type": "adsk::fusion::Profile",
+       "sketch": "Outline",
+       "area": 1.991415926535898,
+       "centroid": [
+        1,
+        0.5,
+        0
+       ]
+      }
+     ]
+    },
+    "bodies": {
+     "items": [
+      {
+       "type": "adsk::fusion::BRepBody",
+       "name": "Plate"
+      }
+     ]
+    },
+    "startExtent": {
+     "type": "adsk::fusion::ProfilePlaneStartDefinition"
+    }
+   },
+   "inputs": {}
+  },
+  {
+   "name": "Features",
+   "entityType": "adsk::fusion::Sketch",
+   "entity": {
+    "name": "Features",
+    "transform": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "curves": [
+     {
+      "type": "adsk::fusion::SketchCircle",
+      "token": "c0.5,0.5",
+      "construction": false,
+      "center": {
+       "token": "p0.5,0.5",
+       "xyz": [
+        0.5,
+        0.5,
+        0
+       ]
+      },
+      "radius": 0.2
+     },
+     {
+      "type": "adsk::fusion::SketchCircle",
+      "token": "c1.4,0.5",
+      "construction": false,
+      "center": {
+       "token": "p1.4,0.5",
+       "xyz": [
+        1.4,
+        0.5,
+        0
+       ]
+      },
+      "radius": 0.15
+     }
+    ],
+    "constraints": [],
+    "dimensions": []
+   }
+  },
+  {
+   "name": "Extrude2",
+   "entityType": "adsk::fusion::ExtrudeFeature",
+   "entity": {
+    "operation": 1,
+    "hasTwoExtents": false,
+    "isThinExtrude": false,
+    "extentOne": {
+     "type": "adsk::fusion::DistanceExtentDefinition",
+     "distance": {
+      "expression": "5 mm",
+      "value": 0.5
+     }
+    },
+    "taperAngleOne": {
+     "value": 0
+    },
+    "profile": {
+     "items": [
+      {
+       "type": "adsk::fusion::Profile",
+       "sketch": "Features",
+       "area": 0.12566370614359174,
+       "centroid": [
+        0.5,
+        0.5,
+        0
+       ]
+      }
+     ]
+    },
+    "bodies": {
+     "items": [
+      {
+       "type": "adsk::fusion::BRepBody",
+       "name": "Plate"
+      }
+     ]
+    },
+    "startExtent": {
+     "type": "adsk::fusion::ProfilePlaneStartDefinition"
+    }
+   },
+   "inputs": {}
+  },
+  {
+   "name": "Extrude3",
+   "entityType": "adsk::fusion::ExtrudeFeature",
+   "entity": {
+    "operation": 0,
+    "hasTwoExtents": false,
+    "isThinExtrude": false,
+    "extentOne": {
+     "type": "adsk::fusion::DistanceExtentDefinition",
+     "distance": {
+      "expression": "3 mm",
+      "value": 0.3
+     }
+    },
+    "taperAngleOne": {
+     "value": 0
+    },
+    "profile": {
+     "items": [
+      {
+       "type": "adsk::fusion::Profile",
+       "sketch": "Features",
+       "area": 0.07068583470577035,
+       "centroid": [
+        1.4,
+        0.5,
+        0
+       ]
+      }
+     ]
+    },
+    "bodies": {
+     "items": [
+      {
+       "type": "adsk::fusion::BRepBody",
+       "name": "Plate"
+      }
+     ]
+    },
+    "startExtent": {
+     "type": "adsk::fusion::FromEntityStartDefinition",
+     "entity": {
+      "type": "adsk::fusion::BRepFace",
+      "surface": "Plane",
+      "point": [
+       1,
+       0.5,
+       0.5
+      ],
+      "normal": [
+       0,
+       0,
+       1
+      ]
+     },
+     "offset": {
+      "expression": "0 mm",
+      "value": 0
+     }
+    }
+   },
+   "inputs": {}
+  }
+ ],
+ "bodies": [
+  {
+   "name": "Plate",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    2,
+    1,
+    0.8
+   ]
+  }
+ ]
+}
