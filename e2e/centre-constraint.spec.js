@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // The sketch Centre constraint through its real UI: the toolbar button, the
 // Shape A / Shape B dialog, hover preview, real clicks on the geometry, offsets
@@ -125,7 +126,7 @@ test.describe.serial("sketch Centre constraint", () => {
 
   test("the Centre button opens the dialog with Shape A live", async () => {
     await page
-      .getByTitle("Centre — put the centre of one shape", { exact: false })
+      .locator(tip("Centre — put the centre of one shape", { exact: false }))
       .click();
     const dialog = page.locator(".sketch-centre-overlay");
     await expect(dialog).toBeVisible();

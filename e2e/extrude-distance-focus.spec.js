@@ -3,6 +3,7 @@
 // arrive focused but unselected, so typing "25" made "10.0025".
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -40,7 +41,7 @@ test("a face selected before Extrude: typing replaces the default distance", asy
       faces: [{ nx: 0, ny: 1, nz: 0, cx: 0, cy: 1, cz: 0 }],
     });
   });
-  await page.getByTitle("Extrude the selected face along its normal").click();
+  await page.locator(tip("Extrude the selected face along its normal")).click();
 
   const distance = page.locator("#extrude-distance");
   await expect(distance).toBeVisible({ timeout: 5000 });

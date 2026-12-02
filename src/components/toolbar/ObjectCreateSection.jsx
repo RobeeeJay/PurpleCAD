@@ -101,7 +101,8 @@ const ObjectCreateSection = () => {
     <ToolbarSection label="Create">
       <button
         className="toolbar-btn"
-        title="Sketch Plane"
+        data-tooltip="Sketch Plane"
+        aria-label="Sketch Plane"
         onClick={() => setSketchPlacementMode(true)}
       >
         <SvgIcon name="sketch-plane" size={20} />
@@ -109,7 +110,8 @@ const ObjectCreateSection = () => {
       <button
         ref={primBtnRef}
         className={`toolbar-btn ${primMenuOpen ? "active" : ""}`}
-        title="Create a primitive — Box / Sphere / Cylinder / Cone / Torus"
+        data-tooltip="Create a primitive — Box / Sphere / Cylinder / Cone / Torus"
+        aria-label="Create a primitive — Box / Sphere / Cylinder / Cone / Torus"
         onClick={() => setPrimMenuOpen((o) => !o)}
       >
         <SvgIcon name="sphere" size={20} />
@@ -126,7 +128,7 @@ const ObjectCreateSection = () => {
               <button
                 key={p.type}
                 className="toolbar-dropdown-item"
-                title={`Add a ${p.label.toLowerCase()} to the scene`}
+                data-tooltip={`Add a ${p.label.toLowerCase()} to the scene`}
                 onClick={() => {
                   setPrimMenuOpen(false);
                   createItem(p.type);
@@ -143,7 +145,12 @@ const ObjectCreateSection = () => {
         )}
       <button
         className={`toolbar-btn ${extrudeSelectMode ? "active" : ""}`}
-        title={
+        data-tooltip={
+          hasFaceSelected
+            ? "Extrude the selected face along its normal"
+            : "Extrude — click an enclosed sketch region or flat face"
+        }
+        aria-label={
           hasFaceSelected
             ? "Extrude the selected face along its normal"
             : "Extrude — click an enclosed sketch region or flat face"
@@ -154,7 +161,8 @@ const ObjectCreateSection = () => {
       </button>
       <button
         className="toolbar-btn"
-        title="Plane — a reference plane to sketch on (from the selected sketch, else pick 3 points)"
+        data-tooltip="Plane — a reference plane to sketch on (from the selected sketch, else pick 3 points)"
+        aria-label="Plane — a reference plane to sketch on (from the selected sketch, else pick 3 points)"
         onClick={handlePlane}
       >
         <SvgIcon name="plane" size={20} />

@@ -92,7 +92,7 @@ const TextureLibraryDialog = () => {
       key={entry.id}
       className="project-card texture-card"
       onClick={() => pick(entry)}
-      title={`Use "${entry.name}"`}
+      data-tooltip={`Use "${entry.name}"`}
     >
       <div className="project-thumb texture-thumb">
         <img src={entry.dataURL} alt={entry.name} />
@@ -120,7 +120,8 @@ const TextureLibraryDialog = () => {
           <div className="project-actions" style={{ opacity: 1 }}>
             <button
               className="project-icon-btn"
-              title="Rename texture"
+              data-tooltip="Rename texture"
+              aria-label="Rename texture"
               onClick={(e) => {
                 e.stopPropagation();
                 setRenamingId(entry.id);
@@ -131,7 +132,8 @@ const TextureLibraryDialog = () => {
             </button>
             <button
               className="project-icon-btn project-danger"
-              title="Delete texture"
+              data-tooltip="Delete texture"
+              aria-label="Delete texture"
               onClick={(e) => {
                 e.stopPropagation();
                 remove(entry);
@@ -166,11 +168,15 @@ const TextureLibraryDialog = () => {
             <button
               className="projects-new-btn"
               onClick={() => fileRef.current?.click()}
-              title="Import an image into the library"
+              data-tooltip="Import an image into the library"
             >
               + Import image
             </button>
-            <button className="projects-close" onClick={close} title="Close">
+            <button
+              className="projects-close"
+              onClick={close}
+              data-tooltip="Close"
+            >
               ×
             </button>
           </div>

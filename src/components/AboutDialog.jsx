@@ -36,7 +36,7 @@ const AboutDialog = () => {
           <button
             className="variables-dialog-close"
             onClick={close}
-            title="Close"
+            data-tooltip="Close"
           >
             ×
           </button>
@@ -54,7 +54,7 @@ const AboutDialog = () => {
               type="button"
               className="about-license-link"
               onClick={() => setLicenseOpen(true)}
-              title="Show the full license, the trademark policy and third-party licenses"
+              data-tooltip="Show the full license, the trademark policy and third-party licenses"
             >
               PolyForm Noncommercial 1.0.0
             </button>

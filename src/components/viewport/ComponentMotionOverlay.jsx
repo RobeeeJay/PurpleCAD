@@ -71,7 +71,7 @@ export default function ComponentMotionOverlay() {
           type="button"
           style={toggleBtn(rotation)}
           onClick={() => store().setMotionType("rotation")}
-          title="Turn the component about the reference axis"
+          data-tooltip="Turn the component about the reference axis"
         >
           Rotation
         </button>
@@ -79,7 +79,7 @@ export default function ComponentMotionOverlay() {
           type="button"
           style={{ ...toggleBtn(!rotation), marginLeft: 4 }}
           onClick={() => store().setMotionType("axis")}
-          title="Slide the component along the reference axis"
+          data-tooltip="Slide the component along the reference axis"
         >
           Axis
         </button>
@@ -92,7 +92,7 @@ export default function ComponentMotionOverlay() {
             type="button"
             style={pickBtn(tool.picking)}
             onClick={() => store().setMotionPicking(true)}
-            title="Pick the reference on any part"
+            data-tooltip="Pick the reference on any part"
           >
             {!tool.picking && tool.reference
               ? (REFERENCE_LABEL[tool.reference.kind] ?? "Picked ✓")
@@ -128,7 +128,7 @@ export default function ComponentMotionOverlay() {
             gap: 4,
             marginLeft: 8,
           }}
-          title="While it plays, stop the moment it runs into anything, and ring the spot in red. Contact it already has at rest is not counted."
+          data-tooltip="While it plays, stop the moment it runs into anything, and ring the spot in red. Contact it already has at rest is not counted."
         >
           <input
             type="checkbox"
@@ -143,7 +143,7 @@ export default function ComponentMotionOverlay() {
         <button
           type="button"
           onClick={() => store().cancelMotionTool()}
-          title="Cancel"
+          data-tooltip="Cancel"
           style={barBtn()}
         >
           Cancel
@@ -152,7 +152,7 @@ export default function ComponentMotionOverlay() {
           type="button"
           onClick={() => store().confirmMotion()}
           disabled={!!problem}
-          title={problem ?? "Save this motion on the component"}
+          data-tooltip={problem ?? "Save this motion on the component"}
           style={barBtn(true, !!problem)}
         >
           Confirm

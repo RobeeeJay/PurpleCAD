@@ -17,7 +17,8 @@ const TextureSection = ({ bare = false }) => {
   const body = (
     <button
       className={`toolbar-btn ${textureTool ? "active" : ""}`}
-      title="Texture — displace faces with a black-and-white image (3D bump map)"
+      data-tooltip="Texture — displace faces with a black-and-white image (3D bump map)"
+      aria-label="Texture — displace faces with a black-and-white image (3D bump map)"
       onClick={toggleTexture}
     >
       <SvgIcon name="texture" size={20} />

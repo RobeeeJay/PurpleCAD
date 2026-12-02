@@ -64,7 +64,7 @@ const SketchDrawSection = () => {
         <button
           key={tool.id}
           className={`toolbar-btn ${activeSketchTool === tool.id ? "active" : ""}`}
-          title={tool.label}
+          data-tooltip={tool.label}
           onClick={() => {
             // Kick off system-font enumeration on the text tool's click — a real
             // user gesture, so the Local Font Access permission prompt can fire

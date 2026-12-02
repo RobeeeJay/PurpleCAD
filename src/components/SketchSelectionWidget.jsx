@@ -80,7 +80,7 @@ const SketchSelectionWidget = () => {
             className={`selection-widget-btn${on ? " active" : ""}${
               !isAllowed ? " greyed" : ""
             }`}
-            title={
+            data-tooltip={
               isAllowed
                 ? `${TITLES[k]} (⌘/Ctrl-click to isolate)`
                 : `${TITLES[k]} — not available for this tool`

@@ -204,7 +204,7 @@ function App() {
             <div style={{ marginTop: 10 }}>
               <button
                 type="button"
-                title="Open Simplify on this mesh, set to fit under the limit"
+                data-tooltip="Open Simplify on this mesh, set to fit under the limit"
                 onClick={() => {
                   const s = useStore.getState();
                   s.clearNotification();

@@ -6,6 +6,7 @@
 // sketch is now offered even while hidden.
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -59,13 +60,15 @@ test("an extrude of a hidden sketch can be edited", async () => {
   );
 
   await page
-    .getByTitle("Edit extrusion — change the profile and length, then Confirm")
+    .locator(
+      tip("Edit extrusion — change the profile and length, then Confirm"),
+    )
     .click();
   const distance = page.locator("#extrude-distance");
   await expect(distance).toBeVisible({ timeout: 5000 });
   await distance.fill("7");
   await page
-    .getByTitle("Confirm — create the extrude at this distance")
+    .locator(tip("Confirm — create the extrude at this distance"))
     .click();
   await expect(distance).toBeHidden();
 

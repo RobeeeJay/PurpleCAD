@@ -77,7 +77,12 @@ const RenderSection = () => {
       />
       <button
         className={`toolbar-btn ${shadowsEnabled ? "active" : ""}`}
-        title={
+        data-tooltip={
+          shadowsEnabled
+            ? "Shadows on — click to disable (5)"
+            : "Shadows off — click to enable ground-plane shadows (5)"
+        }
+        aria-label={
           shadowsEnabled
             ? "Shadows on — click to disable (5)"
             : "Shadows off — click to enable ground-plane shadows (5)"
@@ -88,7 +93,12 @@ const RenderSection = () => {
       </button>
       <button
         className={`toolbar-btn ${crossSectionView ? "active" : ""}`}
-        title={
+        data-tooltip={
+          crossSectionView
+            ? "Cross section view on — click to disable (6)"
+            : "Cross section view — hide everything in front of the section plane (tracks the camera) (6)"
+        }
+        aria-label={
           crossSectionView
             ? "Cross section view on — click to disable (6)"
             : "Cross section view — hide everything in front of the section plane (tracks the camera) (6)"
@@ -99,7 +109,8 @@ const RenderSection = () => {
       </button>
       <button
         className={`toolbar-btn ${projectionMode === "orthographic" ? "active" : ""}`}
-        title={`Switch to ${projectionMode === "perspective" ? "orthographic" : "perspective"} projection`}
+        data-tooltip={`Switch to ${projectionMode === "perspective" ? "orthographic" : "perspective"} projection`}
+        aria-label={`Switch to ${projectionMode === "perspective" ? "orthographic" : "perspective"} projection`}
         onClick={toggleProjectionMode}
       >
         <SvgIcon name="isometric-view" size={20} />

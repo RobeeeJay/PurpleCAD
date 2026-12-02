@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 let app;
 let page;
 const securityWarnings = [];
@@ -57,18 +58,18 @@ test("every toolbar button and dropdown item has a hover tooltip", async () => {
   const missing = await page.evaluate(
     () =>
       [...document.querySelectorAll(".toolbar button")]
-        .filter((b) => !b.title?.trim())
+        .filter((b) => !b.dataset.tooltip?.trim())
         .map((b) => b.textContent?.trim() || b.className)
         .slice(0, 10), // enough to name the offenders
   );
   expect(missing).toEqual([]);
 
-  // A title only shows if hover reaches the element: pointer-events:none on
+  // A tooltip only shows if hover reaches the element: pointer-events:none on
   // disabled buttons silently killed every disabled-tool tooltip.
   const hoverBlocked = await page.evaluate(() =>
     [...document.querySelectorAll(".toolbar button")]
       .filter((b) => getComputedStyle(b).pointerEvents === "none")
-      .map((b) => b.title || b.className)
+      .map((b) => b.dataset.tooltip || b.className)
       .slice(0, 10),
   );
   expect(hoverBlocked).toEqual([]);
@@ -76,16 +77,14 @@ test("every toolbar button and dropdown item has a hover tooltip", async () => {
   // Dropdown menus render on demand — open each known trigger and audit its
   // items the same way.
   for (const trigger of ["Save / Export", "Load / Import"]) {
-    const btn = page.getByTitle(trigger, { exact: false }).first();
+    const btn = page.locator(tip(trigger, { exact: false })).first();
     if ((await btn.count()) === 0) continue;
     await btn.click();
     await page.locator(".toolbar-dropdown-item").first().waitFor();
     const items = await page.evaluate(() =>
       [...document.querySelectorAll(".toolbar-dropdown-item")].map((b) => ({
         label: b.textContent?.trim().slice(0, 30),
-        // The tooltip layer parks a hovered element's title in data-tooltip;
-        // either location counts as "has a tooltip".
-        titled: !!(b.title?.trim() || b.dataset.tooltip?.trim()),
+        titled: !!b.dataset.tooltip?.trim(),
       })),
     );
     expect(items.length).toBeGreaterThan(0);
@@ -100,7 +99,7 @@ test("every toolbar button and dropdown item has a hover tooltip", async () => {
 
 test("hovering a toolbar button displays the app tooltip", async () => {
   for (const name of ["Chamfer", "Bevel"]) {
-    const btn = page.getByTitle(name, { exact: false }).first();
+    const btn = page.locator(tip(name, { exact: false })).first();
     const box = await btn.boundingBox();
     // Approach in steps from elsewhere — the tooltip layer arms on mousemove,
     // and a same-position "move" fires no event (the flake).
@@ -112,15 +111,14 @@ test("hovering a toolbar button displays the app tooltip", async () => {
       timeout: 2000,
     });
     await expect(page.locator(".app-tooltip")).toContainText(name);
-    // Moving away hides it and restores the title attribute for the next
-    // audit / assistive tech.
+    // Moving away hides it.
     await page.mouse.move(10, 400);
     await expect(page.locator(".app-tooltip.visible")).toBeHidden();
     expect(
       await page.evaluate(
         (n) =>
           [...document.querySelectorAll(".toolbar button")].some((b) =>
-            b.title.startsWith(n),
+            b.dataset.tooltip?.startsWith(n),
           ),
         name,
       ),
@@ -263,7 +261,7 @@ test("the About box names the license and opens its full text", async () => {
   await dialog.getByRole("tab", { name: "Open CASCADE" }).click();
   await expect(dialog).toContainText("GNU LESSER GENERAL PUBLIC LICENSE");
   // Closing the license leaves the About box open behind it.
-  await dialog.getByTitle("Close").click();
+  await dialog.locator(tip("Close")).click();
   await expect(dialog).toBeHidden();
   await expect(page.locator(".about-license")).toBeVisible();
   await page.evaluate(() =>
@@ -324,7 +322,7 @@ test("the welcome dialog shows its text and is remembered once dismissed", async
   await expect(dialog).toContainText("Use it at your own risk!");
   // The warning has to be accepted: a click beside it, Escape, and the lack of
   // a close box all leave it up, and none of them records it as seen.
-  await expect(dialog.getByTitle("Close")).toHaveCount(0);
+  await expect(dialog.locator(tip("Close"))).toHaveCount(0);
   await page.mouse.click(5, 5);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
@@ -376,7 +374,7 @@ test("license links open in the system browser, never in the app window", async 
       window.electronAPI.openExternal("file:///etc/passwd"),
     ),
   ).toBe(false);
-  await dialog.getByTitle("Close").click();
+  await dialog.locator(tip("Close")).click();
   await page.evaluate(() =>
     window.__store.getState().setAboutDialogOpen(false),
   );

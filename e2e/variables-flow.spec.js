@@ -5,6 +5,7 @@
 
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -25,7 +26,7 @@ test.describe.serial("variables", () => {
   });
 
   test("the dialog creates a named variable", async () => {
-    await page.getByTitle("Variables").first().click();
+    await page.locator(tip("Variables")).first().click();
     const dlg = page.locator(".variables-dialog");
     await expect(dlg).toBeVisible();
 

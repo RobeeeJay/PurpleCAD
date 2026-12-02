@@ -173,7 +173,7 @@ const MeasureOverlay = () => {
           type="button"
           className="measure-clear"
           onClick={clearMeasurePicks}
-          title="Clear the current picks"
+          data-tooltip="Clear the current picks"
         >
           Clear
         </button>
@@ -182,7 +182,7 @@ const MeasureOverlay = () => {
         type="button"
         className="measure-clear"
         onClick={cancelMeasureTool}
-        title="Close the measure tool"
+        data-tooltip="Close the measure tool"
       >
         Done
       </button>

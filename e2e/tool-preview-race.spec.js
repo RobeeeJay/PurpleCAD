@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // A tool preview that finishes after its dialog has closed must not be drawn.
 // A boolean with an imported mesh previews through OCC and takes seconds; its
@@ -75,7 +76,7 @@ test("a boolean preview that lands after Cancel is dropped", async () => {
       page.evaluate(() => window.__store.getState().pendingOperations),
     )
     .toBeGreaterThan(0);
-  await page.getByTitle("Cancel").click();
+  await page.locator(tip("Cancel")).click();
   await expect
     .poll(
       () => page.evaluate(() => window.__store.getState().pendingOperations),

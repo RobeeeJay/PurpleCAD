@@ -16,7 +16,7 @@ export default function SketchAngleOverlay({
   const hint =
     "Angle between the two lines, in degrees. Changing it turns the first line picked if it can, otherwise as little of the sketch as it takes.";
   return (
-    <div className="sketch-distance-input-overlay" title={hint}>
+    <div className="sketch-distance-input-overlay" data-tooltip={hint}>
       <span>
         {input.constraintIdx != null ? "Edit angle (°):" : "Angle (°):"}
       </span>
@@ -24,7 +24,8 @@ export default function SketchAngleOverlay({
         key={`${input.shapeAIdx}-${input.shapeBIdx}-${input.constraintIdx ?? "new"}`}
         type="text"
         autoFocus
-        title={hint}
+        data-tooltip={hint}
+        aria-label={hint}
         variables={variables}
         defaultValue={String(input.defaultAngle)}
         onKeyDown={(e) => {

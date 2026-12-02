@@ -11,6 +11,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import { exportPartPcad, importPartPcad } from "./exportPart.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -409,7 +410,7 @@ test.describe.serial("rook", () => {
     const bar = page.locator(".sketch-distance-input-overlay");
     await expect(bar).toBeVisible();
     await bar.locator("input").first().fill(String(CRENELS));
-    await page.getByTitle("Create the pattern").click();
+    await page.locator(tip("Create the pattern")).click();
     await expect
       .poll(
         () =>
@@ -461,7 +462,7 @@ test.describe.serial("rook", () => {
     await expect(
       bar.locator("button", { hasText: /Cutting objects: 2 objects/ }),
     ).toBeVisible();
-    await page.getByTitle("Apply Cut").click();
+    await page.locator(tip("Apply Cut")).click();
     await expect
       .poll(
         () =>
@@ -589,7 +590,7 @@ test.describe.serial("rook", () => {
     const overlay = page.locator(".sketch-distance-input-overlay");
     await expect(overlay).toBeVisible();
     await overlay.locator("input").first().fill(String(RIM_BEVEL));
-    await page.getByTitle("Confirm — apply the chamfer").click();
+    await page.locator(tip("Confirm — apply the chamfer")).click();
     await expect
       .poll(
         () =>

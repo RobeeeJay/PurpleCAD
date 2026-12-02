@@ -29,7 +29,7 @@ export default function ExtrudeActions({ itemId, groupIds, fusedId, entryId }) {
   return (
     <button
       className={`timeline-action-btn${editActive ? " active" : ""}`}
-      title="Edit extrusion — change the profile and length, then Confirm"
+      data-tooltip="Edit extrusion — change the profile and length, then Confirm"
       onClick={(e) => {
         e.stopPropagation();
         // Enter profile mode FIRST: setExtrudeSelectMode spreads

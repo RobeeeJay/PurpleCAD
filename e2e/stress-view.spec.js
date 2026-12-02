@@ -6,6 +6,7 @@
 // cannot: the worker, the store, and the field actually reaching the mesh.
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -90,7 +91,7 @@ test.describe.serial("stress view", () => {
     const bar = page.locator(".sketch-distance-input-overlay");
     await expect(bar).toBeVisible();
     await expect(bar.locator("button", { hasText: /2 objects/ })).toBeVisible();
-    await page.getByTitle("Apply Union").click();
+    await page.locator(tip("Apply Union")).click();
     await expect
       .poll(
         () =>
@@ -251,7 +252,7 @@ test.describe.serial("stress view", () => {
       window.__store.getState().clearStressResult();
       window.__store.getState().selectItem(null);
     });
-    const button = page.getByTitle(/^Stress —/);
+    const button = page.locator(tip(/^Stress —/));
     await expect(button).toBeVisible();
     // No body selected: there is nothing to analyse, and the tool says so
     // rather than opening onto an empty pick.
@@ -266,8 +267,8 @@ test.describe.serial("stress view", () => {
 
     const bar = page.locator(".sketch-distance-input-overlay");
     await expect(bar).toBeVisible();
-    const held = bar.getByTitle(/faces that are HELD/);
-    const loaded = bar.getByTitle(/force is applied to/);
+    const held = bar.locator(tip(/faces that are HELD/));
+    const loaded = bar.locator(tip(/force is applied to/));
     await expect(held).toContainText("none");
     await expect(loaded).toContainText("none");
 
@@ -295,7 +296,7 @@ test.describe.serial("stress view", () => {
 
     await page.mouse.click(faces.min.x, faces.min.y);
     await expect(held).not.toContainText("none");
-    await bar.getByTitle(/force is applied to/).click();
+    await bar.locator(tip(/force is applied to/)).click();
     await page.mouse.click(faces.max.x, faces.max.y);
     await expect(loaded).not.toContainText("none");
 
@@ -329,27 +330,27 @@ test.describe.serial("stress view", () => {
     // Reset clears BOTH picks and returns to the held phase, so a load case
     // that went wrong can be started over without losing the force or the
     // material already set.
-    const reset = bar.getByTitle(/Clear both face picks/);
+    const reset = bar.locator(tip(/Clear both face picks/));
     await reset.click();
     await expect(held).toContainText("none");
     await expect(loaded).toContainText("none");
     await expect(reset).toBeDisabled();
     await expect(
-      bar.getByTitle(/Total force over the loaded faces/).locator("input"),
+      bar.locator(tip(/Total force over the loaded faces/)).locator("input"),
     ).toHaveValue("500");
     // Pick them again to carry on.
     await page.mouse.click(faces.min.x, faces.min.y);
-    await bar.getByTitle(/force is applied to/).click();
+    await bar.locator(tip(/force is applied to/)).click();
     await page.mouse.click(faces.max.x, faces.max.y);
     await expect(held).not.toContainText("none");
     await expect(loaded).not.toContainText("none");
 
     // The title sits on the label+field wrapper, so the input is inside it.
     await bar
-      .getByTitle(/Total force over the loaded faces/)
+      .locator(tip(/Total force over the loaded faces/))
       .locator("input")
       .fill("800");
-    await page.getByTitle(/^Solve the load case/).click();
+    await page.locator(tip(/^Solve the load case/)).click();
     await expect
       .poll(
         () => page.evaluate(() => !!window.__store.getState().stressResult),
@@ -434,7 +435,7 @@ test.describe.serial("stress view", () => {
     });
     expect(shape.baked).toBe(0);
     expect(shape.drawnVerts).toBeGreaterThan(8);
-    await expect(page.getByTitle(/^Stress —/)).toBeEnabled();
+    await expect(page.locator(tip(/^Stress —/))).toBeEnabled();
 
     // And it solves: held at one end along X, pulled down at the other.
     const summary = await page.evaluate(async () => {

@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // The extrude dialog's Combine checkbox.  On (the default): the extrusion
 // merges into the body it is attached to, here the cube its sketch sits on.
@@ -63,7 +64,7 @@ test.describe.serial("Combine in the extrude dialog", () => {
   // standalone extrusion comes from the second circle: from the first it would
   // overlap the merged one and be joined into it too.
   const pickCircle = async (dx = 0) => {
-    await page.getByTitle("Reset view").click();
+    await page.locator(tip("Reset view")).click();
     await page.evaluate(() =>
       window.__store.getState().setExtrudeSelectMode("profile"),
     );
@@ -97,7 +98,7 @@ test.describe.serial("Combine in the extrude dialog", () => {
       });
       s.selectItem(null);
     });
-    await page.getByTitle("Reset view").click();
+    await page.locator(tip("Reset view")).click();
     await page.evaluate(() =>
       window.__store.getState().setSketchPlacementMode(true),
     );
@@ -172,9 +173,11 @@ test.describe.serial("Combine in the extrude dialog", () => {
     );
   const editMerged = () =>
     page
-      .getByTitle("Edit extrusion — change the profile and length", {
-        exact: false,
-      })
+      .locator(
+        tip("Edit extrusion — change the profile and length", {
+          exact: false,
+        }),
+      )
       .last()
       .click();
   const mergedId = () =>
@@ -283,9 +286,11 @@ test.describe.serial("Combine in the extrude dialog", () => {
         window.__store.getState().items.find((i) => i.type === "extrude").id,
     );
     await page
-      .getByTitle("Edit extrusion — change the profile and length", {
-        exact: false,
-      })
+      .locator(
+        tip("Edit extrusion — change the profile and length", {
+          exact: false,
+        }),
+      )
       .first()
       .click();
     await expect(overlay()).toBeVisible({ timeout: 5000 });

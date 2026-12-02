@@ -156,7 +156,7 @@ const RevolveEditDialog = () => {
           <button
             className="variables-dialog-close"
             onClick={cancel}
-            title="Cancel — restore the original"
+            data-tooltip="Cancel — restore the original"
           >
             ×
           </button>
@@ -174,7 +174,7 @@ const RevolveEditDialog = () => {
             <button
               type="button"
               style={pickBtnStyle(!sm.profile)}
-              title="Pick a new sketch region to revolve"
+              data-tooltip="Pick a new sketch region to revolve"
               onClick={() => setSweepProfile(null)}
             >
               {sm.profile ? "Pick new geometry" : "Click a region…"}
@@ -182,7 +182,7 @@ const RevolveEditDialog = () => {
             <button
               type="button"
               style={pickBtnStyle(!sm.axis)}
-              title="Pick a new rotation axis line (any sketch)"
+              data-tooltip="Pick a new rotation axis line (any sketch)"
               onClick={() => setSweepAxis(null)}
             >
               {sm.axis ? "Pick new axis" : "Click a line…"}
@@ -197,7 +197,7 @@ const RevolveEditDialog = () => {
             <>
               <label
                 style={rowLabel}
-                title="Turns the profile is spun through around the axis. 1 is a full solid of revolution; 0.5 gives a half."
+                data-tooltip="Turns the profile is spun through around the axis. 1 is a full solid of revolution; 0.5 gives a half."
               >
                 <span>Rotations</span>
                 <FormulaInput
@@ -211,7 +211,7 @@ const RevolveEditDialog = () => {
               </label>
               <label
                 style={rowLabel}
-                title="Rise along the axis per full turn. Non-zero turns the revolve into a helix, which is how a thread is cut."
+                data-tooltip="Rise along the axis per full turn. Non-zero turns the revolve into a helix, which is how a thread is cut."
               >
                 <span>Offset per rotation (mm)</span>
                 <FormulaInput
@@ -241,7 +241,7 @@ const RevolveEditDialog = () => {
               {params.prism && (
                 <label
                   style={rowLabel}
-                  title="Number of flat sides in the faceted sweep. Higher looks rounder; 3 gives a triangular section."
+                  data-tooltip="Number of flat sides in the faceted sweep. Higher looks rounder; 3 gives a triangular section."
                 >
                   <span>Sides</span>
                   <FormulaInput

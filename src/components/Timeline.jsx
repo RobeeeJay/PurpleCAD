@@ -393,7 +393,8 @@ const Timeline = () => {
         <span>Timeline</span>
         <button
           className="timeline-recalc-btn"
-          title="Recalculate every step from the beginning"
+          data-tooltip="Recalculate every step from the beginning"
+          aria-label="Recalculate every step from the beginning"
           onClick={() => {
             // Lazy-import so the orchestrator module isn't pulled into
             // the worker's transitive graph (see regenerateOrchestrator.js
@@ -470,7 +471,7 @@ const Timeline = () => {
               {failed && (
                 <span
                   className="timeline-failed-badge"
-                  title="This chamfer/fillet couldn't rebuild after the geometry changed — its edge/face is gone or OCC rejected it. Retarget (re-apply) or edit it to fix; the shown shape is stale."
+                  data-tooltip="This chamfer/fillet couldn't rebuild after the geometry changed — its edge/face is gone or OCC rejected it. Retarget (re-apply) or edit it to fix; the shown shape is stale."
                 >
                   ⚠
                 </span>
@@ -497,7 +498,7 @@ const Timeline = () => {
                 ) && (
                   <button
                     className="timeline-action-btn"
-                    title="Edit dimensions"
+                    data-tooltip="Edit dimensions"
                     onClick={(e) => {
                       e.stopPropagation();
                       openBoxDialog(entry.instruction.item.id);
@@ -518,7 +519,7 @@ const Timeline = () => {
               {chamferInfo(entry) && (
                 <button
                   className="timeline-action-btn"
-                  title={`Edit ${
+                  data-tooltip={`Edit ${
                     chamferInfo(entry).isFillet ? "fillet" : "chamfer"
                   } — reopens the creation overlay with its selection and values`}
                   onClick={(e) => {
@@ -537,7 +538,8 @@ const Timeline = () => {
                         ? " active"
                         : ""
                     }`}
-                    title="Retarget push/pull — adjust the selected face(s) and confirm"
+                    data-tooltip="Retarget push/pull — adjust the selected face(s) and confirm"
+                    aria-label="Retarget push/pull — adjust the selected face(s) and confirm"
                     onClick={(e) => {
                       e.stopPropagation();
                       restoreToHistory(entry.id);
@@ -549,7 +551,7 @@ const Timeline = () => {
                   </button>
                   <button
                     className="timeline-action-btn"
-                    title="Edit push/pull distance"
+                    data-tooltip="Edit push/pull distance"
                     onClick={(e) => {
                       e.stopPropagation();
                       setPushPullEditTarget({ entryId: entry.id });
@@ -562,7 +564,7 @@ const Timeline = () => {
               {shellInfo(entry) && (
                 <button
                   className="timeline-action-btn"
-                  title="Edit shell"
+                  data-tooltip="Edit shell"
                   onClick={(e) => {
                     e.stopPropagation();
                     setShellTarget({ itemId: entry.itemId, entryId: entry.id });
@@ -574,7 +576,7 @@ const Timeline = () => {
               {simplifyInfo(entry) && (
                 <button
                   className="timeline-action-btn"
-                  title="Edit simplify — deviation or triangle count"
+                  data-tooltip="Edit simplify — deviation or triangle count"
                   onClick={(e) => {
                     e.stopPropagation();
                     setSimplifyTarget({
@@ -589,7 +591,7 @@ const Timeline = () => {
               {convertInfo(entry) && (
                 <button
                   className="timeline-action-btn"
-                  title="Edit convert to surfaces — tolerance"
+                  data-tooltip="Edit convert to surfaces — tolerance"
                   onClick={(e) => {
                     e.stopPropagation();
                     setConvertTarget({
@@ -604,7 +606,7 @@ const Timeline = () => {
               {holeInfo(entry) && (
                 <button
                   className="timeline-action-btn"
-                  title="Edit hole — length / thread / diameter / tolerance"
+                  data-tooltip="Edit hole — length / thread / diameter / tolerance"
                   onClick={(e) => {
                     e.stopPropagation();
                     restoreToHistory(entry.id);
@@ -617,7 +619,7 @@ const Timeline = () => {
               {embossInfo(entry) && (
                 <button
                   className="timeline-action-btn"
-                  title="Edit emboss — mode / angle / offset / scale / depth"
+                  data-tooltip="Edit emboss — mode / angle / offset / scale / depth"
                   onClick={(e) => {
                     e.stopPropagation();
                     beginEmbossEdit(entry.id);
@@ -629,7 +631,7 @@ const Timeline = () => {
               {textureInfo(entry) && (
                 <button
                   className="timeline-action-btn"
-                  title="Edit texture — reopens the tool on the pre-texture step"
+                  data-tooltip="Edit texture — reopens the tool on the pre-texture step"
                   onClick={(e) => {
                     e.stopPropagation();
                     beginTextureEdit(entry.id);
@@ -641,7 +643,7 @@ const Timeline = () => {
               {draftInfo(entry) && (
                 <button
                   className="timeline-action-btn"
-                  title="Edit draft — angle / flip / faces"
+                  data-tooltip="Edit draft — angle / flip / faces"
                   onClick={(e) => {
                     e.stopPropagation();
                     restoreToHistory(entry.id);
@@ -658,7 +660,7 @@ const Timeline = () => {
                       ? " active"
                       : ""
                   }`}
-                  title="Edit revolve — change parameters, re-pick the profile or axis"
+                  data-tooltip="Edit revolve — change parameters, re-pick the profile or axis"
                   onClick={(e) => {
                     e.stopPropagation();
                     restoreToHistory(entry.id);
@@ -676,7 +678,8 @@ const Timeline = () => {
                       ? " active"
                       : ""
                   }`}
-                  title="Retarget pipe — re-pick the profile and path"
+                  data-tooltip="Retarget pipe — re-pick the profile and path"
+                  aria-label="Retarget pipe — re-pick the profile and path"
                   onClick={(e) => {
                     e.stopPropagation();
                     restoreToHistory(entry.id);
@@ -694,7 +697,8 @@ const Timeline = () => {
                       ? " active"
                       : ""
                   }`}
-                  title="Retarget loft — re-pick the two profile regions"
+                  data-tooltip="Retarget loft — re-pick the two profile regions"
+                  aria-label="Retarget loft — re-pick the two profile regions"
                   onClick={(e) => {
                     e.stopPropagation();
                     restoreToHistory(entry.id);
@@ -708,7 +712,7 @@ const Timeline = () => {
               {canDelete(index) && (
                 <button
                   className="timeline-delete-btn"
-                  title="Delete entry"
+                  data-tooltip="Delete entry"
                   onClick={(e) => {
                     e.stopPropagation();
                     deleteHistoryEntry(entry.id);
@@ -728,7 +732,7 @@ const Timeline = () => {
       </div>
       <button
         className="timeline-end-btn"
-        title="Jump to the latest step (end of the timeline)"
+        data-tooltip="Jump to the latest step (end of the timeline)"
         disabled={toolLocked || displayIndex >= history.length - 1}
         onClick={() => {
           if (toolLocked || history.length === 0) return;

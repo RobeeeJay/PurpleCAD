@@ -138,7 +138,7 @@ export default function SketchOverlays({
                   extrudeDepthInput.defaultDepth,
               );
             }}
-            title="Cut — subtract this solid from the target instead of adding it"
+            data-tooltip="Cut — subtract this solid from the target instead of adding it"
             style={{
               fontSize: 11,
               padding: "2px 8px",
@@ -164,7 +164,7 @@ export default function SketchOverlays({
               that isn't built (combineLocked, set in useSceneSync). */}
           <label
             htmlFor="extrude-combine"
-            title={
+            data-tooltip={
               extrudeDepthInput.cut
                 ? "A cut always subtracts from the body — Combine doesn't apply"
                 : extrudeDepthInput.combineLocked
@@ -217,7 +217,7 @@ export default function SketchOverlays({
           <button
             type="button"
             onClick={() => cameraControlsRef.current?.beginExtrudeStartPick?.()}
-            title="Start from… — pick a face or sketch plane to offset where the extrude begins"
+            data-tooltip="Start from… — pick a face or sketch plane to offset where the extrude begins"
             style={{
               fontSize: 11,
               padding: "2px 6px",
@@ -246,7 +246,8 @@ export default function SketchOverlays({
             type="text"
             variables={variables}
             id="extrude-offset"
-            title="Offset the extrude start ± from the sketch plane (or the picked Start-from face)"
+            data-tooltip="Offset the extrude start ± from the sketch plane (or the picked Start-from face)"
+            aria-label="Offset the extrude start ± from the sketch plane (or the picked Start-from face)"
             // ± distance the prism base is slid along the profile normal.  A
             // bare number or a formula; negative slides the opposite way, 0
             // starts flush with the sketch plane / picked face.
@@ -285,7 +286,7 @@ export default function SketchOverlays({
           <button
             type="button"
             onClick={() => cameraControlsRef.current?.beginExtrudeToPick?.()}
-            title="To… — click a face and the distance is set so the extrude reaches it"
+            data-tooltip="To… — click a face and the distance is set so the extrude reaches it"
             style={{
               fontSize: 11,
               padding: "2px 6px",
@@ -300,7 +301,7 @@ export default function SketchOverlays({
             To…
           </button>
           <span
-            title="How far the profile is extruded along its normal. Negative extrudes backwards through the sketch plane; the prism starts at the plane either way."
+            data-tooltip="How far the profile is extruded along its normal. Negative extrudes backwards through the sketch plane; the prism starts at the plane either way."
             style={{ fontSize: 11, color: "#aaa", marginRight: 4 }}
           >
             Distance (mm):
@@ -310,7 +311,8 @@ export default function SketchOverlays({
             type="text"
             autoFocus
             id="extrude-distance"
-            title="How far the profile is extruded along its normal. Negative extrudes backwards through the sketch plane; the prism starts at the plane either way."
+            data-tooltip="How far the profile is extruded along its normal. Negative extrudes backwards through the sketch plane; the prism starts at the plane either way."
+            aria-label="How far the profile is extruded along its normal. Negative extrudes backwards through the sketch plane; the prism starts at the plane either way."
             variables={variables}
             // Accept either a bare number or a formula like "width * 2".
             value={
@@ -352,7 +354,7 @@ export default function SketchOverlays({
           <button
             type="button"
             onClick={confirmExtrude}
-            title="Confirm — create the extrude at this distance"
+            data-tooltip="Confirm — create the extrude at this distance"
             style={{
               fontSize: 11,
               padding: "3px 10px",
@@ -497,7 +499,7 @@ export default function SketchOverlays({
                 {sketchModifyMode === "chamfer" ? "Chamfer" : "Bevel"}
               </span>
               <label
-                title={
+                data-tooltip={
                   sketchModifyMode === "chamfer"
                     ? "How far back from the corner each edge is cut. Bigger takes more off both lines; larger than a line's length is refused."
                     : "Radius of the arc replacing the corner. Bigger rounds it more; negative curves the arc the other way."
@@ -516,7 +518,12 @@ export default function SketchOverlays({
                   type="text"
                   key={sketchModifyMode}
                   variables={variables}
-                  title={
+                  data-tooltip={
+                    sketchModifyMode === "bevel"
+                      ? "A number in mm (negative flips the arc), or a formula"
+                      : "A number in mm, or a formula over the document variables"
+                  }
+                  aria-label={
                     sketchModifyMode === "bevel"
                       ? "A number in mm (negative flips the arc), or a formula"
                       : "A number in mm, or a formula over the document variables"
@@ -548,7 +555,7 @@ export default function SketchOverlays({
               <button
                 type="button"
                 onClick={() => useStore.getState().setSketchModifyMode(null)}
-                title={
+                data-tooltip={
                   sketchModifyMode === "chamfer"
                     ? "Done — leave the chamfer tool"
                     : "Done — leave the bevel tool"

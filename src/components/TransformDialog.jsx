@@ -87,14 +87,14 @@ const TransformDialog = () => {
 
   const row = (label, render, extra, hint) => (
     <div className="tf-row">
-      <span className="tf-label" title={hint}>
+      <span className="tf-label" data-tooltip={hint}>
         {label}
       </span>
       <div className="tf-fields">
         {DISPLAY_AXES.map((a) => (
           <label
             key={a.label}
-            title={hint}
+            data-tooltip={hint}
             className={`tf-field tf-axis-${a.label.toLowerCase()}`}
           >
             <span>{a.label}</span>
@@ -131,7 +131,7 @@ const TransformDialog = () => {
         ),
         <button
           className={`tf-lock${locked ? " on" : ""}`}
-          title={
+          data-tooltip={
             locked
               ? "Lengths scale proportionally — click to edit axes individually"
               : "Lengths scale individually — click to lock proportions"
