@@ -170,11 +170,11 @@ async function addExtrude(step, sketchId, bodies, bodyCentres, notes) {
     );
   } else if (step.op === "join") {
     const maxId = maxItemId(store.history);
-    const host = bodies.get(step.bodyNames[0]);
-    await runExtrudeUnion(defsFrom(maxId + 2), [host], maxId + 1);
+    const hosts = step.targets.map((name) => bodies.get(name));
+    await runExtrudeUnion(defsFrom(maxId + 2), hosts, maxId + 1);
     named(maxId + 1, step.bodyNames[0]);
   } else {
-    for (const name of step.bodyNames) {
+    for (const name of step.targets) {
       const maxId = maxItemId(useStore.getState().history);
       await runCutExtrudes(defsFrom(maxId + 2), bodies.get(name), maxId + 1);
       named(maxId + 1, name);

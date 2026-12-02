@@ -38,7 +38,7 @@ The same thing is available to an agent as `document.importFusion`:
 await window.__api.call("document.importFusion", { probe, up: "Z" });
 ```
 
-`probe` is the parsed JSON. `up` is the axis your Fusion is set to treat as up, `"Z"` (the default) or `"Y"`. The probe can't tell which, because it's a preference, not part of the design. Get it wrong and your part arrives lying on its side, which is at least easy to spot. The menu always uses Z.
+`probe` is the parsed JSON. `up` is the axis your Fusion treats as up, `"Z"` or `"Y"`. It's a preference, not part of the design, so a version 3 probe records the preference as it was when the probe ran, and that's what's used if you leave `up` out. A design made before you changed the preference won't follow it, so if a part arrives lying on its side, which is at least easy to spot, pass `up` yourself. A version 2 dump has no preference recorded and gets Z. The menu always uses the recorded preference.
 
 ## What Comes Across
 
@@ -70,12 +70,11 @@ That's 0.012% on the volume. PurpleCAD's figure comes from the triangle mesh rat
 - **Ellipses and text are left out** of sketches, and listed.
 - **A curve that ends partway along another isn't a junction in PurpleCAD** unless both are lines. Fusion splits a circle where a line ends on it, and a line where an arc ends on it; PurpleCAD's region finder doesn't, so a profile bounded that way has no region. The medal's hook is one, and the import takes the nearest region by area instead, which is wrong. That's a region-finder change, not an importer one.
 - **Two-sided, symmetric, thin, tapered and to-object extrudes** are reported and skipped, and so is anything that depends on them.
-- **Which bodies a join or cut works on** is guessed from the bodies Fusion reports afterwards, because the version 2 probe can't read `participantBodies`. Whether that ever differs from what Fusion chose isn't known: there's nothing yet to compare it with.
+- **Which bodies a join or cut works on** comes from `participantBodies`, which a version 2 probe couldn't read (Fusion returns it as a plain list, and only version 3 unpacks it). When it's empty, which in Fusion means "whatever the extrude meets", or the dump is version 2, the importer takes the bodies Fusion reports afterwards. Whether those ever differ from what Fusion actually cut isn't known yet.
 - **No revolve, chamfer, move, copy, combine, shell, pattern or hole** yet.
 - **Mesh-based bodies never will be.** A body that starts as an imported mesh in Fusion (the chess set's pieces) has nothing to rebuild from. Import the STEP file the probe wrote instead.
 - **A fillet radius is a number**, not the formula it had in Fusion.
 - **Text placement can't be read.** Fusion throws an internal error when asked for the layout of text along a curve, so no version of the probe can get it.
-- **An extrude's `participantBodies` isn't readable** in the version 2 probe. Fusion returns it as a plain list that the script doesn't unpack yet. It only matters once cuts are imported.
 
 ## Future Work
 

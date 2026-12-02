@@ -3,9 +3,10 @@
 //
 // Pure: no store, no OCC.  The executor (execute.js) turns the steps into
 // items.  Fusion works in cm, and a PurpleCAD scene unit is also 10 mm, so
-// lengths cross unchanged.  Fusion can be set to Y up or Z up, and the probe
-// cannot tell which: `up` says.  A Y-up design's world IS the scene frame (Y
-// up); a Z-up one is the user frame, internal (x, z, -y).
+// lengths cross unchanged.  Fusion can be set to Y up or Z up; `up` says
+// which, defaulting to the preference a version 3 probe records.  A Y-up
+// design's world IS the scene frame (Y up); a Z-up one is the user frame,
+// internal (x, z, -y).
 
 import * as THREE from "three";
 import { lengthFormula } from "./expressions.js";
@@ -214,12 +215,17 @@ function extrudeStep(entry, bodies, sketchTransforms, report) {
   const start = startOffset(f, sketchTransforms.get(sketch));
   if (start.reason) return skip(start.reason);
   const bodyNames = items(entry.entity.bodies).map((b) => b.name);
-  // A join or cut works on bodies that exist already.  Which ones Fusion
-  // chose (participantBodies) the version 2 probe can't read, so they are
-  // taken from the bodies it reports afterwards, which have the same names.
+  // A join or cut works on bodies that exist already: the ones Fusion was
+  // told to (participantBodies, readable from probe version 3), or, when
+  // that is empty or unreadable, the bodies it reports afterwards, which
+  // have the same names.
+  const participants = Array.isArray(f.participantBodies)
+    ? f.participantBodies.map((b) => b.name).filter(Boolean)
+    : [];
+  const targets = participants.length ? participants : bodyNames;
   if (op !== "new") {
-    const missing = bodyNames.filter((b) => !bodies.has(b));
-    if (!bodyNames.length || missing.length)
+    const missing = targets.filter((b) => !bodies.has(b));
+    if (!targets.length || missing.length)
       return skip(`its body ${missing.join(", ")} was not imported`);
   }
   if (
@@ -238,6 +244,7 @@ function extrudeStep(entry, bodies, sketchTransforms, report) {
     name,
     op,
     bodyNames,
+    targets,
     sketch,
     profiles: profiles.map((p) => ({
       centroid: p.centroid.slice(0, 2),
@@ -298,8 +305,10 @@ function filletSteps(entry, bodies, toScene, report) {
   return steps;
 }
 
-export function planFromProbe(probe, { up = "Z" } = {}) {
+export function planFromProbe(probe, { up } = {}) {
   const report = [];
+  // Told, else the preference the probe recorded (version 3), else Z.
+  up = up ?? probe?.upPreference ?? "Z";
   const toScene = worldToScene(up);
   if (probe?.format !== "purplecad-fusion-probe" || probe.version < 2)
     throw new Error("Not a PurpleCAD probe dump of version 2 or later.");

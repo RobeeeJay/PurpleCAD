@@ -34,7 +34,7 @@ defineCommand({
 defineCommand({
   name: "document.importFusion",
   description:
-    'Rebuild a Fusion design in the current document from a dump written by the PurpleCAD probe script (fusion-exports/PurpleCADProbe): its user parameters become variables, and its sketches, new-body extrudes and constant-radius fillets are rebuilt in timeline order. up is the design\'s up axis in Fusion, "Z" (default) or "Y". Returns the items built, a note for everything that was left out or approximated, and the bodies with their bounding boxes and volumes.',
+    'Rebuild a Fusion design in the current document from a dump written by the PurpleCAD probe script (fusion-exports/PurpleCADProbe): its user parameters become variables, and its sketches, new-body extrudes and constant-radius fillets are rebuilt in timeline order. up is the axis Fusion treats as up, "Z" or "Y"; when left out, the preference a version 3 probe recorded, else "Z". Returns the items built, a note for everything that was left out or approximated, and the bodies with their bounding boxes and volumes.',
   input: {
     properties: {
       probe: { type: "object" },
@@ -42,7 +42,7 @@ defineCommand({
     },
     required: ["probe"],
   },
-  run: async ({ probe, up = "Z" }) => {
+  run: async ({ probe, up }) => {
     let plan;
     try {
       plan = planFromProbe(probe, { up });

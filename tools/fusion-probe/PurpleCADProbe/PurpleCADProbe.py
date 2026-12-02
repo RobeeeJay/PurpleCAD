@@ -7,6 +7,9 @@ Version 2 steps the timeline marker to each feature in turn (and puts it back
 at the end), because Fusion only reports a feature's inputs -- the edges a
 fillet takes, a combine's bodies -- with the timeline rolled back to it.  It
 also writes a STEP file of the finished design beside the JSON.
+
+Version 3 unpacks plain lists (an extrude's participantBodies came back as an
+unreadable vector) and records which axis Fusion is set to treat as up.
 """
 import json
 import os
@@ -15,7 +18,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 2
+VERSION = 3
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -189,7 +192,12 @@ def value(v, depth):
     if isinstance(v, (list, tuple)):
         return [value(x, depth) for x in v[:MAX_ITEMS]]
     if not isinstance(getattr(v, "objectType", None), str):
-        return repr(v)
+        # Some properties return a plain vector (participantBodies), not a
+        # collection with count and item.
+        try:
+            return [value(x, depth) for x in list(v)[:MAX_ITEMS]]
+        except TypeError:
+            return repr(v)
     v = downcast(v)
     kind = kind_of(v)
     if kind in VECTORISH:
@@ -423,6 +431,14 @@ def export_step(design, path):
     return os.path.basename(path)
 
 
+def up_preference(app):
+    # The user's CURRENT preference, which a design made before it changed
+    # may not follow; the importer uses it only when not told otherwise.
+    orientation = app.preferences.generalPreferences.defaultModelingOrientation
+    z_up = adsk.core.DefaultModelingOrientations.ZUpModelingOrientation
+    return "Z" if orientation == z_up else "Y"
+
+
 def run(context):
     ui = None
     try:
@@ -452,6 +468,7 @@ def run(context):
             "components": [c.name for c in each(design.allComponents)],
             "occurrences": occurrences(design),
         }
+        attempt(data, "upPreference", lambda: up_preference(app))
         # A direct-modelling design has no timeline to read.
         if design.designType == adsk.fusion.DesignTypes.ParametricDesignType:
             data["timeline"] = timeline(design)
