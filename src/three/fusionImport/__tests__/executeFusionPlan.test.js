@@ -231,6 +231,25 @@ describe("executeFusionPlan", () => {
     120000,
   );
 
+  // The medal's rim fillet failed in OCC with a walking failure along an
+  // edge of a periodic face spanning more than a full turn; the fillet now
+  // retries on a copy with its closed faces split.  Every step the importer
+  // supports builds, to the end (the lettering needs a version 5 dump).
+  const medal = "fusion-exports/Batchelor Commodore Medal v5-probe.json";
+  it.skipIf(!fs.existsSync(medal))(
+    "rebuilds the medal through all of its fillets",
+    async () => {
+      useStore.getState().newDocument();
+      const probe = JSON.parse(fs.readFileSync(medal, "utf8"));
+      const result = await executeFusionPlan(planFromProbe(probe));
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      const steps = new Set(result.built.map((b) => b.step));
+      for (const name of ["Fillet1", "Fillet3", "Fillet4"])
+        expect(steps.has(name), `built: ${[...steps]}`).toBe(true);
+    },
+    300000,
+  );
+
   // The stand's right half is held symmetric to its left in Fusion, and
   // `d5` sets the left half of the slot from ItemWidth.  With the right half
   // a mirror copy, a wider item widens the slot on both sides of the centre

@@ -679,6 +679,13 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   checked "some triangles came back" passed on the broken result
   (`hollowChamferRepro`); check the mesh is closed -- every welded edge shared
   by exactly two triangles -- as `cogBevel.test.js` does.
+  **A fillet can fail walking along an edge of a periodic face wider than a
+  full turn.** A union that merges two coaxial walls (a Fusion medal's rim:
+  ring wall plus backing disc) left one cylindrical face spanning 0 to 7.67
+  rad, and MakeFillet reported WalkingFailure on its rim edge at any radius.
+  `FilletShape` now retries on a copy split by `ShapeUpgrade_ShapeDivideClosed`,
+  which fixed the medal -- but a hook built to the same pattern still fails
+  with and without it, so it is a fallback, not an explanation.
   BRepCheck is not enough on its own: at 0.4 mm the cog passes it yet its top
   face meshes with a patch missing on every tooth (240 open edges, identical
   at every mesher setting tried), and the stricter `BRepAlgoAPI_Check` flags
