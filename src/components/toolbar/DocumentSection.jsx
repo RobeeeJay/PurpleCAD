@@ -1,5 +1,8 @@
 import { weldForImport, openMeshWarning } from "../../three/importWeld.js";
-import { planFromProbe } from "../../three/fusionImport/plan.js";
+import {
+  planFromProbe,
+  fusionDesignName,
+} from "../../three/fusionImport/plan.js";
 import { executeFusionPlan } from "../../three/fusionImport/execute.js";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -383,7 +386,11 @@ const DocumentSection = () => {
         );
       } else if (ext === "json") {
         const probe = JSON.parse(await file.text());
-        const result = await executeFusionPlan(planFromProbe(probe));
+        const plan = planFromProbe(probe);
+        // A design of its own, like a .pcad: planned first, so a dump that
+        // can't be read leaves no empty project behind.
+        await createProject(fusionDesignName(probe, file.name));
+        const result = await executeFusionPlan(plan);
         const built = new Set(result.built.map((b) => b.step)).size;
         // A report of several lines, which the 4-second toast is too small
         // and too alarming for.

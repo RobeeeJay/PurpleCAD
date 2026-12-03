@@ -2,7 +2,10 @@ import { useStore } from "../../store";
 import { ApiError, defineCommand } from "../registry.js";
 import { waitForSettled } from "../settle.js";
 import { bodySummary, NON_BODY_TYPES } from "../bodies.js";
-import { planFromProbe } from "../../three/fusionImport/plan.js";
+import {
+  planFromProbe,
+  fusionDesignName,
+} from "../../three/fusionImport/plan.js";
 import { executeFusionPlan } from "../../three/fusionImport/execute.js";
 
 defineCommand({
@@ -34,21 +37,24 @@ defineCommand({
 defineCommand({
   name: "document.importFusion",
   description:
-    'Rebuild a Fusion design in the current document from a dump written by the PurpleCAD probe script (fusion-exports/PurpleCADProbe): its user parameters become variables, and its sketches, new-body extrudes and constant-radius fillets are rebuilt in timeline order. up is the axis Fusion treats as up, "Z" or "Y"; when left out, the preference a version 3 probe recorded, else "Z". Returns the items built, a note for everything that was left out or approximated, and the bodies with their bounding boxes and volumes.',
+    'Rebuild a Fusion design in the current document from a dump written by the PurpleCAD probe script (fusion-exports/PurpleCADProbe): its user parameters become variables, and its sketches, new-body extrudes and constant-radius fillets are rebuilt in timeline order. up is the axis Fusion treats as up, "Z" or "Y"; when left out, the preference a version 3 probe recorded, else "Z". With newProject true it first opens a new project named after the design, as the Load / Import menu does; otherwise it builds into the current document. Returns the items built, a note for everything that was left out or approximated, and the bodies with their bounding boxes and volumes.',
   input: {
     properties: {
       probe: { type: "object" },
       up: { type: "string", enum: ["Y", "Z"] },
+      newProject: { type: "boolean" },
     },
     required: ["probe"],
   },
-  run: async ({ probe, up }) => {
+  run: async ({ probe, up, newProject }) => {
     let plan;
     try {
       plan = planFromProbe(probe, { up });
     } catch (err) {
       throw new ApiError("BAD_ARGS", err.message);
     }
+    if (newProject)
+      await useStore.getState().createProject(fusionDesignName(probe));
     const result = await executeFusionPlan(plan);
     const ids = [...new Set(result.built.map((b) => b.id))];
     return {

@@ -55,8 +55,14 @@ test.describe.serial("Fusion import", () => {
     pcadFile = (await exportPartPcad(page, testInfo, "fusion-block")).file;
   });
 
-  test("imports through the Load / Import menu and reports what it built", async () => {
+  // Like a .pcad, a design imported from the menu opens as a new project,
+  // named after it, and leaves the project that was open alone.
+  test("imports through the Load / Import menu into a new project named after the design", async () => {
     await call("document.new", { discardCurrent: true });
+    const before = await page.evaluate(() => {
+      const s = window.__store.getState();
+      return { id: s.activeProjectId, count: s.projects.length };
+    });
     const report = new Promise((resolve) =>
       page.once("dialog", async (d) => {
         resolve(d.message());
@@ -78,6 +84,18 @@ test.describe.serial("Fusion import", () => {
       window.__store.getState().items.map((i) => i.name),
     );
     expect(names).toEqual(["Sketch1", "Block"]);
+    const after = await page.evaluate(() => {
+      const s = window.__store.getState();
+      return {
+        id: s.activeProjectId,
+        count: s.projects.length,
+        name: s.projects.find((p) => p.id === s.activeProjectId)?.name,
+      };
+    });
+    expect(after.id).not.toBe(before.id);
+    expect(after.count).toBe(before.count + 1);
+    // The fixture predates the recorded name, so the file name is used.
+    expect(after.name).toBe("Block");
   });
 
   test("cuts a hole, joins a boss from the top face and follows an arc", async () => {

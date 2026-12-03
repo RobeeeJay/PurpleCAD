@@ -1,9 +1,23 @@
 import { describe, it, expect } from "vitest";
 import fs from "fs";
-import { planFromProbe } from "../plan.js";
+import { planFromProbe, fusionDesignName } from "../plan.js";
 
 const read = (name) =>
   JSON.parse(fs.readFileSync(`test-files/${name}`, "utf8"));
+
+// An imported design opens as a project of its own, named as it is in Fusion.
+// The probe records that name; a dump from before it, or a hand-made one,
+// falls back to the file's name without the "-probe" the script adds.
+describe("fusionDesignName", () => {
+  it("takes Fusion's name for the design, else the dump's file name", () => {
+    expect(
+      fusionDesignName({ document: "Coaster Holder v5" }, "x-probe.json"),
+    ).toBe("Coaster Holder v5");
+    expect(fusionDesignName({}, "Block-probe.json")).toBe("Block");
+    expect(fusionDesignName({}, "plate.JSON")).toBe("plate");
+    expect(fusionDesignName({})).toBe("Fusion design");
+  });
+});
 
 describe("planFromProbe", () => {
   // Fusion's up axis is a preference the design doesn't carry; a version 3

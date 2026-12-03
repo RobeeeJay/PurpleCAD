@@ -508,6 +508,14 @@ function placeCanvas(canvas, steps, sketchTransforms, toScene, report) {
   );
 }
 
+// The name a design's project takes: Fusion's own name for the document, as
+// the probe records it, else the dump's file name without the probe's
+// "-probe" suffix.
+export function fusionDesignName(probe, fileName = "") {
+  const fromFile = fileName.replace(/\.json$/i, "").replace(/-probe$/i, "");
+  return (probe?.document || fromFile || "Fusion design").trim();
+}
+
 // adsk.fusion.FeatureOperations
 const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
 

@@ -32,7 +32,7 @@ If you keep your dumps in the repo's `fusion-exports/` folder, git ignores them.
 
 ## Step Two - Import It into PurpleCAD
 
-Choose **Load / Import > Import Fusion design** and pick the `.json`. The design is built into the open document, one step at a time, and when it's done an alert lists everything that was left out or approximated. Read that list: it's the only place you'll be told that a constraint wasn't carried over.
+Choose **Load / Import > Import Fusion design** and pick the `.json`. The design opens as a new project named after it, the way a `.pcad` does, so the project you had open is left alone. The name is the one Fusion gives the document ("Box Set Vertical Stand v4"), or the file's name without `-probe` for a dump that doesn't record it. It's built one step at a time, and when it's done an alert lists everything that was left out or approximated. Read that list: it's the only place you'll be told that a constraint wasn't carried over.
 
 The same thing is available to an agent as `document.importFusion`:
 
@@ -40,7 +40,7 @@ The same thing is available to an agent as `document.importFusion`:
 await window.__api.call("document.importFusion", { probe, up: "Z" });
 ```
 
-`probe` is the parsed JSON. `up` is the axis your Fusion treats as up, `"Z"` or `"Y"`. It's a preference, not part of the design, so a version 3 probe records the preference as it was when the probe ran, and that's what's used if you leave `up` out. A design made before you changed the preference won't follow it, so if a part arrives lying on its side, which is at least easy to spot, pass `up` yourself. A version 2 dump has no preference recorded and gets Z. The menu always uses the recorded preference.
+`probe` is the parsed JSON. `up` is the axis your Fusion treats as up, `"Z"` or `"Y"`. It's a preference, not part of the design, so a version 3 probe records the preference as it was when the probe ran, and that's what's used if you leave `up` out. A design made before you changed the preference won't follow it, so if a part arrives lying on its side, which is at least easy to spot, pass `up` yourself. A version 2 dump has no preference recorded and gets Z. The menu always uses the recorded preference. The agent command builds into the current document unless you pass `newProject: true`, which opens a new project named after the design first, as the menu does.
 
 ## What Comes Across
 
