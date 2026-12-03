@@ -334,4 +334,49 @@ test.describe.serial("real raycast picking", () => {
     await page.mouse.move(box.x + box.width - 12, box.y + 12);
     await expect.poll(lit).toBeNull();
   });
+
+  // The panel's lengths are read off the mesh, whose vertices are float32:
+  // a 108 mm cube measures 108.00000190734863, and the panel showed every
+  // digit of it.
+  test("the transform panel shows a 108 mm cube as 108, not its float32 reading", async () => {
+    await page.evaluate(() => {
+      const s = window.__store.getState();
+      s.setChamferSelectMode(null);
+      s.setSelectedSubGeometry(null);
+      s.addItem({
+        id: 401,
+        name: "Cube 401",
+        type: "cube",
+        children: [],
+        dimensions: { width: 10.8, height: 10.8, depth: 10.8 },
+        position: { x: 30, y: 5.4, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+      });
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__store.getState()._cameraControls.getItemLocalSizeMm(401),
+        ),
+      )
+      .not.toBeNull();
+    // Select only once the mesh exists: the panel reads the size off the mesh
+    // when it renders, and selecting in the same tick as the add rendered it
+    // with no mesh yet -- every length 0 and disabled.
+    await page.evaluate(() => window.__store.getState().selectItem(401));
+    const local = await page.evaluate(() =>
+      window.__store.getState()._cameraControls.getItemLocalSizeMm(401),
+    );
+    // Without this the test could pass on a clean reading and prove nothing.
+    expect(local.x, "the mesh reading carries float32 noise").not.toBe(108);
+
+    const inputs = page.locator(".transform-dialog input");
+    await expect(inputs).toHaveCount(9);
+    await expect
+      .poll(() => inputs.evaluateAll((els) => els.map((e) => e.value)), {
+        message: "the panel's position, length and rotation fields",
+      })
+      .toEqual(["300", "0", "54", "108", "108", "108", "0", "0", "0"]);
+  });
 });
