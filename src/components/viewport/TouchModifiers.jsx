@@ -16,7 +16,7 @@ export default function TouchModifiers() {
       <button
         className={touchShift ? "active" : ""}
         aria-pressed={touchShift}
-        title="Shift: add to the selection, or lock a drag to one axis"
+        data-tooltip="Shift: add to the selection, or lock a drag to one axis"
         onClick={toggleTouchShift}
       >
         Shift

@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // Texture tool lifecycle against the real app: start the tool from the
 // toolbar, feed it a real PNG (decoded by the renderer's Image+canvas path)
@@ -27,9 +28,11 @@ test.describe.serial("texture lifecycle", () => {
 
   test("apply a texture to a cube's top face via the dialog", async () => {
     await page
-      .getByTitle("Texture — displace faces with a black-and-white image", {
-        exact: false,
-      })
+      .locator(
+        tip("Texture — displace faces with a black-and-white image", {
+          exact: false,
+        }),
+      )
       .click();
     await expect(page.locator(".sketch-distance-input-overlay")).toBeVisible();
 
@@ -62,7 +65,7 @@ test.describe.serial("texture lifecycle", () => {
       { id: CUBE_ID, png: PNG_2x2 },
     );
 
-    await page.getByTitle("Confirm — apply the texture").click();
+    await page.locator(tip("Confirm — apply the texture")).click();
 
     await expect
       .poll(() =>
@@ -100,7 +103,7 @@ test.describe.serial("texture lifecycle", () => {
     });
 
     await page
-      .getByTitle("Edit texture — reopens the tool on the pre-texture step")
+      .locator(tip("Edit texture — reopens the tool on the pre-texture step"))
       .click();
 
     const armed = await page.evaluate((id) => {
@@ -123,7 +126,7 @@ test.describe.serial("texture lifecycle", () => {
       window.__store.getState().updateTextureParams({ depthMm: 3 }),
     );
     await page.waitForTimeout(400); // let the debounced preview settle
-    await page.getByTitle("Confirm — apply the texture").click();
+    await page.locator(tip("Confirm — apply the texture")).click();
 
     await expect
       .poll(() =>
@@ -187,7 +190,7 @@ test.describe.serial("texture lifecycle", () => {
     }, PNG_2x2);
     await page.waitForTimeout(1500); // clamped preview settles
 
-    await page.getByTitle("Confirm — apply the texture").click();
+    await page.locator(tip("Confirm — apply the texture")).click();
     await expect(page.locator(".busy-indicator")).toBeVisible({
       timeout: 10000,
     });
@@ -218,7 +221,7 @@ test.describe.serial("texture lifecycle", () => {
       window.__store.getState().updateTextureParams({ resolutionMm: 0.02 }),
     );
     await page.waitForTimeout(700);
-    await page.getByTitle("Confirm — apply the texture").click();
+    await page.locator(tip("Confirm — apply the texture")).click();
     await expect
       .poll(() => page.evaluate(() => window.__store.getState().toolError))
       .toMatch(/too dense/);
@@ -228,7 +231,7 @@ test.describe.serial("texture lifecycle", () => {
       window.__store.getState().updateTextureParams({ resolutionMm: 1.5 }),
     );
     await page.waitForTimeout(700);
-    await page.getByTitle("Confirm — apply the texture").click();
+    await page.locator(tip("Confirm — apply the texture")).click();
     await expect
       .poll(
         () =>

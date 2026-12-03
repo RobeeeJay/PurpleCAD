@@ -48,9 +48,11 @@ export async function exportPartPcad(page, testInfo, name) {
     }
   });
 
-  await page.locator('button[title="Save / Export"]').click();
+  await page.locator('button[data-tooltip="Save / Export"]').click();
   await page
-    .locator('button[title="Save the document as a portable .pcad file"]')
+    .locator(
+      'button[data-tooltip="Save the document as a portable .pcad file"]',
+    )
     .click();
 
   const text = await page.evaluate(async () => {

@@ -175,13 +175,18 @@ const PrimitiveDialog = () => {
             />
           </Field>
         ))}
-        <button type="button" onClick={close} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={close}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
-          title={isCreate ? "Create" : "Confirm dimensions"}
+          data-tooltip={isCreate ? "Create" : "Confirm dimensions"}
           style={barBtn(true)}
         >
           {isCreate ? "Create" : "Confirm"}

@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // After a Split, new objects must still get ids nothing has used.  The
 // MultiSystem2 sequence, with real clicks: split a body, delete one piece,
@@ -88,7 +89,7 @@ test("objects made after a Split get ids of their own", async () => {
       ],
     });
   });
-  await page.getByTitle("Reset view").click();
+  await page.locator(tip("Reset view")).click();
 
   // A sketch placed on the top of piece 3 by clicking it.
   await page.evaluate(() =>
@@ -125,7 +126,7 @@ test("objects made after a Split get ids of their own", async () => {
     s.selectItem(null);
   }, sketch.id);
   await page.waitForTimeout(1600); // fly-out tween
-  await page.getByTitle("Reset view").click();
+  await page.locator(tip("Reset view")).click();
   await page.evaluate(() =>
     window.__store.getState().setExtrudeSelectMode("profile"),
   );
@@ -168,9 +169,11 @@ test("objects made after a Split get ids of their own", async () => {
 
   // Editing the extrude opens on the extrude: its 5 mm, not the piece.
   await page
-    .getByTitle("Edit extrusion — change the profile and length", {
-      exact: false,
-    })
+    .locator(
+      tip("Edit extrusion — change the profile and length", {
+        exact: false,
+      }),
+    )
     .click();
   await expect(overlay).toBeVisible({ timeout: 5000 });
   await expect(page.locator("#extrude-distance")).toHaveValue("5.00");

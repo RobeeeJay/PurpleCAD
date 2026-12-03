@@ -49,6 +49,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import { exportPartPcad, importPartPcad } from "./exportPart.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -481,7 +482,7 @@ test.describe.serial("parametric project box", () => {
       window.__store.setState({ selectedIds: [101, 111] });
     });
     await expect(page.locator(".sketch-distance-input-overlay")).toBeVisible();
-    await page.getByTitle("Apply Union").click();
+    await page.locator(tip("Apply Union")).click();
     await expect
       .poll(
         () =>
@@ -655,7 +656,7 @@ test.describe.serial("parametric project box", () => {
       window.__store.setState({ selectedIds: [121, 122] });
     });
     await expect(page.locator(".sketch-distance-input-overlay")).toBeVisible();
-    await page.getByTitle("Apply Union").click();
+    await page.locator(tip("Apply Union")).click();
     await expect
       .poll(
         () =>
@@ -715,7 +716,7 @@ test.describe.serial("parametric project box", () => {
     const overlay = page.locator(".sketch-distance-input-overlay");
     await expect(overlay).toBeVisible();
     await overlay.locator("input").first().fill(String(-P0.Clearance));
-    await page.getByTitle("Confirm — apply the push/pull").click();
+    await page.locator(tip("Confirm — apply the push/pull")).click();
     await expect
       .poll(
         () =>

@@ -1,6 +1,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import fs from "node:fs";
+import { tip } from "./tip.js";
 
 // Chamfer edit lifecycle against the real app: create via the overlay, then
 // the Timeline Edit button must reopen the SAME creation overlay — selection
@@ -48,7 +49,7 @@ test.describe.serial("chamfer edit lifecycle", () => {
     const overlay = page.locator(".sketch-distance-input-overlay");
     await expect(overlay).toBeVisible();
     await overlay.locator("input").first().fill("2");
-    await page.getByTitle("Confirm — apply the chamfer").click();
+    await page.locator(tip("Confirm — apply the chamfer")).click();
 
     // 2 mm / MM_PER_UNIT(10) = 0.2 scene units.
     await expect
@@ -69,9 +70,11 @@ test.describe.serial("chamfer edit lifecycle", () => {
     );
 
     await page
-      .getByTitle("Edit chamfer — reopens the creation overlay", {
-        exact: false,
-      })
+      .locator(
+        tip("Edit chamfer — reopens the creation overlay", {
+          exact: false,
+        }),
+      )
       .click();
 
     // The creation overlay opens, seeded with the committed distance, the
@@ -101,7 +104,7 @@ test.describe.serial("chamfer edit lifecycle", () => {
 
     // Change the distance and confirm — the entry updates IN PLACE.
     await overlay.locator("input").first().fill("3");
-    await page.getByTitle("Confirm — apply the chamfer").click();
+    await page.locator(tip("Confirm — apply the chamfer")).click();
 
     await expect
       .poll(() =>
@@ -189,7 +192,7 @@ test.describe.serial("chamfer edit lifecycle", () => {
     });
 
     const runsBefore = starts.length;
-    await page.getByTitle("Confirm — apply the chamfer").click();
+    await page.locator(tip("Confirm — apply the chamfer")).click();
     await page.waitForTimeout(1500);
     expect(starts.length, "Confirm re-ran the failed op").toBe(runsBefore);
     await expect(errorLine).toContainText("try a smaller distance");
@@ -293,7 +296,7 @@ test.describe("a fillet on a union after a later step changed one of its inputs"
         });
       await expect.poll(idle, { timeout: 120000 }).toBe(true);
       await page
-        .getByTitle("Recalculate every step from the beginning")
+        .locator(tip("Recalculate every step from the beginning"))
         .click();
       await page.waitForTimeout(500);
       await expect.poll(idle, { timeout: 240000 }).toBe(true);
@@ -387,7 +390,7 @@ test.describe("a fillet on a union after a later step changed one of its inputs"
       await expect.poll(idle, { timeout: 120000 }).toBe(true);
       // The fixture's stored meshes predate the union fix: rebuild them first.
       await page
-        .getByTitle("Recalculate every step from the beginning")
+        .locator(tip("Recalculate every step from the beginning"))
         .click();
       await page.waitForTimeout(500);
       await expect.poll(idle, { timeout: 240000 }).toBe(true);
@@ -426,7 +429,7 @@ test.describe("a fillet on a union after a later step changed one of its inputs"
         s.setChamferSelectMode("fillet");
       });
       await page
-        .getByTitle(/Size of the chamfer or fillet/)
+        .locator(tip(/Size of the chamfer or fillet/))
         .last()
         .fill("1");
       await expect
@@ -434,10 +437,12 @@ test.describe("a fillet on a union after a later step changed one of its inputs"
           timeout: 60000,
         })
         .toBeNull();
-      await expect(page.getByTitle("Confirm — apply the fillet")).toBeEnabled({
-        timeout: 60000,
-      });
-      await page.getByTitle("Confirm — apply the fillet").click();
+      await expect(page.locator(tip("Confirm — apply the fillet"))).toBeEnabled(
+        {
+          timeout: 60000,
+        },
+      );
+      await page.locator(tip("Confirm — apply the fillet")).click();
       await expect
         .poll(
           () => page.evaluate(() => window.__store.getState().history.length),

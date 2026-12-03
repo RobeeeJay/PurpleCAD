@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // The raster views draw a body from its colour and transparency only:
 // metalness, roughness, clearcoat and specular belong to the path-traced
@@ -111,11 +112,11 @@ test.describe.serial("shaded materials", () => {
       window.__store.getState().setMaterialDialogTarget(902),
     );
     const metalness = page
-      .getByTitle("How metallic the surface reads", { exact: false })
+      .locator(tip("How metallic the surface reads", { exact: false }))
       .locator('input[type="range"]');
     await metalness.fill("0.9");
     const roughness = page
-      .getByTitle("How scattered the reflections are", { exact: false })
+      .locator(tip("How scattered the reflections are", { exact: false }))
       .locator('input[type="range"]');
     await roughness.fill("0.05");
     await page.waitForTimeout(300);
@@ -127,6 +128,6 @@ test.describe.serial("shaded materials", () => {
     await expect(
       page.getByText("only show in the Path traced", { exact: false }),
     ).toBeVisible();
-    await page.getByTitle("Close", { exact: true }).click();
+    await page.locator(tip("Close", { exact: true })).click();
   });
 });

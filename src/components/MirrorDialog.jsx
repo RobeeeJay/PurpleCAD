@@ -199,7 +199,7 @@ const MirrorDialog = () => {
           type="button"
           style={pickBtn(pick === "objects")}
           onClick={pickObjects}
-          title="Pick the objects to mirror"
+          data-tooltip="Pick the objects to mirror"
         >
           Objects: {objectsLabel}
         </button>
@@ -207,18 +207,25 @@ const MirrorDialog = () => {
           type="button"
           style={pickBtn(pick === "plane")}
           onClick={pickPlane}
-          title="Pick the mirror plane"
+          data-tooltip="Pick the mirror plane"
         >
           Plane: {planeName}
         </button>
-        <button type="button" onClick={close} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={close}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!valid}
-          title={valid ? "Create the mirror" : "Pick objects and a plane"}
+          data-tooltip={
+            valid ? "Create the mirror" : "Pick objects and a plane"
+          }
           style={barBtn(true, !valid)}
         >
           Confirm

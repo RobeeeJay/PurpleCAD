@@ -126,7 +126,7 @@ const MaterialDialog = () => {
           <button
             className="variables-dialog-close"
             onClick={close}
-            title="Close"
+            data-tooltip="Close"
           >
             ×
           </button>
@@ -149,7 +149,7 @@ const MaterialDialog = () => {
           )}
           <div
             style={rowStyle}
-            title="Base colour of the surface. Purely visual -- it changes nothing about the geometry or an export's dimensions."
+            data-tooltip="Base colour of the surface. Purely visual -- it changes nothing about the geometry or an export's dimensions."
           >
             <span style={labelStyle}>Color</span>
             <input
@@ -168,7 +168,7 @@ const MaterialDialog = () => {
 
           <div
             style={rowStyle}
-            title="How solid the surface looks. Below 1 you can see through the body to what is behind it, which helps when checking internal features."
+            data-tooltip="How solid the surface looks. Below 1 you can see through the body to what is behind it, which helps when checking internal features."
           >
             <span style={labelStyle}>
               <span>Opacity</span>
@@ -204,7 +204,7 @@ const MaterialDialog = () => {
 
           <div
             style={rowStyle}
-            title="How metallic the surface reads. 1 gives a mirror-like metal that takes its colour from reflections; 0 a plain dielectric. Shown in the Path traced view only."
+            data-tooltip="How metallic the surface reads. 1 gives a mirror-like metal that takes its colour from reflections; 0 a plain dielectric. Shown in the Path traced view only."
           >
             <span style={labelStyle}>Metalness</span>
             <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -235,7 +235,7 @@ const MaterialDialog = () => {
 
           <div
             style={rowStyle}
-            title="How scattered the reflections are. 0 is a polished mirror, 1 a matt finish. Shown in the Path traced view only."
+            data-tooltip="How scattered the reflections are. 0 is a polished mirror, 1 a matt finish. Shown in the Path traced view only."
           >
             <span style={labelStyle}>Roughness</span>
             <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -266,7 +266,7 @@ const MaterialDialog = () => {
 
           <div
             style={rowStyle}
-            title="Strength of a glossy lacquer layer over the base. Higher adds a wet-looking sheen without changing the underlying colour. Shown in the Path traced view only."
+            data-tooltip="Strength of a glossy lacquer layer over the base. Higher adds a wet-looking sheen without changing the underlying colour. Shown in the Path traced view only."
           >
             <span style={labelStyle}>
               <span>Specular (clearcoat)</span>
@@ -303,7 +303,7 @@ const MaterialDialog = () => {
           {draft.clearcoat > 0 && (
             <div
               style={rowStyle}
-              title="How blurred the clearcoat's sheen is. 0 gives a sharp gloss highlight, higher values a softer one. Shown in the Path traced view only."
+              data-tooltip="How blurred the clearcoat's sheen is. 0 gives a sharp gloss highlight, higher values a softer one. Shown in the Path traced view only."
             >
               <span style={labelStyle}>Clearcoat roughness</span>
               <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -351,7 +351,7 @@ const MaterialDialog = () => {
                     fontSize: 11,
                     color: "var(--text-secondary)",
                   }}
-                  title="Keep the current color when applying a preset"
+                  data-tooltip="Keep the current color when applying a preset"
                 >
                   <input
                     type="checkbox"
@@ -442,7 +442,7 @@ const MaterialDialog = () => {
                     {p.name}
                     <button
                       className="variables-row-remove"
-                      title={`Delete preset "${p.name}"`}
+                      data-tooltip={`Delete preset "${p.name}"`}
                       onClick={() => removeMaterialPreset(p.id)}
                       style={{ width: 16, height: 16, fontSize: 13 }}
                     >

@@ -71,13 +71,14 @@ export default function SvgPlacementOverlay() {
       </div>
       <div className="sketch-distance-input-overlay">
         <span
-          title="Multiplies the imported outline's size on the sketch plane. It scales about the placement point, so the drawing stays where you dragged it."
+          data-tooltip="Multiplies the imported outline's size on the sketch plane. It scales about the placement point, so the drawing stays where you dragged it."
           style={{ fontSize: 11, color: "#aaa", marginRight: 4 }}
         >
           Scale:
         </span>
         <FormulaInput
-          title="Multiplies the imported outline's size on the sketch plane. It scales about the placement point, so the drawing stays where you dragged it."
+          data-tooltip="Multiplies the imported outline's size on the sketch plane. It scales about the placement point, so the drawing stays where you dragged it."
+          aria-label="Multiplies the imported outline's size on the sketch plane. It scales about the placement point, so the drawing stays where you dragged it."
           variables={variables}
           autoFocus
           value={scale}
@@ -95,7 +96,7 @@ export default function SvgPlacementOverlay() {
         <button
           type="button"
           onClick={cancel}
-          title="Cancel"
+          data-tooltip="Cancel"
           style={btn(false)}
         >
           Cancel
@@ -104,7 +105,7 @@ export default function SvgPlacementOverlay() {
           type="button"
           onClick={confirm}
           disabled={!scaleValid}
-          title="Confirm — add the SVG to the sketch"
+          data-tooltip="Confirm — add the SVG to the sketch"
           style={btn(true, !scaleValid)}
         >
           Confirm

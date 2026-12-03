@@ -14,7 +14,12 @@ const MaterialSection = ({ bare = false }) => {
   const body = (
     <button
       className="toolbar-btn"
-      title={
+      data-tooltip={
+        target === "default"
+          ? "Material — edit the default material used by new objects"
+          : `Material — edit the material for ${selectedItem.name}`
+      }
+      aria-label={
         target === "default"
           ? "Material — edit the default material used by new objects"
           : `Material — edit the material for ${selectedItem.name}`

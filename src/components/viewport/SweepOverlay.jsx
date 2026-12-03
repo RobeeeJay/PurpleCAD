@@ -157,13 +157,14 @@ export default function SweepOverlay() {
         </div>
         <div className="sketch-distance-input-overlay">
           <span
-            title="Turns the profile makes as it travels along the path. 0 sweeps it flat; 1 twists it through a full turn."
+            data-tooltip="Turns the profile makes as it travels along the path. 0 sweeps it flat; 1 twists it through a full turn."
             style={{ fontSize: 11, color: "#aaa", marginRight: 4 }}
           >
             Rotations:
           </span>
           <FormulaInput
-            title="Turns the profile makes as it travels along the path. 0 sweeps it flat; 1 twists it through a full turn."
+            data-tooltip="Turns the profile makes as it travels along the path. 0 sweeps it flat; 1 twists it through a full turn."
+            aria-label="Turns the profile makes as it travels along the path. 0 sweeps it flat; 1 twists it through a full turn."
             variables={variables}
             autoFocus
             value={twist}
@@ -187,7 +188,7 @@ export default function SweepOverlay() {
               gap: 4,
               marginRight: 8,
             }}
-            title="Rotate the section to follow the path tangent (so a curved path isn't flattened)"
+            data-tooltip="Rotate the section to follow the path tangent (so a curved path isn't flattened)"
           >
             <input
               type="checkbox"
@@ -199,7 +200,7 @@ export default function SweepOverlay() {
           <button
             type="button"
             onClick={cancel}
-            title="Cancel"
+            data-tooltip="Cancel"
             style={btn(false)}
           >
             Cancel
@@ -208,7 +209,7 @@ export default function SweepOverlay() {
             type="button"
             onClick={confirmPipe}
             disabled={!twistValid}
-            title="Confirm — create the pipe"
+            data-tooltip="Confirm — create the pipe"
             style={btn(true, !twistValid)}
           >
             Confirm
@@ -239,7 +240,7 @@ export default function SweepOverlay() {
             type="button"
             style={pickBtn(lp === "start")}
             onClick={() => arm("start")}
-            title="Pick the start sketch region"
+            data-tooltip="Pick the start sketch region"
           >
             {hasStart ? "Start ✓" : "Start geometry"}
           </button>
@@ -247,14 +248,14 @@ export default function SweepOverlay() {
             type="button"
             style={{ ...pickBtn(lp === "end"), marginLeft: 6 }}
             onClick={() => arm("end")}
-            title="Pick the end sketch region (on a plane parallel to the start)"
+            data-tooltip="Pick the end sketch region (on a plane parallel to the start)"
           >
             {hasEnd ? "End ✓" : "End geometry"}
           </button>
           <button
             type="button"
             onClick={cancel}
-            title="Cancel"
+            data-tooltip="Cancel"
             style={btn(false)}
           >
             Cancel
@@ -263,7 +264,7 @@ export default function SweepOverlay() {
             type="button"
             onClick={() => useStore.getState()._cameraControls?.commitSweep?.()}
             disabled={!both}
-            title={
+            data-tooltip={
               both ? "Confirm — create the loft" : "Pick both regions first"
             }
             style={btn(true, !both)}
@@ -299,13 +300,14 @@ export default function SweepOverlay() {
       </div>
       <div className="sketch-distance-input-overlay">
         <span
-          title="Turns the profile is spun through around the axis. 1 is a full solid of revolution; 0.5 gives a half."
+          data-tooltip="Turns the profile is spun through around the axis. 1 is a full solid of revolution; 0.5 gives a half."
           style={{ fontSize: 11, color: "#aaa", marginRight: 4 }}
         >
           Rotations:
         </span>
         <FormulaInput
-          title="Turns the profile is spun through around the axis. 1 is a full solid of revolution; 0.5 gives a half."
+          data-tooltip="Turns the profile is spun through around the axis. 1 is a full solid of revolution; 0.5 gives a half."
+          aria-label="Turns the profile is spun through around the axis. 1 is a full solid of revolution; 0.5 gives a half."
           variables={variables}
           autoFocus
           value={rotations}
@@ -321,13 +323,14 @@ export default function SweepOverlay() {
           }}
         />
         <span
-          title="Rise along the axis per full turn. Non-zero turns the revolve into a helix, which is how a thread is cut."
+          data-tooltip="Rise along the axis per full turn. Non-zero turns the revolve into a helix, which is how a thread is cut."
           style={{ fontSize: 11, color: "#aaa", marginRight: 4 }}
         >
           Offset/turn (mm):
         </span>
         <FormulaInput
-          title="Rise along the axis per full turn. Non-zero turns the revolve into a helix, which is how a thread is cut."
+          data-tooltip="Rise along the axis per full turn. Non-zero turns the revolve into a helix, which is how a thread is cut."
+          aria-label="Rise along the axis per full turn. Non-zero turns the revolve into a helix, which is how a thread is cut."
           variables={variables}
           value={offset}
           onChange={(e) => setOffset(e.target.value)}
@@ -361,13 +364,14 @@ export default function SweepOverlay() {
         {params.prism && (
           <>
             <span
-              title="Number of flat sides in the swept prism. Higher looks rounder; 3 gives a triangular section."
+              data-tooltip="Number of flat sides in the swept prism. Higher looks rounder; 3 gives a triangular section."
               style={{ fontSize: 11, color: "#aaa", marginRight: 4 }}
             >
               Sides:
             </span>
             <FormulaInput
-              title="Number of flat sides in the swept prism. Higher looks rounder; 3 gives a triangular section."
+              data-tooltip="Number of flat sides in the swept prism. Higher looks rounder; 3 gives a triangular section."
+              aria-label="Number of flat sides in the swept prism. Higher looks rounder; 3 gives a triangular section."
               variables={variables}
               value={sides}
               onChange={(e) => setSides(e.target.value)}
@@ -386,7 +390,7 @@ export default function SweepOverlay() {
         <button
           type="button"
           onClick={cancel}
-          title="Cancel"
+          data-tooltip="Cancel"
           style={btn(false)}
         >
           Cancel
@@ -395,7 +399,9 @@ export default function SweepOverlay() {
           type="button"
           onClick={confirm}
           disabled={!valid}
-          title={valid ? "Confirm — create the revolve" : "Enter valid values"}
+          data-tooltip={
+            valid ? "Confirm — create the revolve" : "Enter valid values"
+          }
           style={btn(true, !valid)}
         >
           Confirm

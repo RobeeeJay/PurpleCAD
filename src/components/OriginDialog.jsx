@@ -47,7 +47,7 @@ const OriginDialog = () => {
           type="button"
           style={barBtn()}
           onClick={() => apply("mass")}
-          title="Use the centre of mass (volume centroid)"
+          data-tooltip="Use the centre of mass (volume centroid)"
         >
           Centre of mass
         </button>
@@ -55,7 +55,7 @@ const OriginDialog = () => {
           type="button"
           style={barBtn()}
           onClick={() => apply("object")}
-          title="Use the centre of the bounding box"
+          data-tooltip="Use the centre of the bounding box"
         >
           Centre of object
         </button>
@@ -63,7 +63,7 @@ const OriginDialog = () => {
           type="button"
           style={barBtn()}
           onClick={pickVertex}
-          title="Click a vertex on the object"
+          data-tooltip="Click a vertex on the object"
         >
           Point (vertex)
         </button>

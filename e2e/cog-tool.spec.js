@@ -1,6 +1,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import fs from "node:fs";
+import { tip } from "./tip.js";
 
 // The sketch Cog tool, driven the way a person uses it: the Draw section's
 // last button opens the dialog with its Centre button live, a click places the
@@ -99,7 +100,7 @@ test.describe.serial("sketch Cog tool", () => {
   test("the Draw section's last button opens the dialog with Centre live", async () => {
     const draw = page.locator(".toolbar-section", { hasText: "Draw" });
     const last = draw.locator("button.toolbar-btn").last();
-    await expect(last).toHaveAttribute("title", /^Cog/);
+    await expect(last).toHaveAttribute("data-tooltip", /^Cog/);
     await last.click();
     await expect(dialog()).toBeVisible();
     expect(await tool()).toMatchObject({ picking: true, centre: null });

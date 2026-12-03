@@ -96,8 +96,9 @@ test("a cut follows a sketch edit made just before the app closed", async () => 
       .not.toBeNull();
   const cutVolume = (page) =>
     page.evaluate(() => {
-      const g = window.__store.getState().items.find((i) => i.id === 4)
-        .geometryData;
+      const g = window.__store
+        .getState()
+        .items.find((i) => i.id === 4).geometryData;
       const p = g.positions;
       const ix = g.indices;
       let v = 0;

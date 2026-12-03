@@ -260,11 +260,15 @@ const SceneInspectorDialog = () => {
             <button
               className="projects-new-btn"
               onClick={copy}
-              title="Copy the full inspection as JSON"
+              data-tooltip="Copy the full inspection as JSON"
             >
               Copy JSON
             </button>
-            <button className="projects-close" onClick={close} title="Close">
+            <button
+              className="projects-close"
+              onClick={close}
+              data-tooltip="Close"
+            >
               ×
             </button>
           </div>

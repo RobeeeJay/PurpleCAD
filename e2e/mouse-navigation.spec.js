@@ -91,10 +91,10 @@ test("from the Right view a right drag still pans across the ground", async () =
       moved(after.target, before.target),
       JSON.stringify({ dx, dy, before, after }),
     ).toBeGreaterThan(0.1);
-    expect(after.target.y, JSON.stringify({ dx, dy, before, after })).toBeCloseTo(
-      before.target.y,
-      6,
-    );
+    expect(
+      after.target.y,
+      JSON.stringify({ dx, dy, before, after }),
+    ).toBeCloseTo(before.target.y, 6);
   }
 });
 

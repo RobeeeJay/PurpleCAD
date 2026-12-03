@@ -9,6 +9,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import { exportPartPcad, importPartPcad } from "./exportPart.js";
+import { tip } from "./tip.js";
 
 // A 2x2 PNG -- enough to displace a surface without dragging an asset around.
 const PNG_2x2 =
@@ -405,7 +406,7 @@ test.describe.serial("vase", () => {
     const overlay = page.locator(".sketch-distance-input-overlay");
     await expect(overlay).toBeVisible();
     await overlay.locator("input").first().fill("3");
-    await page.getByTitle("Confirm — apply the chamfer").click();
+    await page.locator(tip("Confirm — apply the chamfer")).click();
     await expect
       .poll(
         () =>
@@ -461,7 +462,7 @@ test.describe.serial("vase", () => {
     const overlay = page.locator(".sketch-distance-input-overlay");
     await expect(overlay).toBeVisible();
     await overlay.locator("input").first().fill("2");
-    await page.getByTitle("Confirm — apply the chamfer").click();
+    await page.locator(tip("Confirm — apply the chamfer")).click();
     // The foot chamfer was also a "chamfer", so the kind alone proves nothing.
     await expect
       .poll(
@@ -557,7 +558,7 @@ test.describe.serial("vase", () => {
     );
     await page.waitForTimeout(1500); // debounced ghost settles
 
-    await page.getByTitle("Confirm — apply the texture").click();
+    await page.locator(tip("Confirm — apply the texture")).click();
     await expect
       .poll(
         () =>

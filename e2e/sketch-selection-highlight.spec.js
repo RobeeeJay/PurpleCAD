@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // A selection highlight is a standalone scene object, not part of the sketch
 // group React rebuilds, so anything that moves the geometry can leave it behind
@@ -113,7 +114,7 @@ test.describe("sketch selection highlights follow the geometry", () => {
     await place([L(-3, 0, 3, 2)]);
     await clickAt(0, 1);
     expect((await highlights()).map((h) => h.kind)).toEqual(["single"]);
-    await page.getByTitle(/^Horizontal/).click();
+    await page.locator(tip(/^Horizontal/)).click();
     const line = (await sketch()).shapes[0];
     expect(line.y1, "the line moved").toBeCloseTo(line.y2, 3);
     expectOnLine((await highlights())[0], line, "horizontal");
@@ -228,7 +229,7 @@ test.describe("sketch selection highlights follow the geometry", () => {
     await clickAt(0, 0);
     await shiftClickAt(0, 4);
     expect((await highlights()).map((h) => h.shapeIdx)).toEqual([0, 1]);
-    await page.getByTitle(/^Parallel/).click();
+    await page.locator(tip(/^Parallel/)).click();
     const it = await sketch();
     const dir = (s) => (s.y2 - s.y1) / (s.x2 - s.x1);
     expect(dir(it.shapes[0]), "the lines moved").toBeCloseTo(
@@ -244,7 +245,7 @@ test.describe("sketch selection highlights follow the geometry", () => {
     await place([L(0, 0, 4, 0), L(0, 0, 3, 3)]);
     await clickAt(2, 0);
     await shiftClickAt(1.5, 1.5);
-    await page.getByTitle(/^Angle/).click();
+    await page.locator(tip(/^Angle/)).click();
     const field = page.locator(".sketch-distance-input-overlay input");
     await field.fill("70");
     await field.press("Enter");
@@ -261,7 +262,7 @@ test.describe("sketch selection highlights follow the geometry", () => {
     await clickAt(2, 4);
     await shiftClickAt(-1, 0);
     expect((await highlights()).length).toBe(2);
-    await page.getByTitle(/^Midpoint/).click();
+    await page.locator(tip(/^Midpoint/)).click();
     const it = await sketch();
     const pt = it.shapes[1];
     const line = it.shapes[0];
@@ -276,7 +277,7 @@ test.describe("sketch selection highlights follow the geometry", () => {
     await place([L(-3, 0, 0, 0), L(3, 3, 6, 3)]);
     await clickAt(0, 0);
     expect((await highlights()).map((h) => h.kind)).toEqual(["single"]);
-    await page.getByTitle(/^Coincident/).click();
+    await page.locator(tip(/^Coincident/)).click();
     await clickAt(0, 0);
     await clickAt(3, 3);
     const it = await sketch();
@@ -307,10 +308,10 @@ test.describe("sketch selection highlights follow the geometry", () => {
 
   test("leaving the distance tool from the toolbar drops the line it had picked", async () => {
     await place([L(-3, 0, 3, 0)]);
-    await page.locator('button[title^="Distance"]').click();
+    await page.locator('button[data-tooltip^="Distance"]').click();
     await clickAt(0, 0);
     expect((await highlights()).map((h) => h.kind)).toContain("pick");
-    await page.locator('button[title^="Distance"]').click();
+    await page.locator('button[data-tooltip^="Distance"]').click();
     await expect
       .poll(async () => (await highlights()).filter((h) => h.kind === "pick"))
       .toEqual([]);

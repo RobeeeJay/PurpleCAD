@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 import { exportPartPcad, importPartPcad } from "./exportPart.js";
 
 let app;
@@ -64,7 +65,7 @@ test.describe.serial("Fusion import", () => {
       }),
     );
     const chooser = page.waitForEvent("filechooser");
-    await page.getByTitle("Load / Import").click();
+    await page.locator(tip("Load / Import")).click();
     await page.getByRole("button", { name: "Import Fusion design" }).click();
     await (
       await chooser

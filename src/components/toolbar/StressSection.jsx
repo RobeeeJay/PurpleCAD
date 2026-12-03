@@ -27,7 +27,12 @@ const StressSection = ({ bare = false }) => {
   const body = (
     <button
       className={`toolbar-btn ${stressTool ? "active" : ""}`}
-      title={
+      data-tooltip={
+        ready || stressTool
+          ? "Stress — hold faces, load others, and colour the body by von Mises stress"
+          : "Stress — select a body first"
+      }
+      aria-label={
         ready || stressTool
           ? "Stress — hold faces, load others, and colour the body by von Mises stress"
           : "Stress — select a body first"

@@ -1,6 +1,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import fs from "node:fs";
+import { tip } from "./tip.js";
 
 // "To…" in the extrude dialog: click a face and the distance is set so the
 // extrusion reaches it.  Driven with real clicks, alongside "Start from…",
@@ -87,7 +88,7 @@ test("To… sets the distance so the extrusion reaches the clicked face", async 
   // exists when it runs: on a slow machine that was the 10 mm circle alone,
   // close enough that the cube's top sat BEHIND the camera and the click on
   // it landed nowhere (found by clickView's check, on a full container run).
-  await page.getByTitle("Reset view").click();
+  await page.locator(tip("Reset view")).click();
   await page.evaluate(() =>
     window.__store.getState().setExtrudeSelectMode("profile"),
   );
@@ -100,13 +101,13 @@ test("To… sets the distance so the extrusion reaches the clicked face", async 
   const distance = page.locator("#extrude-distance");
 
   // Start from the cube's top face: the offset reads 25 mm.
-  await page.getByTitle("Start from…", { exact: false }).click();
+  await page.locator(tip("Start from…", { exact: false })).click();
   p = await screen(3, 2.5, 0);
   await clickView(p, "the cube's top (Start from)");
   await expect(offset).toHaveValue("25.00");
 
   // Reaching the face the extrude starts from is no distance at all.
-  await page.getByTitle("To… — click a face", { exact: false }).click();
+  await page.locator(tip("To… — click a face", { exact: false })).click();
   await clickView(p, "the cube's top (To, on the start face)");
   await expect
     .poll(() => page.evaluate(() => window.__store.getState().notification))
@@ -124,7 +125,7 @@ test("To… sets the distance so the extrusion reaches the clicked face", async 
   const centre = await screen(0, 0, 0);
   await clickView(centre, "the circle again");
   await expect(overlay).toBeVisible({ timeout: 5000 });
-  await page.getByTitle("To… — click a face", { exact: false }).click();
+  await page.locator(tip("To… — click a face", { exact: false })).click();
   p = await screen(3, 2.5, 0);
   await clickView(p, "the cube's top (To)");
   await expect(distance).toHaveValue("25");
@@ -183,7 +184,7 @@ test("a second cut from a sketch goes into the body the first cut made", async (
       return (v / 6) * 1000;
     }, id);
   const before = await volume(19);
-  await page.getByTitle("Reset view").click();
+  await page.locator(tip("Reset view")).click();
   await page.evaluate(() =>
     window.__store.getState().setExtrudeSelectMode("profile"),
   );
@@ -209,13 +210,13 @@ test("a second cut from a sketch goes into the body the first cut made", async (
     ))
   )
     await page
-      .getByTitle(
-        "Cut — subtract this solid from the target instead of adding it",
+      .locator(
+        tip("Cut — subtract this solid from the target instead of adding it"),
       )
       .click();
   await page.locator("#extrude-distance").fill("-1");
   await page
-    .getByTitle("Confirm — create the extrude at this distance")
+    .locator(tip("Confirm — create the extrude at this distance"))
     .click();
   await expect
     .poll(
@@ -265,7 +266,7 @@ test("an extrusion combines with the visible body it runs into", async () => {
   const steps = await page.evaluate(
     () => window.__store.getState().history.length,
   );
-  await page.getByTitle("Reset view").click();
+  await page.locator(tip("Reset view")).click();
   await page.evaluate(() =>
     window.__store.getState().setExtrudeSelectMode("profile"),
   );
@@ -286,7 +287,7 @@ test("an extrusion combines with the visible body it runs into", async () => {
   ).toBeFalsy();
   await page.locator("#extrude-distance").fill("-20");
   await page
-    .getByTitle("Confirm — create the extrude at this distance")
+    .locator(tip("Confirm — create the extrude at this distance"))
     .click();
   await expect
     .poll(() => page.evaluate(() => window.__store.getState().history.length), {

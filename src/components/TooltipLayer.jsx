@@ -1,14 +1,13 @@
 import { useEffect, useRef } from "react";
 import "../styles/TooltipLayer.css";
 
-// App-drawn tooltips for every [title] element.  Electron/macOS native title
-// tooltips are unreliable (they show for some toolbar buttons and silently
-// never appear for others), so hovering any titled element renders our own
-// pill after a short dwell.  The title attribute is left UNTOUCHED: parking
-// it in data-* while hovered broke every title-based query (tests, a11y)
-// whenever the pointer happened to rest on an element.  Where the platform's
-// native tooltip does work the two briefly coexist — cosmetic, and far
-// better than tooltips that never appear.
+// App-drawn tooltips for every [data-tooltip] element.  Electron/macOS native
+// title tooltips are unreliable (they show for some toolbar buttons and
+// silently never appear for others), so the app draws its own pill after a
+// short dwell.  Elements carry data-tooltip, never title: a title also raised
+// the native tooltip where it did work, and the two showed at once.  Where an
+// element has no text of its own it carries aria-label too, which used to come
+// from its title.
 const DWELL_MS = 450;
 
 const TooltipLayer = () => {
@@ -17,7 +16,7 @@ const TooltipLayer = () => {
   useEffect(() => {
     const tip = tipRef.current;
     let timer = null;
-    let current = null; // element whose title is parked
+    let current = null; // element the pointer is resting on
 
     const hide = () => {
       if (timer) clearTimeout(timer);
@@ -27,7 +26,7 @@ const TooltipLayer = () => {
     };
 
     const show = (el) => {
-      const text = el.getAttribute("title") || el.dataset.tooltip;
+      const text = el.dataset.tooltip;
       if (!text || !el.isConnected) return;
       tip.textContent = text;
       const r = el.getBoundingClientRect();
@@ -46,12 +45,11 @@ const TooltipLayer = () => {
     };
 
     const onOver = (e) => {
-      const el = e.target?.closest?.("[title], [data-tooltip]");
+      const el = e.target?.closest?.("[data-tooltip]");
       if (!el) return;
       if (el === current) return;
       hide();
-      if (!el.getAttribute("title")?.trim() && !el.dataset.tooltip?.trim())
-        return;
+      if (!el.dataset.tooltip?.trim()) return;
       current = el;
       timer = setTimeout(() => show(el), DWELL_MS);
     };

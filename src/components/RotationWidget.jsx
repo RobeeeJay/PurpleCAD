@@ -397,7 +397,12 @@ const RotationWidget = ({
         className="orientation-cube-mount"
         onClick={handleClick}
       />
-      <button className="home-button" onClick={handleHome} title="Reset view">
+      <button
+        className="home-button"
+        onClick={handleHome}
+        data-tooltip="Reset view"
+        aria-label="Reset view"
+      >
         <SvgIcon name="view-reset" size={19} />
       </button>
     </div>

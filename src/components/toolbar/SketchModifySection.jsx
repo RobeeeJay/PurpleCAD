@@ -116,7 +116,8 @@ const SketchModifySection = () => {
     <ToolbarSection label="Modify">
       <button
         className={`toolbar-btn ${sketchModifyMode === "chamfer" ? "active" : ""}`}
-        title="Chamfer — trim two connected lines and join with a straight edge"
+        data-tooltip="Chamfer — trim two connected lines and join with a straight edge"
+        aria-label="Chamfer — trim two connected lines and join with a straight edge"
         onClick={() =>
           setSketchModifyMode(sketchModifyMode === "chamfer" ? null : "chamfer")
         }
@@ -125,7 +126,8 @@ const SketchModifySection = () => {
       </button>
       <button
         className={`toolbar-btn ${sketchModifyMode === "bevel" ? "active" : ""}`}
-        title="Bevel — trim two connected lines and join with a smooth arc"
+        data-tooltip="Bevel — trim two connected lines and join with a smooth arc"
+        aria-label="Bevel — trim two connected lines and join with a smooth arc"
         onClick={() =>
           setSketchModifyMode(sketchModifyMode === "bevel" ? null : "bevel")
         }
@@ -134,14 +136,16 @@ const SketchModifySection = () => {
       </button>
       <button
         className={`toolbar-btn ${activeSketchTool === "trim" ? "active" : ""}`}
-        title="Trim — click or drag over a line or a point; a line is removed up to where it crosses another line"
+        data-tooltip="Trim — click or drag over a line or a point; a line is removed up to where it crosses another line"
+        aria-label="Trim — click or drag over a line or a point; a line is removed up to where it crosses another line"
         onClick={handleTrim}
       >
         <SvgIcon name="trim" size={20} />
       </button>
       <button
         className="toolbar-btn"
-        title="Toggle Construction — construction lines constrain geometry but don't form closed regions or extrusions"
+        data-tooltip="Toggle Construction — construction lines constrain geometry but don't form closed regions or extrusions"
+        aria-label="Toggle Construction — construction lines constrain geometry but don't form closed regions or extrusions"
         disabled={
           sketchMultiSelectedIndices.length === 0 &&
           selectedSketchElement?.type !== "line"
@@ -152,7 +156,8 @@ const SketchModifySection = () => {
       </button>
       <button
         className="toolbar-btn"
-        title="Offset — parallel copy of the selected lines, linked by a distance constraint (hold Shift for the other side)"
+        data-tooltip="Offset — parallel copy of the selected lines, linked by a distance constraint (hold Shift for the other side)"
+        aria-label="Offset — parallel copy of the selected lines, linked by a distance constraint (hold Shift for the other side)"
         disabled={selectedIndices.length === 0}
         onClick={handleOffset}
       >
@@ -160,35 +165,39 @@ const SketchModifySection = () => {
       </button>
       <button
         className={`toolbar-btn ${activeSketchTool === "mirror" ? "active" : ""}`}
-        title="Mirror — pick a mirror line, then click geometry to reflect across it"
+        data-tooltip="Mirror — pick a mirror line, then click geometry to reflect across it"
+        aria-label="Mirror — pick a mirror line, then click geometry to reflect across it"
         onClick={handleMirror}
       >
         <SvgIcon name="sketch-mirror" size={20} />
       </button>
       <button
         className={`toolbar-btn ${activeSketchTool === "circularPattern" ? "active" : ""}`}
-        title="Circular Pattern — pick a centre point, then click geometry to repeat it around it"
+        data-tooltip="Circular Pattern — pick a centre point, then click geometry to repeat it around it"
         onClick={handleCircularPattern}
       >
         <CircularPatternArt />
       </button>
       <button
         className={`toolbar-btn ${activeSketchTool === "rectangularPattern" ? "active" : ""}`}
-        title="Rectangular Pattern — repeat the selected geometry on an X/Y grid"
+        data-tooltip="Rectangular Pattern — repeat the selected geometry on an X/Y grid"
+        aria-label="Rectangular Pattern — repeat the selected geometry on an X/Y grid"
         onClick={handleRectangularPattern}
       >
         <SvgIcon name="sketch-pattern-rectangular" size={20} />
       </button>
       <button
         className={`toolbar-btn ${activeSketchTool === "project" ? "active" : ""}`}
-        title="Project — click a 3D edge to project it onto the sketch (tracks the source; immovable until released)"
+        data-tooltip="Project — click a 3D edge to project it onto the sketch (tracks the source; immovable until released)"
+        aria-label="Project — click a 3D edge to project it onto the sketch (tracks the source; immovable until released)"
         onClick={handleProject}
       >
         <SvgIcon name="project" size={20} />
       </button>
       <button
         className="toolbar-btn"
-        title="Release projection — strip the projection constraint, leaving editable geometry"
+        data-tooltip="Release projection — strip the projection constraint, leaving editable geometry"
+        aria-label="Release projection — strip the projection constraint, leaving editable geometry"
         onClick={handleRelease}
         disabled={!hasProjections}
         style={hasProjections ? undefined : { opacity: 0.45 }}

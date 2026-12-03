@@ -227,7 +227,7 @@ const TreeViewItem = ({
         ) : (
           <button
             className={`tree-action-btn solo-btn ${isSoloed ? "always-visible active" : ""}`}
-            title={isSoloed ? "Exit solo" : "Solo (show only this)"}
+            data-tooltip={isSoloed ? "Exit solo" : "Solo (show only this)"}
             onClick={toggleSolo}
           >
             <SoloIcon />
@@ -268,7 +268,7 @@ const TreeViewItem = ({
             {!isFolder && (
               <button
                 className={`tree-action-btn visibility-btn ${isHidden ? "always-visible" : ""}`}
-                title={isHidden ? "Show" : "Hide"}
+                data-tooltip={isHidden ? "Show" : "Hide"}
                 onClick={(e) => {
                   e.stopPropagation();
                   toggleItemVisibility(node.id);
@@ -279,14 +279,16 @@ const TreeViewItem = ({
             )}
             <button
               className="tree-action-btn rename-btn"
-              title="Rename"
+              data-tooltip="Rename"
               onClick={startRename}
             >
               ✎
             </button>
             <button
               className="tree-action-btn delete-btn"
-              title={isFolder ? "Delete component (its parts stay)" : "Delete"}
+              data-tooltip={
+                isFolder ? "Delete component (its parts stay)" : "Delete"
+              }
               onClick={() =>
                 isFolder ? deleteFolder(node.id) : deleteItem(node.id)
               }
@@ -442,21 +444,21 @@ const TreeView = ({ items }) => {
         <div className="tree-view-header-actions">
           <button
             className="tree-header-btn"
-            title="Scene inspector — detailed listing of every object (debug)"
+            data-tooltip="Scene inspector — detailed listing of every object (debug)"
             onClick={() => setSceneInspectorOpen(true)}
           >
             <InspectorIcon />
           </button>
           <button
             className="tree-header-btn"
-            title="New component — a group of parts that can be given a motion"
+            data-tooltip="New component — a group of parts that can be given a motion"
             onClick={handleAddFolder}
           >
             <NewComponentIcon />
           </button>
           <button
             className={`tree-header-btn ${hideHiddenItems ? "active" : ""}`}
-            title={
+            data-tooltip={
               hideHiddenItems ? "Show hidden objects" : "Hide hidden objects"
             }
             onClick={toggleHideHiddenItems}

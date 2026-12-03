@@ -143,7 +143,7 @@ const ConvertSurfacesDialog = () => {
       <div className="sketch-distance-input-overlay" style={BAR_STYLE}>
         <span
           style={{ display: "flex", gap: 6, marginRight: 10, fontSize: 11 }}
-          title="What the preview's colours mean"
+          data-tooltip="What the preview's colours mean"
         >
           {LABELS.map(([k, one]) => (
             <span
@@ -175,14 +175,19 @@ const ConvertSurfacesDialog = () => {
             style={barInput(valid)}
           />
         </Field>
-        <button type="button" onClick={close} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={close}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!valid || busy}
-          title={
+          data-tooltip={
             valid
               ? "Rebuild the body as exact faces"
               : "Enter a valid tolerance"

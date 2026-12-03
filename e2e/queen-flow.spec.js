@@ -12,6 +12,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import { exportPartPcad, importPartPcad } from "./exportPart.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -156,7 +157,7 @@ const unionOf = async (...ids) => {
   await expect(
     bar.locator("button", { hasText: new RegExp(`${ids.length} objects`) }),
   ).toBeVisible();
-  await page.getByTitle("Apply Union").click();
+  await page.locator(tip("Apply Union")).click();
   const found = () =>
     page.evaluate(
       (s) =>
@@ -531,7 +532,7 @@ test.describe.serial("queen", () => {
     const bar = page.locator(".sketch-distance-input-overlay");
     await expect(bar).toBeVisible();
     await bar.locator("input").first().fill(String(SPIKES));
-    await page.getByTitle("Create the pattern").click();
+    await page.locator(tip("Create the pattern")).click();
     await expect
       .poll(
         () =>

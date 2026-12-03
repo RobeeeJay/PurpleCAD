@@ -58,7 +58,7 @@ export default function SketchPatternOverlays({
                 <button
                   type="button"
                   onClick={() => useStore.getState().reselectMirrorLine()}
-                  title="Reselect — pick a different mirror line"
+                  data-tooltip="Reselect — pick a different mirror line"
                   style={{
                     fontSize: 11,
                     padding: "3px 10px",
@@ -75,7 +75,7 @@ export default function SketchPatternOverlays({
                 <button
                   type="button"
                   onClick={() => useStore.getState().cancelMirrorTool()}
-                  title="Cancel — discard the mirror"
+                  data-tooltip="Cancel — discard the mirror"
                   style={{
                     fontSize: 11,
                     padding: "3px 10px",
@@ -93,7 +93,7 @@ export default function SketchPatternOverlays({
                   type="button"
                   disabled={sketchMirrorState.shapeIndices.length === 0}
                   onClick={() => useStore.getState().confirmMirror(selectedId)}
-                  title="Confirm — create the mirrored geometry"
+                  data-tooltip="Confirm — create the mirrored geometry"
                   style={{
                     fontSize: 11,
                     padding: "3px 10px",
@@ -137,7 +137,7 @@ export default function SketchPatternOverlays({
                       : "s"}
                   </span>
                   <label
-                    title="How many copies fill a full turn around the picked centre. More instances sit closer together."
+                    data-tooltip="How many copies fill a full turn around the picked centre. More instances sit closer together."
                     style={{
                       marginLeft: 8,
                       display: "inline-flex",
@@ -170,7 +170,7 @@ export default function SketchPatternOverlays({
                     onClick={() =>
                       useStore.getState().reselectCircularPatternCenter()
                     }
-                    title="Reselect — pick a different centre point"
+                    data-tooltip="Reselect — pick a different centre point"
                     style={{
                       fontSize: 11,
                       padding: "3px 10px",
@@ -189,7 +189,7 @@ export default function SketchPatternOverlays({
                     onClick={() =>
                       useStore.getState().cancelCircularPatternTool()
                     }
-                    title="Cancel — discard the circular pattern"
+                    data-tooltip="Cancel — discard the circular pattern"
                     style={{
                       fontSize: 11,
                       padding: "3px 10px",
@@ -214,7 +214,7 @@ export default function SketchPatternOverlays({
                         onClick={() =>
                           useStore.getState().confirmCircularPattern(selectedId)
                         }
-                        title="Confirm — create the patterned geometry"
+                        data-tooltip="Confirm — create the patterned geometry"
                         style={{
                           fontSize: 11,
                           padding: "3px 10px",
@@ -252,7 +252,7 @@ export default function SketchPatternOverlays({
                   : "s"}
               </span>
               <label
-                title="Number of copies along the sketch X axis, counting the original. 1 means no repeat in X."
+                data-tooltip="Number of copies along the sketch X axis, counting the original. 1 means no repeat in X."
                 style={{
                   marginLeft: 8,
                   display: "inline-flex",
@@ -282,7 +282,7 @@ export default function SketchPatternOverlays({
                 />
               </label>
               <label
-                title="Gap between copies along X. Negative repeats to the left; smaller than the shape makes them overlap."
+                data-tooltip="Gap between copies along X. Negative repeats to the left; smaller than the shape makes them overlap."
                 style={{
                   marginLeft: 8,
                   display: "inline-flex",
@@ -311,7 +311,7 @@ export default function SketchPatternOverlays({
                 />
               </label>
               <label
-                title="Number of copies along the sketch Y axis, counting the original."
+                data-tooltip="Number of copies along the sketch Y axis, counting the original."
                 style={{
                   marginLeft: 8,
                   display: "inline-flex",
@@ -341,7 +341,7 @@ export default function SketchPatternOverlays({
                 />
               </label>
               <label
-                title="Gap between copies along Y. Negative repeats downwards."
+                data-tooltip="Gap between copies along Y. Negative repeats downwards."
                 style={{
                   marginLeft: 8,
                   display: "inline-flex",
@@ -374,7 +374,7 @@ export default function SketchPatternOverlays({
                 onClick={() =>
                   useStore.getState().cancelRectangularPatternTool()
                 }
-                title="Cancel — discard the rectangular pattern"
+                data-tooltip="Cancel — discard the rectangular pattern"
                 style={{
                   fontSize: 11,
                   padding: "3px 10px",
@@ -399,7 +399,7 @@ export default function SketchPatternOverlays({
                     onClick={() =>
                       useStore.getState().confirmRectangularPattern(selectedId)
                     }
-                    title="Confirm — create the patterned geometry"
+                    data-tooltip="Confirm — create the patterned geometry"
                     style={{
                       fontSize: 11,
                       padding: "3px 10px",

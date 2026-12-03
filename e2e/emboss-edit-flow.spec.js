@@ -1,6 +1,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import fs from "node:fs";
+import { tip } from "./tip.js";
 
 // Emboss edit lifecycle on a real document: the Timeline Edit button must
 // restore the timeline to the PRE-emboss step (face re-picking has to happen
@@ -57,7 +58,7 @@ test("Edit opens on the pre-emboss step; Confirm updates in place", async () => 
     };
   });
 
-  await page.getByTitle("Edit emboss", { exact: false }).click();
+  await page.locator(tip("Edit emboss", { exact: false })).click();
 
   // The tool armed as an editor and the timeline sits on the PREVIOUS step:
   // the on-screen body is the pre-emboss source (an extrude, not the csg).
@@ -83,7 +84,7 @@ test("Edit opens on the pre-emboss step; Confirm updates in place", async () => 
   // PLACE and the view must land back on it.  Let the arming settle (the
   // dialog kicks off a debounced preview) before confirming.
   await page.waitForTimeout(500);
-  await page.getByTitle("Stamp the relief").click();
+  await page.locator(tip("Stamp the relief")).click();
   await expect
     .poll(
       () =>

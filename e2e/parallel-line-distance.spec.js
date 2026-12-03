@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // Distance constraint between two PARALLEL lines (sharing a horizontal /
 // vertical / parallel constraint, or just drawn parallel, which adds a parallel
@@ -206,7 +207,7 @@ test.describe.serial("parallel-line distance", () => {
       );
       s.setSketchMultiSelectedIndices([5, 6]);
     });
-    await page.getByTitle(/^Distance/).click();
+    await page.locator(tip(/^Distance/)).click();
 
     const overlay = page.locator(".sketch-distance-input-overlay");
     await expect(overlay.locator("input").first()).toBeFocused();
@@ -223,7 +224,7 @@ test.describe.serial("parallel-line distance", () => {
     await page.evaluate(() =>
       window.__store.getState().setSketchMultiSelectedIndices([0, 2]),
     );
-    await page.getByTitle(/^Distance/).click();
+    await page.locator(tip(/^Distance/)).click();
     await expect
       .poll(() =>
         page.evaluate(() => window.__store.getState().sketchConstraintMode),
