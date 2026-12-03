@@ -98,6 +98,58 @@ test.describe.serial("Fusion import", () => {
     expect(body.bboxMm.max).toEqual([20, 10, 8]);
   });
 
+  // A Fusion canvas (probe version 4 embeds its picture) becomes the
+  // underlay of the sketch on its plane, placed and sized as Fusion drew it.
+  test("brings a canvas across as the underlay of the sketch on its plane", async ({}, testInfo) => {
+    await call("document.new", { discardCurrent: true });
+    const withCanvas = JSON.parse(probe);
+    const png = `data:image/png;base64,${fs.readFileSync("test-files/fusion-canvas.png").toString("base64")}`;
+    withCanvas.timeline.unshift({
+      name: "Photo",
+      entityType: "adsk::fusion::Canvas",
+      entity: {
+        type: "adsk::fusion::Canvas",
+        name: "Photo",
+        opacity: 60,
+        imageData: png,
+        plane: {
+          origin: { array: [0, 0, 0] },
+          uDirection: { array: [1, 0, 0] },
+          vDirection: { array: [0, 1, 0] },
+        },
+        // 3 x 1.5 cm, its corner at (-0.5, -0.25): centred on the block.
+        transform: { array: [3, 0, -0.5, 0, 1.5, -0.25, 0, 0, 1] },
+      },
+    });
+    const r = await call("document.importFusion", { probe: withCanvas });
+    expect(r.ok, JSON.stringify(r.error)).toBe(true);
+    expect(r.result.ok, r.result.notes.join("\n")).toBe(true);
+    const underlay = await page.evaluate(
+      () =>
+        window.__store.getState().items.find((i) => i.name === "Sketch1")
+          .underlay,
+    );
+    expect(underlay.dataUrl).toBe(png);
+    expect(underlay.widthMm).toBeCloseTo(30, 9);
+    expect(underlay.offsetX).toBeCloseTo(1, 9);
+    expect(underlay.offsetY).toBeCloseTo(0.5, 9);
+    expect(underlay.opacity).toBe(0.6);
+    // For looking at: the picture under the block's outline.
+    await page.evaluate(() => {
+      const s = window.__store.getState();
+      s.selectItem(s.items.find((i) => i.name === "Sketch1").id);
+    });
+    await page.waitForTimeout(1500);
+    // Saved under test-results/, the only folder the container hands back.
+    const shot = testInfo.outputPath("canvas-underlay.png");
+    await page.screenshot({ path: shot, timeout: 10000 });
+    await testInfo.attach("canvas-underlay", {
+      path: shot,
+      contentType: "image/png",
+    });
+    await page.evaluate(() => window.__store.getState().selectItem(null));
+  });
+
   test("the saved part reopens", async () => {
     const reopened = await importPartPcad(page, pcadFile);
     expect(reopened.solids).toBe(1);

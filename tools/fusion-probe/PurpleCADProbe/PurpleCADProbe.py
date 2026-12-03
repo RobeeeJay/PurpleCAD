@@ -10,7 +10,11 @@ also writes a STEP file of the finished design beside the JSON.
 
 Version 3 unpacks plain lists (an extrude's participantBodies came back as an
 unreadable vector) and records which axis Fusion is set to treat as up.
+
+Version 4 embeds each canvas's picture as a data URL.  Fusion keeps it only as
+a temporary file while the design is open, so the path alone is no use later.
 """
+import base64
 import json
 import os
 import traceback
@@ -18,7 +22,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 3
+VERSION = 4
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -340,6 +344,23 @@ def roll(o, before):
     return downcast(o.entity)
 
 
+IMAGE_TYPES = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".bmp": "image/bmp", ".gif": "image/gif", ".tif": "image/tiff",
+    ".tiff": "image/tiff", ".webp": "image/webp",
+}
+
+
+def canvas_image(canvas):
+    path = canvas.imageFilename
+    ext = os.path.splitext(path)[1].lower()
+    with open(path, "rb") as f:
+        data = base64.b64encode(f.read()).decode("ascii")
+    return "data:{};base64,{}".format(
+        IMAGE_TYPES.get(ext, "application/octet-stream"), data
+    )
+
+
 def timeline(design):
     items = []
     tl = design.timeline
@@ -372,6 +393,9 @@ def timeline(design):
                 entry["entityType"] = e.objectType
                 if e.objectType == "adsk::fusion::Sketch":
                     entry["entity"] = sketch(e)
+                elif e.objectType == "adsk::fusion::Canvas":
+                    entry["entity"] = reflect(e, 0)
+                    attempt(entry["entity"], "imageData", lambda: canvas_image(e))
                 else:
                     after = reflect(e, 0)
                     entry["entity"] = after

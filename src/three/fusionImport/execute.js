@@ -46,6 +46,7 @@ function addSketch(step) {
     scale: { x: 1, y: 1, z: 1 },
     shapes: step.shapes,
     constraints: step.constraints ?? [],
+    ...(step.underlay ? { underlay: step.underlay } : {}),
   });
   // A selected sketch drops the viewport into sketch mode, which defers the
   // recalculation -- nothing would settle (src/api/README.md).

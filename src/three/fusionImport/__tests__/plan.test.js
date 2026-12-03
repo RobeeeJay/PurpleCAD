@@ -129,6 +129,99 @@ describe("planFromProbe", () => {
     expect(plan.report.join("\n")).toMatch(/Symmetry x2/);
   });
 
+  // A Fusion canvas is a picture on a plane; PurpleCAD's nearest thing is a
+  // sketch's underlay, which shows while that sketch is being edited.  A
+  // canvas turned 30 degrees on the block's sketch plane must land on that
+  // sketch, centred where Fusion draws it, at its size and angle.
+  const PNG =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const canvasEntry = (u, v, m, extra = {}) => ({
+    name: "Photo",
+    entityType: "adsk::fusion::Canvas",
+    entity: {
+      type: "adsk::fusion::Canvas",
+      name: "Photo",
+      opacity: 40,
+      imageData: PNG,
+      plane: {
+        origin: { array: [0, 0, 0] },
+        uDirection: { array: u },
+        vDirection: { array: v },
+      },
+      transform: { type: "adsk::core::Matrix2D", array: [...m, 0, 0, 1] },
+      ...extra,
+    },
+  });
+
+  it("puts a canvas under the sketch on its plane", () => {
+    const probe = read("fusion-block-probe.json");
+    const t = Math.PI / 6;
+    const [w, h] = [4, 3];
+    const m = [
+      w * Math.cos(t),
+      -h * Math.sin(t),
+      1,
+      w * Math.sin(t),
+      h * Math.cos(t),
+      2,
+    ];
+    probe.timeline.unshift(canvasEntry([1, 0, 0], [0, 1, 0], m));
+    const plan = planFromProbe(probe);
+    const sketch = plan.steps.find((s) => s.kind === "sketch");
+    const u = sketch.underlay;
+    expect(u.dataUrl).toBe(PNG);
+    expect(u.widthMm).toBeCloseTo(40, 9);
+    expect(u.imageAspect).toBeCloseTo(0.75, 9);
+    expect(u.rotationDeg).toBeCloseTo(30, 9);
+    expect(u.opacity).toBe(0.4);
+    // The picture's centre: its corner (1, 2) plus half of each edge.
+    expect(u.offsetX).toBeCloseTo(1 + (m[0] + m[1]) / 2, 9);
+    expect(u.offsetY).toBeCloseTo(2 + (m[3] + m[4]) / 2, 9);
+    expect(plan.report).toContain("Photo: the underlay of Sketch1");
+  });
+
+  // An underlay turns and scales but can't flip.  Seen from the sketch's
+  // side, a canvas whose plane faces the other way reads mirrored, so it gets
+  // an empty sketch of its own, framed on the picture, where it was in the
+  // timeline.
+  it("gives a canvas its own sketch when no sketch sees it the right way round", () => {
+    const probe = read("fusion-block-probe.json");
+    probe.timeline.unshift(
+      canvasEntry([0, 1, 0], [1, 0, 0], [4, 0, 0, 0, 3, 0]),
+    );
+    const plan = planFromProbe(probe);
+    const [own, block] = plan.steps;
+    expect(block.underlay).toBeUndefined();
+    expect(own).toMatchObject({ kind: "sketch", name: "Photo", shapes: [] });
+    expect(own.underlay).toMatchObject({
+      offsetX: 0,
+      offsetY: 0,
+      rotationDeg: 0,
+    });
+    expect(own.underlay.widthMm).toBeCloseTo(40, 9);
+    // Centred on the picture: Fusion (1.5, 2, 0), Z up, is scene (1.5, 0, -2).
+    expect(own.position.x).toBeCloseTo(1.5, 9);
+    expect(own.position.y).toBeCloseTo(0, 9);
+    expect(own.position.z).toBeCloseTo(-2, 9);
+    expect(plan.report.join("\n")).toMatch(/left off Sketch1.*mirrored/);
+  });
+
+  // A probe before version 4 has only the path of Fusion's temporary copy.
+  it("says when a canvas's picture isn't in the dump", () => {
+    const probe = read("fusion-block-probe.json");
+    probe.timeline.unshift(
+      canvasEntry([1, 0, 0], [0, 1, 0], [4, 0, 0, 0, 3, 0], {
+        imageData: undefined,
+        imageFilename: "/tmp/gone.jpg",
+      }),
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.some((s) => s.underlay)).toBe(false);
+    expect(plan.report).toContain(
+      "Photo: the picture isn't in this dump; version 4 of the probe includes it",
+    );
+  });
+
   // participantBodies (probe version 3) names the bodies a cut works on;
   // the bodies reported afterwards are only the fallback.
   it("cuts the bodies Fusion was told to cut", () => {

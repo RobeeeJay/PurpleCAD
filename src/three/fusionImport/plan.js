@@ -376,6 +376,138 @@ function sketchStep(entry, toScene, variables, report) {
   };
 }
 
+// Browsers decode these; Fusion also takes TIFF, which they don't.
+const IMAGE_DATA = /^data:image\/(jpeg|png|gif|webp|bmp);base64,/;
+
+// A canvas as a picture spanning a parallelogram in Fusion's world: its
+// centre and its two edge vectors.  Fusion's Matrix2D maps the image's unit
+// square, bottom-left corner at (0, 0), onto the plane's (u, v) coordinates.
+// Bottom-left was checked rather than assumed: the chess set's traced
+// profiles sit on the pieces in the photo that way, and float above them
+// with the top-left corner instead.
+function canvasImage(entry, report) {
+  const e = entry.entity;
+  const name = e?.name ?? entry.name;
+  if (!e?.imageData) {
+    report.push(
+      `${name}: the picture isn't in this dump; version 4 of the probe includes it`,
+    );
+    return null;
+  }
+  if (!IMAGE_DATA.test(e.imageData)) {
+    report.push(`${name}: the picture isn't a PNG or JPEG; left out`);
+    return null;
+  }
+  const v3 = (a) => new THREE.Vector3(...a.array);
+  const [a, b, tx, c, d, ty] = e.transform.array;
+  const o = v3(e.plane.origin);
+  const u = v3(e.plane.uDirection);
+  const v = v3(e.plane.vDirection);
+  const along = u.clone().multiplyScalar(a).addScaledVector(v, c);
+  const up = u.clone().multiplyScalar(b).addScaledVector(v, d);
+  const centre = o
+    .addScaledVector(u, tx)
+    .addScaledVector(v, ty)
+    .addScaledVector(along, 0.5)
+    .addScaledVector(up, 0.5);
+  return {
+    name,
+    centre,
+    along,
+    up,
+    dataUrl: e.imageData,
+    opacity: Math.min(Math.max((e.opacity ?? 50) / 100, 0), 1),
+  };
+}
+
+// The canvas becomes the underlay of every sketch on its plane, since an
+// underlay shows only while its own sketch is selected, and that's the
+// sketch traced over it.  With none, it gets an empty sketch of its own.
+function placeCanvas(canvas, steps, sketchTransforms, toScene, report) {
+  const underlay = (offset, x, y) => {
+    const ax = canvas.along.dot(x),
+      ay = canvas.along.dot(y);
+    return {
+      name: canvas.name,
+      dataUrl: canvas.dataUrl,
+      imageAspect: canvas.up.length() / canvas.along.length(),
+      widthMm: canvas.along.length() * 10,
+      offsetX: offset.dot(x),
+      offsetY: offset.dot(y),
+      rotationDeg: (Math.atan2(ay, ax) * 180) / Math.PI,
+      opacity: canvas.opacity,
+    };
+  };
+  const normal = canvas.along.clone().cross(canvas.up).normalize();
+  const on = [];
+  for (const step of steps) {
+    if (step.kind !== "sketch" || step.underlay) continue;
+    const m = sketchTransforms.get(step.name);
+    if (!m) continue;
+    const x = new THREE.Vector3(m[0], m[4], m[8]);
+    const y = new THREE.Vector3(m[1], m[5], m[9]);
+    const n = new THREE.Vector3(m[2], m[6], m[10]);
+    const offset = canvas.centre
+      .clone()
+      .sub(new THREE.Vector3(m[3], m[7], m[11]));
+    if (Math.abs(n.dot(normal)) < 1 - 1e-9 || Math.abs(offset.dot(n)) > 1e-6)
+      continue;
+    // An underlay can turn and scale but not flip or shear: seen from this
+    // sketch's side the picture must still read the right way round.
+    const ux = canvas.up.dot(x),
+      uy = canvas.up.dot(y);
+    const ax = canvas.along.dot(x),
+      ay = canvas.along.dot(y);
+    if (ax * uy - ay * ux <= 0 || Math.abs(ax * ux + ay * uy) > 1e-6) {
+      report.push(
+        `${canvas.name}: left off ${step.name}, which sees the picture mirrored`,
+      );
+      continue;
+    }
+    step.underlay = underlay(offset, x, y);
+    on.push(step.name);
+  }
+  if (on.length) {
+    report.push(`${canvas.name}: the underlay of ${on.join(", ")}`);
+    return;
+  }
+  // Its own sketch, framed on the picture: centred, x along its bottom edge.
+  const x = canvas.along.clone().normalize();
+  const y = canvas.up.clone().addScaledVector(x, -canvas.up.dot(x)).normalize();
+  const n = x.clone().cross(y);
+  const o = canvas.centre;
+  const frame = [
+    x.x,
+    y.x,
+    n.x,
+    o.x,
+    x.y,
+    y.y,
+    n.y,
+    o.y,
+    x.z,
+    y.z,
+    n.z,
+    o.z,
+    0,
+    0,
+    0,
+    1,
+  ];
+  steps.splice(canvas.at, 0, {
+    kind: "sketch",
+    name: canvas.name,
+    ...placement(frame, toScene),
+    shapes: [],
+    constraints: [],
+    splineDeviationMm: 0,
+    underlay: underlay(new THREE.Vector3(), x, y),
+  });
+  report.push(
+    `${canvas.name}: no sketch is on its plane, so it is the underlay of an empty sketch of the same name`,
+  );
+}
+
 // adsk.fusion.FeatureOperations
 const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
 
@@ -547,6 +679,7 @@ export function planFromProbe(probe, { up } = {}) {
   const steps = [];
   const bodies = new Set();
   const sketchTransforms = new Map();
+  const canvases = [];
   for (const entry of probe.timeline ?? []) {
     if (entry.isSuppressed || entry.isGroup) continue;
     const k = kind(entry.entityType);
@@ -558,8 +691,16 @@ export function planFromProbe(probe, { up } = {}) {
       if (s) steps.push(s);
     } else if (k === "FilletFeature")
       steps.push(...filletSteps(entry, bodies, toScene, report));
-    else report.push(`${entry.name}: ${k || "this step"} is not imported yet`);
+    else if (k === "Canvas") {
+      const c = canvasImage(entry, report);
+      if (c) canvases.push({ ...c, at: steps.length });
+    } else
+      report.push(`${entry.name}: ${k || "this step"} is not imported yet`);
   }
+  // Last, so a canvas also reaches the sketches drawn after it; insertions
+  // go from the back so earlier positions stay put.
+  for (const c of canvases.reverse())
+    placeCanvas(c, steps, sketchTransforms, toScene, report);
   // Where Fusion's finished bodies sit, to tell apart the bodies one extrude
   // makes from several separate profiles.
   const bodyCentres = Object.fromEntries(
