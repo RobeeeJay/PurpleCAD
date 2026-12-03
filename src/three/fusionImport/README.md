@@ -1,0 +1,87 @@
+# Importing a Fusion Design
+
+You can export a STEP file from Fusion and PurpleCAD will open it as exact geometry, but what you get is a dead solid. The sketches, the timeline and the parameters that made the part are all gone, so changing a wall thickness means drawing it again. This importer brings the history across instead: your user parameters become variables, and the sketches, extrudes and fillets are rebuilt as PurpleCAD steps you can edit.
+
+It doesn't read `.f3d` files. Autodesk publishes no specification for them, the geometry inside is in ShapeManager's own binary format, and OpenCASCADE can't read it. So the work is split in two: a script that runs inside Fusion and writes out what Fusion's API can see, and an importer in PurpleCAD that rebuilds from that.
+
+This is the first version. It rebuilds one real design so far, the box set stand, and the list of what it can't do yet is longer than the list of what it can. Read Known Limitations before you try anything ambitious.
+
+## Step One - Dump the Design from Fusion
+
+The script is in `tools/fusion-probe/PurpleCADProbe/`. Fusion wants a script in a folder of the same name, which is why it's a folder with one `.py` and one `.manifest` in it.
+
+1. In Fusion, open **Utilities > Scripts and Add-Ins**.
+2. Click **+** and pick the `PurpleCADProbe` folder.
+3. Open the design you want, select **PurpleCADProbe** and run it.
+4. Save the `.json` where you like. A `.step` of the finished design is written beside it.
+
+You should see a message box like this when it finishes:
+
+```
+Wrote 3 timeline steps (0 unreadable) to
+.../Box Set Vertical Stand v4-probe.json
+
+STEP: Box Set Vertical Stand v4-probe.step
+```
+
+The script only reads. It never calls anything that changes the design, but it does move the timeline marker: Fusion only reports a feature's inputs, such as the edges a fillet takes, with the marker rolled back to that feature. So it steps the marker to each feature in turn, reads it, and puts the marker back where you left it. Fusion recomputes at each step, so a heavy design takes a while, and it may count the marker moves as a change and offer to save when you close. There's nothing to save.
+
+If you keep your dumps in the repo's `fusion-exports/` folder, git ignores them. They're your models, not project files.
+
+## Step Two - Import It into PurpleCAD
+
+Choose **Load / Import > Import Fusion design** and pick the `.json`. The design is built into the open document, one step at a time, and when it's done an alert lists everything that was left out or approximated. Read that list: it's the only place you'll be told that a constraint wasn't carried over.
+
+The same thing is available to an agent as `document.importFusion`:
+
+```js
+await window.__api.call("document.importFusion", { probe, up: "Z" });
+```
+
+`probe` is the parsed JSON. `up` is the axis your Fusion is set to treat as up, `"Z"` (the default) or `"Y"`. The probe can't tell which, because it's a preference, not part of the design. Get it wrong and your part arrives lying on its side, which is at least easy to spot. The menu always uses Z.
+
+## What Comes Across
+
+- **User parameters** become variables. Fusion writes a unit after every number (`21.1 mm`, `( ItemWidth + 2 mm ) / 2`), and each one is converted to millimetres where it stands, so a formula keeps its variables. Anything the PurpleCAD formula grammar can't say (a function, an angle) is left out and listed.
+- **Sketches** go on the plane Fusion had them on, taken from the sketch's own transform, so they don't have to be on a principal plane. Lines, circles and construction lines come across exactly.
+- **Splines** become chains of cubic beziers. Fusion's fitted splines are degree 5 and PurpleCAD only has cubics, so there's no exact conversion. Each spline is fitted to within 1 µm and the largest deviation is reported. On the stand that was 0.0008 mm.
+- **Extrudes** that make a new body, from one profile, by a distance. The depth keeps its formula, so the stand's `Thickness` variable still drives it. The profile is matched to the sketch region by its centroid, then checked against Fusion's area.
+- **Constant-radius fillets.** Each edge comes across as two points on it, and each face as a point and its normal, which is how a click in PurpleCAD records them. A Fusion fillet with two radii becomes two fillet steps, because a PurpleCAD fillet has one radius.
+
+Fusion and PurpleCAD both use 10 mm as their internal unit, so lengths cross without scaling. A Z-up Fusion world is PurpleCAD's user frame; a Y-up one is its internal scene frame.
+
+## How Well It Works
+
+The stand is one sketch with two fitted splines, an extrude by `Thickness` and a fillet with two edge sets. Rebuilt and measured off the mesh, against what Fusion's API reports for the same body:
+
+| | PurpleCAD | Fusion |
+| --- | --- | --- |
+| Volume | 7731.657 mm³ | 7730.698 mm³ |
+| X extent | −0.7012 to 72.4012 mm | −0.7024 to 72.4024 mm |
+| Y, Z extent | 0 to 10, 0 to 24 mm | 0 to 10, 0 to 24 mm |
+
+That's 0.012% on the volume. PurpleCAD's figure comes from the triangle mesh rather than the exact solid, so some of that is tessellation. The 1.2 µm on X is at the spline's widest point. If a fillet had missed, you'd know: the two 3 mm ones alone take out *about 39 mm³ (est)*, worked out from a 3 mm fillet's cross-section times the 10 mm thickness, assuming both edges are convex. This is one design measured once, on macOS.
+
+`executeFusionPlan.test.js` checks the same thing on every run where the stand's dump is in `fusion-exports/`, and skips otherwise. The test that always runs uses a synthetic block (`test-files/fusion-block-probe.json`) whose filleted volume is known exactly.
+
+## Known Limitations
+
+- **Sketch constraints and dimensions are not carried over.** The sketch arrives at the values Fusion solved it to, so changing a variable that only a sketch dimension used does nothing. PurpleCAD's solver has no symmetry constraint, which the stand uses fourteen times, and it holds beziers fixed, so a spline couldn't follow its constraints even if they came across.
+- **Arcs, ellipses and text are left out** of sketches, and listed. Arcs are next.
+- **Only new-body extrudes**, by a distance, from one profile. Join, cut, two-sided, symmetric, thin, tapered and to-object extrudes are reported and skipped, and so is everything that depends on them.
+- **No revolve, chamfer, move, copy, combine, shell, pattern or hole** yet.
+- **Mesh-based bodies never will be.** A body that starts as an imported mesh in Fusion (the chess set's pieces) has nothing to rebuild from. Import the STEP file the probe wrote instead.
+- **A fillet radius is a number**, not the formula it had in Fusion.
+- **Text placement can't be read.** Fusion throws an internal error when asked for the layout of text along a curve, so no version of the probe can get it.
+- **An extrude's `participantBodies` isn't readable** in the version 2 probe. Fusion returns it as a plain list that the script doesn't unpack yet. It only matters once cuts are imported.
+
+## Future Work
+
+The order is set by the sample designs: what blocks the most real steps goes first.
+
+1. **Arcs, then join and cut extrudes.** These block the coaster holder and most of the medal.
+2. **Chamfer, move, copy and combine**, which finish the coaster holder.
+3. **Sketch constraints**, starting with the ones PurpleCAD's solver already has (coincident, horizontal, vertical, parallel, tangent, equal, distance). Symmetry needs a solver change first, and a moving spline needs the solver to treat a bezier's points as variables. That's a bigger job than the importer, so it waits.
+4. **Revolve**, for the chess pieces that aren't meshes.
+
+If an import goes wrong, the useful thing to send is the `.json` and the alert's text. The alert names every step it skipped, and the `.json` is all the importer ever saw.

@@ -1,0 +1,112 @@
+// The whole import, headless: a probe dump through planFromProbe and
+// executeFusionPlan into the real store, with the fillet built by OCC, and
+// the result measured against the volume and size Fusion would report.
+
+import { describe, it, expect, beforeAll } from "vitest";
+import fs from "fs";
+import { ensureOcc } from "../../occ/init.js";
+import { useStore } from "../../../store";
+import { planFromProbe } from "../plan.js";
+import { executeFusionPlan } from "../execute.js";
+
+beforeAll(async () => {
+  await ensureOcc();
+}, 60000);
+
+// Signed volume and world bounding box of an item's mesh, in mm, in the
+// user's Z-up frame (internal x, -z, y).
+function measure(item) {
+  const { positions, indices } = item.geometryData;
+  const e = item.rotation;
+  const [cx, sx, cy, sy, cz, sz] = [e.x, e.y, e.z].flatMap((a) => [
+    Math.cos(a),
+    Math.sin(a),
+  ]);
+  const world = (i) => {
+    let [x, y, z] = [positions[i], positions[i + 1], positions[i + 2]];
+    [y, z] = [y * cx - z * sx, y * sx + z * cx];
+    [x, z] = [x * cy + z * sy, -x * sy + z * cy];
+    [x, y] = [x * cz - y * sz, x * sz + y * cz];
+    const p = item.position;
+    return [(x + p.x) * 10, -(z + p.z) * 10, (y + p.y) * 10];
+  };
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < positions.length; i += 3)
+    world(i).forEach((v, k) => {
+      lo[k] = Math.min(lo[k], v);
+      hi[k] = Math.max(hi[k], v);
+    });
+  let vol = 0;
+  for (let t = 0; t < indices.length; t += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => world(indices[t + k] * 3));
+    vol +=
+      (a[0] * (b[1] * c[2] - b[2] * c[1]) -
+        a[1] * (b[0] * c[2] - b[2] * c[0]) +
+        a[2] * (b[0] * c[1] - b[1] * c[0])) /
+      6;
+  }
+  return { volume: Math.abs(vol), lo, hi };
+}
+
+// A Fusion design in the probe's shape: a 20 x 10 mm rectangle sketched on
+// XY (Z up), extruded 5 mm by a variable, and its vertical edge at (20, 10)
+// filleted 2 mm.  Fusion's units are cm.  Shared with the e2e suite.
+const blockProbe = () =>
+  JSON.parse(fs.readFileSync("test-files/fusion-block-probe.json", "utf8"));
+
+describe("executeFusionPlan", () => {
+  it("rebuilds a filleted block at Fusion's size and volume", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(planFromProbe(blockProbe()));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const s = useStore.getState();
+    expect(s.variables).toContainEqual({ name: "Thick", formula: "5" });
+    const block = s.items.find((i) => i.name === "Block");
+    expect(block.depth).toBe("Thick");
+    const { volume, lo, hi } = measure(block);
+    // The fillet takes (r^2 - pi r^2 / 4) of the cross-section, along 5 mm.
+    const expected = 20 * 10 * 5 - (4 - Math.PI) * 5;
+    expect(volume, `volume ${volume}`).toBeCloseTo(expected, 0);
+    // + 0 turns a -0 into 0, which toEqual tells apart.
+    expect(lo.map((v) => +v.toFixed(3) + 0)).toEqual([0, 0, 0]);
+    expect(hi.map((v) => +v.toFixed(3) + 0)).toEqual([20, 10, 5]);
+  }, 60000);
+
+  // The designs this was built for sit in fusion-exports/, which is ignored:
+  // they are the owner's own models.  Where one is present, its rebuild is
+  // checked against the volume and bounding box Fusion measured.
+  const stand = "fusion-exports/Box Set Vertical Stand v4-probe.json";
+  it.skipIf(!fs.existsSync(stand))(
+    "rebuilds the box set stand within 0.1% of Fusion's volume",
+    async () => {
+      useStore.getState().newDocument();
+      const probe = JSON.parse(fs.readFileSync(stand, "utf8"));
+      const result = await executeFusionPlan(planFromProbe(probe));
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      const fusion = probe.bodies[0];
+      const item = useStore.getState().items.find((i) => i.name === "Stand");
+      const { volume, lo, hi } = measure(item);
+      // Both edge sets of Fusion's one fillet arrive as fillet steps.
+      const fillets = useStore
+        .getState()
+        .history.filter(
+          (h) =>
+            h.instruction?.patches?.regenerator?.kind === "chamfer" &&
+            h.instruction.patches.regenerator.segments > 1,
+        );
+      expect(fillets.length).toBe(2);
+      const fusionMm3 = fusion.volume * 1000;
+      expect(
+        Math.abs(volume - fusionMm3) / fusionMm3,
+        `ours ${volume.toFixed(3)} mm3, Fusion ${fusionMm3.toFixed(3)} mm3`,
+      ).toBeLessThan(1e-3);
+      // Fusion's box is in its own Z-up world, cm.
+      const fl = fusion.min.map((v) => v * 10);
+      const fh = fusion.max.map((v) => v * 10);
+      lo.forEach((v, k) => expect(v, `min ${k}`).toBeCloseTo(fl[k], 1));
+      hi.forEach((v, k) => expect(v, `max ${k}`).toBeCloseTo(fh[k], 1));
+    },
+    120000,
+  );
+});

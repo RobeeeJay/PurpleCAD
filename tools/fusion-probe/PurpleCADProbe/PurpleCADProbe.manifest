@@ -1,0 +1,10 @@
+{
+	"autodeskProduct": "Fusion360",
+	"type": "script",
+	"author": "PurpleCAD",
+	"description": {
+		"": "Dump the active design's parameters, timeline and sketches to JSON for PurpleCAD."
+	},
+	"supportedOS": "windows|mac",
+	"editEnabled": true
+}

@@ -1,6 +1,9 @@
 import { useStore } from "../../store";
 import { ApiError, defineCommand } from "../registry.js";
 import { waitForSettled } from "../settle.js";
+import { bodySummary, NON_BODY_TYPES } from "../bodies.js";
+import { planFromProbe } from "../../three/fusionImport/plan.js";
+import { executeFusionPlan } from "../../three/fusionImport/execute.js";
 
 defineCommand({
   name: "document.new",
@@ -25,5 +28,34 @@ defineCommand({
     useStore.getState().newDocument();
     await waitForSettled();
     return { items: useStore.getState().items.length };
+  },
+});
+
+defineCommand({
+  name: "document.importFusion",
+  description:
+    'Rebuild a Fusion design in the current document from a dump written by the PurpleCAD probe script (fusion-exports/PurpleCADProbe): its user parameters become variables, and its sketches, new-body extrudes and constant-radius fillets are rebuilt in timeline order. up is the design\'s up axis in Fusion, "Z" (default) or "Y". Returns the items built, a note for everything that was left out or approximated, and the bodies with their bounding boxes and volumes.',
+  input: {
+    properties: {
+      probe: { type: "object" },
+      up: { type: "string", enum: ["Y", "Z"] },
+    },
+    required: ["probe"],
+  },
+  run: async ({ probe, up = "Z" }) => {
+    let plan;
+    try {
+      plan = planFromProbe(probe, { up });
+    } catch (err) {
+      throw new ApiError("BAD_ARGS", err.message);
+    }
+    const result = await executeFusionPlan(plan);
+    const ids = [...new Set(result.built.map((b) => b.id))];
+    return {
+      ...result,
+      bodies: ids
+        .map(bodySummary)
+        .filter((b) => b && !NON_BODY_TYPES.has(b.type)),
+    };
   },
 });

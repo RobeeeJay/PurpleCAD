@@ -1,0 +1,474 @@
+"""Dump the active Fusion design's parameters, timeline and sketches to JSON.
+
+A probe for a PurpleCAD importer: it records what Fusion exposes, it does not
+translate anything.  Lengths are Fusion's internal units (cm), angles radians.
+
+Version 2 steps the timeline marker to each feature in turn (and puts it back
+at the end), because Fusion only reports a feature's inputs -- the edges a
+fillet takes, a combine's bodies -- with the timeline rolled back to it.  It
+also writes a STEP file of the finished design beside the JSON.
+"""
+import json
+import os
+import traceback
+
+import adsk.core
+import adsk.fusion
+
+VERSION = 2
+MAX_DEPTH = 3
+MAX_ITEMS = 25
+MAX_EDGES = 200
+
+# Properties that point back up the tree, or are too heavy to say anything
+# useful about a feature.  B-rep edges and faces are NOT here: they are
+# summarised by edge() / face() wherever a feature references them.
+SKIP = {
+    "this", "thisown", "objectType", "classType", "isValid", "attributes",
+    "nativeObject", "assemblyContext", "parentDesign", "parentComponent",
+    "parentSketch", "parentGroup", "timelineObject", "meshManager",
+    "appearance", "material", "sketchCurves", "sketchPoints", "sketchTexts",
+    "profiles", "geometricConstraints", "sketchDimensions",
+    "physicalProperties",
+}
+
+VECTORISH = {
+    "Point2D", "Point3D", "Vector2D", "Vector3D", "Matrix2D", "Matrix3D",
+}
+
+
+def short_error(e):
+    text = str(e).strip().splitlines()
+    return (text[0] if text else type(e).__name__)[:200]
+
+
+def kind_of(obj):
+    return obj.objectType.rpartition("::")[2]
+
+
+def arr(p):
+    return list(p.asArray())
+
+
+def downcast(obj):
+    # Collections hand back base classes; cast to the class objectType names so
+    # the derived class's properties are visible to reflection.
+    try:
+        ns, _, cls = obj.objectType.rpartition("::")
+    except Exception:
+        return obj
+    mod = {"adsk::fusion": adsk.fusion, "adsk::core": adsk.core}.get(ns)
+    klass = getattr(mod, cls, None) if mod else None
+    if klass is not None and hasattr(klass, "cast"):
+        try:
+            cast = klass.cast(obj)
+            if cast:
+                return cast
+        except Exception:
+            pass
+    return obj
+
+
+def ref(obj):
+    out = {"type": getattr(obj, "objectType", type(obj).__name__)}
+    for key in ("name", "entityToken"):
+        try:
+            v = getattr(obj, key)
+            if isinstance(v, str):
+                out[key] = v
+        except Exception:
+            pass
+    return out
+
+
+def attempt(out, key, fn):
+    try:
+        out[key] = fn()
+    except Exception as e:
+        out[key + "Error"] = short_error(e)
+
+
+def param(p):
+    out = {"type": p.objectType}
+    for key in ("name", "expression", "value", "unit", "comment", "role"):
+        try:
+            out[key] = getattr(p, key)
+        except Exception:
+            pass
+    try:
+        if p.createdBy:
+            out["createdBy"] = ref(p.createdBy)
+    except Exception:
+        pass
+    return out
+
+
+def profile(p):
+    out = ref(p)
+    attempt(out, "sketch", lambda: p.parentSketch.name)
+
+    def area():
+        props = p.areaProperties(
+            adsk.fusion.CalculationAccuracy.MediumCalculationAccuracy
+        )
+        out["centroid"] = arr(props.centroid)
+        return props.area
+
+    attempt(out, "area", area)
+    attempt(out, "loops", lambda: p.profileLoops.count)
+    return out
+
+
+def curve_summary(g, out):
+    # Exact shape of an edge's curve, so a circular rim or a straight side can
+    # be matched to PurpleCAD's edges by geometry, not only by position.
+    kind = kind_of(g)
+    out["curve"] = kind
+    if kind in ("Circle3D", "Arc3D"):
+        out["center"] = arr(g.center)
+        out["radius"] = g.radius
+        out["axis"] = arr(g.normal)
+    elif kind == "Ellipse3D" or kind == "EllipticalArc3D":
+        out["center"] = arr(g.center)
+        out["majorRadius"] = g.majorRadius
+        out["minorRadius"] = g.minorRadius
+
+
+def face(f, with_edges=False):
+    out = ref(f)
+    attempt(out, "surface", lambda: kind_of(f.geometry))
+    attempt(out, "area", lambda: f.area)
+    attempt(out, "centroid", lambda: arr(f.centroid))
+
+    def point_and_normal():
+        p = f.pointOnFace
+        ok, n = f.evaluator.getNormalAtPoint(p)
+        out["normal"] = arr(n) if ok else None
+        return arr(p)
+
+    attempt(out, "point", point_and_normal)
+    if with_edges:
+        attempt(out, "edges", lambda: f.edges.count)
+    return out
+
+
+def edge(e):
+    out = ref(e)
+    attempt(out, "length", lambda: e.length)
+
+    def ends():
+        out["end"] = arr(e.endVertex.geometry)
+        return arr(e.startVertex.geometry)
+
+    attempt(out, "start", ends)
+
+    def mid():
+        ok, a, b = e.evaluator.getParameterExtents()
+        ok, p = e.evaluator.getPointAtParameter((a + b) / 2)
+        return arr(p)
+
+    attempt(out, "mid", mid)
+    try:
+        curve_summary(e.geometry, out)
+    except Exception as err:
+        out["curveError"] = short_error(err)
+    attempt(out, "faces", lambda: [face(f) for f in each(e.faces)])
+    return out
+
+
+def is_collection(v):
+    try:
+        return isinstance(v.count, int) and callable(getattr(v, "item", None))
+    except Exception:
+        return False
+
+
+def value(v, depth):
+    if v is None or isinstance(v, (bool, int, float, str)):
+        return v
+    if isinstance(v, (list, tuple)):
+        return [value(x, depth) for x in v[:MAX_ITEMS]]
+    if not isinstance(getattr(v, "objectType", None), str):
+        return repr(v)
+    v = downcast(v)
+    kind = kind_of(v)
+    if kind in VECTORISH:
+        return {"type": v.objectType, "array": arr(v)}
+    if kind.endswith("Parameter"):
+        return param(v)
+    if kind == "Profile":
+        return profile(v)
+    if kind == "BRepEdge":
+        return edge(v)
+    if kind == "BRepFace":
+        return face(v, with_edges=True)
+    if kind == "BRepBody":
+        # Bodies are summarised once in the top-level "bodies" list.
+        return ref(v)
+    if is_collection(v):
+        n = v.count
+        # A fillet's edge set can be a whole rim; keep every edge of it.
+        limit = MAX_EDGES if "Edge" in kind else MAX_ITEMS
+        return {
+            "type": v.objectType,
+            "count": n,
+            "items": [value(v.item(i), depth + 1) for i in range(min(n, limit))],
+        }
+    if depth >= MAX_DEPTH:
+        return ref(v)
+    return reflect(v, depth + 1)
+
+
+def reflect(obj, depth):
+    out = ref(obj)
+    cls = type(obj)
+    for name in sorted(dir(cls)):
+        if name.startswith("_") or name in SKIP:
+            continue
+        # Only properties: calling methods could modify the design.
+        if not isinstance(getattr(cls, name, None), property):
+            continue
+        try:
+            out[name] = value(getattr(obj, name), depth)
+        except Exception as e:
+            out[name] = {"error": short_error(e)}
+    return out
+
+
+def each(coll):
+    for i in range(coll.count):
+        yield coll.item(i)
+
+
+def sketch_point(sp):
+    return {"token": sp.entityToken, "xyz": arr(sp.geometry)}
+
+
+def nurbs(g):
+    ok, points, degree, knots, rational, weights, periodic = g.getData()
+    return {
+        "degree": degree,
+        "controlPoints": [arr(p) for p in points],
+        "knots": list(knots),
+        "rational": rational,
+        "weights": list(weights) if rational else None,
+        "periodic": periodic,
+    }
+
+
+def sketch_curve(c):
+    c = downcast(c)
+    kind = kind_of(c)
+    out = {"type": c.objectType, "token": c.entityToken}
+    try:
+        out["construction"] = c.isConstruction
+        out["fixed"] = c.isFixed
+    except Exception:
+        pass
+    try:
+        if kind == "SketchLine":
+            out["start"] = sketch_point(c.startSketchPoint)
+            out["end"] = sketch_point(c.endSketchPoint)
+        elif kind == "SketchCircle":
+            out["center"] = sketch_point(c.centerSketchPoint)
+            out["radius"] = c.radius
+        elif kind == "SketchArc":
+            out["center"] = sketch_point(c.centerSketchPoint)
+            out["start"] = sketch_point(c.startSketchPoint)
+            out["end"] = sketch_point(c.endSketchPoint)
+            out["radius"] = c.radius
+        elif kind in ("SketchEllipse", "SketchEllipticalArc"):
+            out["center"] = sketch_point(c.centerSketchPoint)
+            out["majorRadius"] = c.majorAxisRadius
+            out["minorRadius"] = c.minorAxisRadius
+            out["majorAxis"] = arr(c.majorAxis)
+            if kind == "SketchEllipticalArc":
+                out["start"] = sketch_point(c.startSketchPoint)
+                out["end"] = sketch_point(c.endSketchPoint)
+        elif kind == "SketchFittedSpline":
+            pts = c.fitPoints
+            out["fitPoints"] = [sketch_point(p) for p in each(pts)]
+            out["nurbs"] = nurbs(c.geometry)
+        elif kind in ("SketchControlPointSpline", "SketchFixedSpline"):
+            out["nurbs"] = nurbs(c.geometry)
+        elif kind == "SketchConicCurve":
+            out["start"] = sketch_point(c.startSketchPoint)
+            out["end"] = sketch_point(c.endSketchPoint)
+            out["nurbs"] = nurbs(c.geometry.asNurbsCurve)
+        else:
+            out["note"] = "geometry not dumped for this curve type"
+    except Exception as e:
+        out["error"] = short_error(e)
+    return out
+
+
+def sketch(sk):
+    out = {"type": sk.objectType, "name": sk.name, "token": sk.entityToken}
+    try:
+        out["plane"] = value(sk.referencePlane, MAX_DEPTH)
+    except Exception as e:
+        out["plane"] = {"error": short_error(e)}
+    attempt(out, "transform", lambda: arr(sk.transform))
+    out["points"] = [sketch_point(p) for p in each(sk.sketchPoints)]
+    out["curves"] = [sketch_curve(c) for c in each(sk.sketchCurves)]
+    # At MAX_DEPTH every referenced entity collapses to a ref, which carries the
+    # entityToken that matches the curves and points above.
+    out["constraints"] = [
+        reflect(downcast(c), MAX_DEPTH) for c in each(sk.geometricConstraints)
+    ]
+    out["dimensions"] = [
+        reflect(downcast(d), MAX_DEPTH) for d in each(sk.sketchDimensions)
+    ]
+    out["texts"] = [reflect(downcast(t), MAX_DEPTH) for t in each(sk.sketchTexts)]
+    out["profiles"] = [profile(p) for p in each(sk.profiles)]
+    return out
+
+
+def roll(o, before):
+    # rollTo(True) puts the marker just before the feature, where its inputs
+    # exist; rollTo(False) just after it, where its results do.
+    if not o.rollTo(before):
+        raise RuntimeError("rollTo({}) refused".format(before))
+    return downcast(o.entity)
+
+
+def timeline(design):
+    items = []
+    tl = design.timeline
+    marker = tl.markerPosition
+    try:
+        for i in range(tl.count):
+            o = tl.item(i)
+            entry = {"index": i}
+            for key in (
+                "name", "isSuppressed", "isGroup", "healthState",
+                "errorOrWarningMessage", "isRolledBack",
+            ):
+                try:
+                    entry[key] = getattr(o, key)
+                except Exception:
+                    pass
+            try:
+                if o.parentGroup:
+                    entry["group"] = o.parentGroup.name
+            except Exception:
+                pass
+            if entry.get("isGroup"):
+                items.append(entry)
+                continue
+            try:
+                e = roll(o, False)
+                if not e:
+                    items.append(entry)
+                    continue
+                entry["entityType"] = e.objectType
+                if e.objectType == "adsk::fusion::Sketch":
+                    entry["entity"] = sketch(e)
+                else:
+                    after = reflect(e, 0)
+                    entry["entity"] = after
+                    before = reflect(roll(o, True), 0)
+                    # Only what differs: the inputs that exist solely before the
+                    # feature (edges it consumes, bodies it combines).
+                    entry["inputs"] = {
+                        k: v for k, v in before.items() if after.get(k) != v
+                    }
+            except Exception as e:
+                entry["entityError"] = short_error(e)
+            items.append(entry)
+    finally:
+        tl.markerPosition = marker
+    return items
+
+
+def bodies(design):
+    out = []
+    for comp in each(design.allComponents):
+        for b in each(comp.bRepBodies):
+            entry = {"component": comp.name, "name": b.name, "token": b.entityToken}
+            try:
+                entry["isSolid"] = b.isSolid
+                entry["volume"] = b.volume
+                bb = b.boundingBox
+                entry["min"] = arr(bb.minPoint)
+                entry["max"] = arr(bb.maxPoint)
+                entry["faces"] = b.faces.count
+                entry["edges"] = b.edges.count
+            except Exception as e:
+                entry["error"] = short_error(e)
+            out.append(entry)
+    return out
+
+
+def occurrences(design):
+    out = []
+    for occ in each(design.rootComponent.allOccurrences):
+        entry = {"name": occ.name, "component": occ.component.name}
+        try:
+            entry["transform"] = arr(occ.transform2)
+        except Exception:
+            try:
+                entry["transform"] = arr(occ.transform)
+            except Exception:
+                pass
+        out.append(entry)
+    return out
+
+
+def export_step(design, path):
+    em = design.exportManager
+    opts = em.createSTEPExportOptions(path, design.rootComponent)
+    if not em.execute(opts):
+        raise RuntimeError("STEP export returned false")
+    return os.path.basename(path)
+
+
+def run(context):
+    ui = None
+    try:
+        app = adsk.core.Application.get()
+        ui = app.userInterface
+        design = adsk.fusion.Design.cast(app.activeProduct)
+        if not design:
+            ui.messageBox("Open a Fusion design first.")
+            return
+
+        dlg = ui.createFileDialog()
+        dlg.title = "Save PurpleCAD probe"
+        dlg.filter = "JSON (*.json)"
+        dlg.initialFilename = app.activeDocument.name + "-probe.json"
+        if dlg.showSave() != adsk.core.DialogResults.DialogOK:
+            return
+
+        data = {
+            "format": "purplecad-fusion-probe",
+            "version": VERSION,
+            "units": "Fusion internal: lengths cm, angles radians",
+            "fusionVersion": app.version,
+            "document": app.activeDocument.name,
+            "designType": design.designType,
+            "userParameters": [param(p) for p in each(design.userParameters)],
+            "allParameters": [param(p) for p in each(design.allParameters)],
+            "components": [c.name for c in each(design.allComponents)],
+            "occurrences": occurrences(design),
+        }
+        # A direct-modelling design has no timeline to read.
+        if design.designType == adsk.fusion.DesignTypes.ParametricDesignType:
+            data["timeline"] = timeline(design)
+        data["bodies"] = bodies(design)
+        step_path = os.path.splitext(dlg.filename)[0] + ".step"
+        attempt(data, "step", lambda: export_step(design, step_path))
+
+        with open(dlg.filename, "w") as f:
+            json.dump(data, f, indent=1, default=repr)
+        steps = data.get("timeline", [])
+        failed = sum(1 for s in steps if "entityError" in s)
+        ui.messageBox(
+            "Wrote {} timeline steps ({} unreadable) to\n{}\n\nSTEP: {}".format(
+                len(steps), failed, dlg.filename,
+                data.get("step") or data.get("stepError"),
+            )
+        )
+    except Exception:
+        if ui:
+            ui.messageBox("Probe failed:\n{}".format(traceback.format_exc()))

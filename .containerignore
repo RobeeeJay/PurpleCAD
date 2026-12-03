@@ -6,3 +6,5 @@ test-results
 playwright-report
 .git
 release
+# The owner's Fusion designs, dumped by the probe script; never in an image.
+fusion-exports/

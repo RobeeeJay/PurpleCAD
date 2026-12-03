@@ -1,0 +1,214 @@
+{
+ "format": "purplecad-fusion-probe",
+ "version": 2,
+ "userParameters": [
+  {
+   "name": "Thick",
+   "expression": "5 mm",
+   "value": 0.5,
+   "unit": "mm"
+  }
+ ],
+ "timeline": [
+  {
+   "name": "Sketch1",
+   "entityType": "adsk::fusion::Sketch",
+   "entity": {
+    "name": "Sketch1",
+    "transform": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "curves": [
+     {
+      "type": "adsk::fusion::SketchLine",
+      "token": "0,0-2,0",
+      "construction": false,
+      "start": {
+       "token": "0,0",
+       "xyz": [
+        0,
+        0,
+        0
+       ]
+      },
+      "end": {
+       "token": "2,0",
+       "xyz": [
+        2,
+        0,
+        0
+       ]
+      }
+     },
+     {
+      "type": "adsk::fusion::SketchLine",
+      "token": "2,0-2,1",
+      "construction": false,
+      "start": {
+       "token": "2,0",
+       "xyz": [
+        2,
+        0,
+        0
+       ]
+      },
+      "end": {
+       "token": "2,1",
+       "xyz": [
+        2,
+        1,
+        0
+       ]
+      }
+     },
+     {
+      "type": "adsk::fusion::SketchLine",
+      "token": "2,1-0,1",
+      "construction": false,
+      "start": {
+       "token": "2,1",
+       "xyz": [
+        2,
+        1,
+        0
+       ]
+      },
+      "end": {
+       "token": "0,1",
+       "xyz": [
+        0,
+        1,
+        0
+       ]
+      }
+     },
+     {
+      "type": "adsk::fusion::SketchLine",
+      "token": "0,1-0,0",
+      "construction": false,
+      "start": {
+       "token": "0,1",
+       "xyz": [
+        0,
+        1,
+        0
+       ]
+      },
+      "end": {
+       "token": "0,0",
+       "xyz": [
+        0,
+        0,
+        0
+       ]
+      }
+     }
+    ],
+    "constraints": [],
+    "dimensions": []
+   }
+  },
+  {
+   "name": "Extrude1",
+   "entityType": "adsk::fusion::ExtrudeFeature",
+   "entity": {
+    "operation": 3,
+    "hasTwoExtents": false,
+    "isThinExtrude": false,
+    "extentOne": {
+     "type": "adsk::fusion::DistanceExtentDefinition",
+     "distance": {
+      "expression": "Thick",
+      "value": 0.5
+     }
+    },
+    "taperAngleOne": {
+     "value": 0
+    },
+    "profile": {
+     "items": [
+      {
+       "type": "adsk::fusion::Profile",
+       "sketch": "Sketch1",
+       "area": 2,
+       "centroid": [
+        1,
+        0.5,
+        0
+       ]
+      }
+     ]
+    },
+    "bodies": {
+     "items": [
+      {
+       "type": "adsk::fusion::BRepBody",
+       "name": "Block"
+      }
+     ]
+    }
+   },
+   "inputs": {}
+  },
+  {
+   "name": "Fillet1",
+   "entityType": "adsk::fusion::FilletFeature",
+   "entity": {
+    "bodies": {
+     "items": [
+      {
+       "type": "adsk::fusion::BRepBody",
+       "name": "Block"
+      }
+     ]
+    }
+   },
+   "inputs": {
+    "edgeSets": {
+     "items": [
+      {
+       "type": "adsk::fusion::ConstantRadiusFilletEdgeSet",
+       "radius": {
+        "expression": "2 mm",
+        "value": 0.2
+       },
+       "edges": {
+        "items": [
+         {
+          "type": "adsk::fusion::BRepEdge",
+          "curve": "Line3D",
+          "start": [
+           2,
+           1,
+           0
+          ],
+          "end": [
+           2,
+           1,
+           0.5
+          ]
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
