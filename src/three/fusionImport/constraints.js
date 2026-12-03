@@ -7,6 +7,7 @@
 // wrong one can never move geometry that matched Fusion.
 
 import { solveConstraints } from "../sketchSolver.js";
+import { applyMirrorConstraints } from "../sketchMirror.js";
 import { variablesToMap } from "../../utils/formulas.js";
 import { lengthFormula } from "./expressions.js";
 
@@ -27,15 +28,92 @@ const formulaOf = (param) =>
   lengthFormula(param?.expression) ??
   String(Number((param.value * 10).toPrecision(12)));
 
+// Fusion's symmetry constraint pairs single points about a line; PurpleCAD's
+// mirror makes a whole shape the reflection of another.  Two curves of one
+// kind whose every end is paired with an end of the other, about the same
+// line, are a mirror pair, and the later one becomes the copy.  Returns
+// copy curve index -> { source, axis }, as indices into sketch.curves.
+export function symmetricCurves(sketch) {
+  const curveAt = new Map(sketch.curves.map((c, i) => [c.token, i]));
+  const ends = new Map(); // point token -> [{ curve, end }]
+  const endCount = sketch.curves.map((c, i) => {
+    const k = kind(c.type);
+    const pts = k.endsWith("Spline")
+      ? [c.fitPoints?.[0], c.fitPoints?.at(-1)]
+      : k === "SketchCircle"
+        ? [c.center]
+        : [c.start, c.end];
+    pts.forEach((p, end) => {
+      if (!p?.token) return;
+      if (!ends.has(p.token)) ends.set(p.token, []);
+      ends.get(p.token).push({ curve: i, end });
+    });
+    return pts.filter((p) => p?.token).length;
+  });
+  const linked = new Map(); // "source>copy@axis" -> paired ends of each
+  for (const c of sketch.constraints) {
+    if (kind(c.type) !== "SymmetryConstraint") continue;
+    const axis = curveAt.get(c.symmetryLine?.entityToken);
+    if (axis == null) continue;
+    for (const a of ends.get(c.entityOne?.entityToken) ?? [])
+      for (const b of ends.get(c.entityTwo?.entityToken) ?? []) {
+        if (a.curve === b.curve || a.curve === axis || b.curve === axis)
+          continue;
+        const [src, cp] = a.curve < b.curve ? [a, b] : [b, a];
+        const key = `${src.curve}>${cp.curve}@${axis}`;
+        if (!linked.has(key))
+          linked.set(key, { src: new Set(), cp: new Set() });
+        linked.get(key).src.add(src.end);
+        linked.get(key).cp.add(cp.end);
+      }
+  }
+  const pairs = new Map();
+  for (const [key, got] of linked) {
+    const [source, copy, axis] = key.split(/[>@]/).map(Number);
+    if (
+      kind(sketch.curves[source].type) === kind(sketch.curves[copy].type) &&
+      endCount[source] > 0 &&
+      got.src.size === endCount[source] &&
+      got.cp.size === endCount[copy] &&
+      !pairs.has(copy) &&
+      !pairs.has(source) // a copy of a copy would need its source settled first
+    )
+      pairs.set(copy, { source, axis });
+  }
+  return pairs;
+}
+
 // `index` is what the planner recorded while turning curves into shapes:
 //   points: Fusion point token -> [{ shapeIdx, key }] (every shape end on it)
 //   curves: Fusion curve token -> { shapeIdx, type }  (splines are absent)
-export function mapConstraints(sketch, shapes, index, variables) {
+// `mirrors` are the mirror constraints for curves built as reflections, and
+// `mirroredPoints` every Fusion point on those curves.
+export function mapConstraints(
+  sketch,
+  shapes,
+  index,
+  variables,
+  { mirrors = [], mirroredPoints = new Set() } = {},
+) {
   const out = [];
   const dropped = new Map();
   const drop = (c) =>
     dropped.set(kind(c.type), (dropped.get(kind(c.type)) ?? 0) + 1);
-  const point = (ref) => index.points.get(ref?.entityToken)?.[0];
+  // A mirror copy is the reflection and nothing else: a constraint on it
+  // would fight the mirror, and a coincident to it could pull the original
+  // toward the copy's old place before the copy is re-reflected.
+  const copies = new Set(mirrors.map((m) => m.shapeIdx));
+  const onCopy = (m) =>
+    [
+      m.shapeIdx,
+      m.shapeAIdx,
+      m.shapeBIdx,
+      m.pointShapeIdx,
+      m.targetShapeIdx,
+      m.lineShapeIdx,
+    ].some((i) => copies.has(i));
+  const point = (ref) =>
+    index.points.get(ref?.entityToken)?.find((e) => !copies.has(e.shapeIdx));
   const curve = (ref) => index.curves.get(ref?.entityToken);
   const line = (ref) => {
     const c = curve(ref);
@@ -49,7 +127,8 @@ export function mapConstraints(sketch, shapes, index, variables) {
   // Lines that meet in Fusion share ONE sketch point and need no constraint
   // to stay joined; PurpleCAD's shapes each own their ends, so every shared
   // point becomes a chain of coincidents.
-  for (const ends of index.points.values())
+  for (const all of index.points.values()) {
+    const ends = all.filter((e) => !copies.has(e.shapeIdx));
     for (let i = 1; i < ends.length; i++)
       out.push({
         type: "coincident",
@@ -58,10 +137,18 @@ export function mapConstraints(sketch, shapes, index, variables) {
         shapeBIdx: ends[i].shapeIdx,
         pointB: ends[i].key,
       });
+  }
 
   for (const c of sketch.constraints) {
     const k = kind(c.type);
     let mapped = null;
+    // Held by the mirror the planner built for it.
+    if (
+      k === "SymmetryConstraint" &&
+      (mirroredPoints.has(c.entityOne?.entityToken) ||
+        mirroredPoints.has(c.entityTwo?.entityToken))
+    )
+      continue;
     if (k === "HorizontalConstraint" || k === "VerticalConstraint") {
       const l = line(c.line);
       if (l)
@@ -140,7 +227,7 @@ export function mapConstraints(sketch, shapes, index, variables) {
           lineShapeIdx: onLine.shapeIdx,
         };
     }
-    if (mapped) out.push(mapped);
+    if (mapped && !onCopy(mapped)) out.push(mapped);
     else drop(c);
   }
 
@@ -202,15 +289,19 @@ export function mapConstraints(sketch, shapes, index, variables) {
           distance: formulaOf(d.parameter),
         };
     }
-    if (mapped) out.push(mapped);
+    if (mapped && !onCopy(mapped)) out.push(mapped);
     else drop(d);
   }
+  out.push(...mirrors);
 
   // Held at Fusion's values, or not kept at all.
   const res = solveConstraints(shapes, out, {
     variables: variablesToMap(variables),
   });
-  const moved = res.ok ? largestMove(shapes, res.shapes) : Infinity;
+  // The copies follow their originals after the solve, as in the store.
+  const moved = res.ok
+    ? largestMove(shapes, applyMirrorConstraints(res.shapes, out))
+    : Infinity;
   const held = res.ok && moved <= HOLD_TOLERANCE;
   return {
     constraints: held ? out : [],
@@ -224,7 +315,7 @@ export function mapConstraints(sketch, shapes, index, variables) {
   };
 }
 
-function shapeEnd(s, key) {
+export function shapeEnd(s, key) {
   if (!s) return null;
   if (s.type === "line")
     return key === "start" ? { x: s.x1, y: s.y1 } : { x: s.x2, y: s.y2 };

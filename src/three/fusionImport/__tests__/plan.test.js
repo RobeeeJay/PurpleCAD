@@ -53,6 +53,82 @@ describe("planFromProbe", () => {
     );
   });
 
+  // Fusion's symmetry constraint pairs single points; PurpleCAD's mirror
+  // copies whole shapes.  A line and an arc held symmetric end for end about
+  // a centre line become mirror copies.  Both copies run the other way from
+  // their originals (a reflection reverses an arc's sweep, and Fusion drew
+  // the line from the far end), so the ends must be matched by position.
+  it("turns curves held symmetric about a line into mirror copies", () => {
+    const pt = (x, y) => ({ token: `${x},${y}`, xyz: [x, y, 0] });
+    const line = (a, b, construction = false) => ({
+      type: "adsk::fusion::SketchLine",
+      token: `${a.token}-${b.token}`,
+      construction,
+      start: a,
+      end: b,
+    });
+    const arc = (c, r, a0, a1) => ({
+      type: "adsk::fusion::SketchArc",
+      token: `arc@${c.token}:${a0}`,
+      construction: false,
+      center: c,
+      radius: r,
+      start: pt(c.xyz[0] + r * Math.cos(a0), c.xyz[1] + r * Math.sin(a0)),
+      end: pt(c.xyz[0] + r * Math.cos(a1), c.xyz[1] + r * Math.sin(a1)),
+    });
+    const ref = (p) => ({
+      type: "adsk::fusion::SketchPoint",
+      entityToken: p.token,
+    });
+    const axis = line(pt(1, 0), pt(1, 1), true);
+    const a = line(pt(0.25, 0), pt(0.75, 0.5));
+    const b = line(pt(1.25, 0.5), pt(1.75, 0)); // a reflected, drawn reversed
+    const c = arc(pt(0.5, 0.75), 0.25, 0, Math.PI / 2);
+    // c reflected about x = 1: Fusion's arcs run counter-clockwise, so the
+    // reflection starts at the image of c's END.
+    const d = arc(pt(1.5, 0.75), 0.25, Math.PI / 2, Math.PI);
+    const sym = (p, q) => ({
+      type: "adsk::fusion::SymmetryConstraint",
+      entityOne: ref(p),
+      entityTwo: ref(q),
+      symmetryLine: {
+        type: "adsk::fusion::SketchLine",
+        entityToken: axis.token,
+      },
+    });
+    const probe = read("fusion-block-probe.json");
+    probe.timeline = [probe.timeline[0]];
+    const sk = probe.timeline[0].entity;
+    sk.curves = [axis, a, c, b, d];
+    sk.constraints = [
+      sym(a.start, b.end),
+      sym(a.end, b.start),
+      sym(c.start, d.end),
+      sym(c.end, d.start),
+    ];
+    sk.dimensions = [];
+    const step = planFromProbe(probe).steps[0];
+    expect(step.constraints.filter((k) => k.type === "mirror")).toEqual([
+      { type: "mirror", shapeIdx: 3, origIdx: 1, lineIdx: 0 },
+      { type: "mirror", shapeIdx: 4, origIdx: 2, lineIdx: 0 },
+    ]);
+    // Each copy is exactly the reflection PurpleCAD's mirror would make, so
+    // nothing jumps the first time the sketch is solved.
+    expect(step.shapes[3].x1).toBeCloseTo(1.75, 12);
+    expect(step.shapes[3].x2).toBeCloseTo(1.25, 12);
+    expect(step.shapes[4].cx).toBeCloseTo(1.5, 12);
+
+    // A "copy" that isn't the reflection is built from its own values and
+    // its symmetry is reported as left out.
+    b.start.xyz = [1.26, 0.5, 0];
+    const plan = planFromProbe(probe);
+    expect(
+      plan.steps[0].constraints.filter((k) => k.type === "mirror"),
+    ).toEqual([{ type: "mirror", shapeIdx: 4, origIdx: 2, lineIdx: 0 }]);
+    expect(plan.steps[0].shapes[3].x1).toBe(1.26);
+    expect(plan.report.join("\n")).toMatch(/Symmetry x2/);
+  });
+
   // participantBodies (probe version 3) names the bodies a cut works on;
   // the bodies reported afterwards are only the fallback.
   it("cuts the bodies Fusion was told to cut", () => {

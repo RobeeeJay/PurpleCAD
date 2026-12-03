@@ -207,4 +207,58 @@ describe("executeFusionPlan", () => {
     },
     120000,
   );
+
+  // The stand's right half is held symmetric to its left in Fusion, and
+  // `d5` sets the left half of the slot from ItemWidth.  With the right half
+  // a mirror copy, a wider item widens the slot on both sides of the centre
+  // line; before, the left half stretched over the right and nothing widened.
+  it.skipIf(!fs.existsSync(stand))(
+    "widens the stand's slot on both sides when ItemWidth grows",
+    async () => {
+      useStore.getState().newDocument();
+      const probe = JSON.parse(fs.readFileSync(stand, "utf8"));
+      const result = await executeFusionPlan(planFromProbe(probe));
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      const before = measure(
+        useStore.getState().items.find((i) => i.name === "Stand"),
+      );
+      const vars = useStore.getState().variables;
+      useStore
+        .getState()
+        .setVariables(
+          vars.map((v) =>
+            v.name === "ItemWidth" ? { ...v, formula: "31.1" } : v,
+          ),
+        );
+      await recalculateTimeline();
+      const sketch = useStore
+        .getState()
+        .items.find((i) => i.name === "Sketch1");
+      const mirrors = sketch.constraints.filter((c) => c.type === "mirror");
+      expect(mirrors.length, "mirror copies").toBeGreaterThan(0);
+      // Every copy is still its original's reflection, and the slot walls
+      // (the two vertical lines below the top) are 10 mm further apart.
+      const walls = sketch.shapes
+        .filter(
+          (s) =>
+            s.type === "line" &&
+            !s.dashed &&
+            Math.abs(s.x1 - s.x2) < 1e-5 && // solver noise, ~1e-6 once mirrored
+            Math.min(s.y1, s.y2) < -1,
+        )
+        .map((s) => s.x1)
+        .sort((a, b) => a - b);
+      expect(walls.length, `walls ${walls}`).toBe(2);
+      expect((walls[1] - walls[0]) * 10, "slot width").toBeCloseTo(
+        21.7 + 10,
+        3,
+      );
+      const after = measure(
+        useStore.getState().items.find((i) => i.name === "Stand"),
+      );
+      const width = (m) => m.hi[0] - m.lo[0];
+      expect(width(after) - width(before), "stand width").toBeCloseTo(10, 2);
+    },
+    120000,
+  );
 });
