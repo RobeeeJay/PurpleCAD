@@ -11,6 +11,7 @@
 import * as THREE from "three";
 import { lengthFormula } from "./expressions.js";
 import { nurbsToCubics } from "./nurbs.js";
+import { mapConstraints } from "./constraints.js";
 
 // How far a spline's cubic chain may stray from the Fusion curve: 1 um.
 export const SPLINE_TOLERANCE = 1e-4;
@@ -56,13 +57,25 @@ function placement(transform, toScene) {
 const xy = (p) => ({ x: p.xyz[0], y: p.xyz[1] });
 
 // Fusion sketch curves as PurpleCAD shapes, in sketch-local scene units.
+// Also records which shape (and which end of it) each Fusion curve and point
+// became, for the constraints.
 function sketchShapes(sketch, report) {
   const shapes = [];
+  const index = { points: new Map(), curves: new Map() };
+  const at = (pt, shapeIdx, key) => {
+    if (!pt?.token) return;
+    if (!index.points.has(pt.token)) index.points.set(pt.token, []);
+    index.points.get(pt.token).push({ shapeIdx, key });
+  };
   let deviation = 0;
   for (const c of sketch.curves) {
     const dashed = c.construction ? { dashed: true } : {};
+    const n = shapes.length;
     switch (kind(c.type)) {
       case "SketchLine":
+        index.curves.set(c.token, { shapeIdx: n, type: "line" });
+        at(c.start, n, "start");
+        at(c.end, n, "end");
         shapes.push({
           type: "line",
           x1: c.start.xyz[0],
@@ -73,6 +86,8 @@ function sketchShapes(sketch, report) {
         });
         break;
       case "SketchCircle":
+        index.curves.set(c.token, { shapeIdx: n, type: "circle" });
+        at(c.center, n, "center");
         shapes.push({
           type: "circle",
           ...cxy(c.center),
@@ -89,6 +104,10 @@ function sketchShapes(sketch, report) {
         const startAngle = Math.atan2(c.start.xyz[1] - cy, c.start.xyz[0] - cx);
         let endAngle = Math.atan2(c.end.xyz[1] - cy, c.end.xyz[0] - cx);
         while (endAngle <= startAngle) endAngle += 2 * Math.PI;
+        index.curves.set(c.token, { shapeIdx: n, type: "arc" });
+        at(c.start, n, "start");
+        at(c.end, n, "end");
+        at(c.center, n, "center");
         shapes.push({
           type: "arc",
           cx,
@@ -110,9 +129,13 @@ function sketchShapes(sketch, report) {
         deviation = Math.max(deviation, maxDeviation);
         // The chain's ends sit exactly on the spline's own end points, so it
         // meets the lines there without a gap.
+        // A spline's own ends are its chain's; its inner fit points are
+        // nowhere in PurpleCAD, so constraints on them are dropped.
         if (c.fitPoints) {
           cubics[0][0] = c.fitPoints[0].xyz;
           cubics.at(-1)[3] = c.fitPoints.at(-1).xyz;
+          at(c.fitPoints[0], n, "p0");
+          at(c.fitPoints.at(-1), n + cubics.length - 1, "p3");
         }
         for (const q of cubics)
           shapes.push({
@@ -129,7 +152,7 @@ function sketchShapes(sketch, report) {
         report.push(`${sketch.name}: a ${kind(c.type)} was left out`);
     }
   }
-  return { shapes, splineDeviationMm: deviation * 10 };
+  return { shapes, index, splineDeviationMm: deviation * 10 };
 }
 
 const cxy = (center) => {
@@ -137,20 +160,25 @@ const cxy = (center) => {
   return { cx: x, cy: y };
 };
 
-function sketchStep(entry, toScene, report) {
+function sketchStep(entry, toScene, variables, report) {
   const sk = entry.entity;
-  const { shapes, splineDeviationMm } = sketchShapes(sk, report);
-  // Not carried yet: PurpleCAD's solver has no symmetry constraint and holds
-  // beziers fixed, so the sketch arrives at Fusion's solved values only.
-  if (sk.constraints.length || sk.dimensions.length)
+  const { shapes, index, splineDeviationMm } = sketchShapes(sk, report);
+  const total = sk.constraints.length + sk.dimensions.length;
+  const m = mapConstraints(sk, shapes, index, variables);
+  if (m.rejected)
     report.push(
-      `${sk.name}: ${sk.constraints.length} constraints and ${sk.dimensions.length} dimensions not carried over; the sketch is at Fusion's solved values`,
+      `${sk.name}: its constraints were left out, because ${m.rejected}; the sketch is at Fusion's solved values`,
+    );
+  else if (m.dropped.size)
+    report.push(
+      `${sk.name}: ${total - [...m.dropped.values()].reduce((a, b) => a + b, 0)} of ${total} constraints and dimensions carried over; left out: ${[...m.dropped].map(([k, n]) => `${k.replace(/^Sketch|Constraint$/g, "")} x${n}`).join(", ")}`,
     );
   return {
     kind: "sketch",
     name: sk.name,
     ...placement(sk.transform, toScene),
     shapes,
+    constraints: m.constraints,
     splineDeviationMm,
   };
 }
@@ -331,7 +359,7 @@ export function planFromProbe(probe, { up } = {}) {
     const k = kind(entry.entityType);
     if (k === "Sketch") {
       sketchTransforms.set(entry.entity.name, entry.entity.transform);
-      steps.push(sketchStep(entry, toScene, report));
+      steps.push(sketchStep(entry, toScene, variables, report));
     } else if (k === "ExtrudeFeature") {
       const s = extrudeStep(entry, bodies, sketchTransforms, report);
       if (s) steps.push(s);

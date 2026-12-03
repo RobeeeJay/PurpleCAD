@@ -8,6 +8,7 @@ import { ensureOcc } from "../../occ/init.js";
 import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
+import { recalculateTimeline } from "../../regenerateOrchestrator.js";
 
 beforeAll(async () => {
   await ensureOcc();
@@ -71,6 +72,76 @@ describe("executeFusionPlan", () => {
     // + 0 turns a -0 into 0, which toEqual tells apart.
     expect(lo.map((v) => +v.toFixed(3) + 0)).toEqual([0, 0, 0]);
     expect(hi.map((v) => +v.toFixed(3) + 0)).toEqual([20, 10, 5]);
+  }, 60000);
+
+  // The rectangle's width as Fusion had it: a dimension driven by a user
+  // parameter, with the sides held horizontal and vertical.  Carried over,
+  // changing the variable must resize the block and keep its fillet.
+  it("keeps a dimension driven by a variable, so the variable still resizes the part", async () => {
+    useStore.getState().newDocument();
+    const probe = blockProbe();
+    probe.userParameters.push({
+      name: "Width",
+      expression: "20 mm",
+      value: 2,
+      unit: "mm",
+    });
+    const sk = probe.timeline[0].entity;
+    const ref = (type, token) => ({
+      type: `adsk::fusion::${type}`,
+      entityToken: token,
+    });
+    sk.constraints = [
+      {
+        type: "adsk::fusion::HorizontalConstraint",
+        line: ref("SketchLine", sk.curves[0].token),
+      },
+      {
+        type: "adsk::fusion::VerticalConstraint",
+        line: ref("SketchLine", sk.curves[1].token),
+      },
+      {
+        type: "adsk::fusion::HorizontalConstraint",
+        line: ref("SketchLine", sk.curves[2].token),
+      },
+      {
+        type: "adsk::fusion::VerticalConstraint",
+        line: ref("SketchLine", sk.curves[3].token),
+      },
+    ];
+    sk.dimensions = [
+      {
+        type: "adsk::fusion::SketchLinearDimension",
+        isDriving: true,
+        orientation: 0,
+        entityOne: ref("SketchPoint", sk.curves[0].start.token),
+        entityTwo: ref("SketchPoint", sk.curves[0].end.token),
+        parameter: { expression: "Width", value: 2 },
+      },
+    ];
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const sketch = useStore.getState().items.find((i) => i.name === "Sketch1");
+    expect(sketch.constraints).toContainEqual(
+      expect.objectContaining({ type: "distance", distance: "Width" }),
+    );
+
+    const vars = useStore.getState().variables;
+    useStore
+      .getState()
+      .setVariables(
+        vars.map((v) => (v.name === "Width" ? { ...v, formula: "30" } : v)),
+      );
+    await recalculateTimeline();
+    const block = useStore.getState().items.find((i) => i.name === "Block");
+    const { volume, lo, hi } = measure(block);
+    expect(+(hi[0] - lo[0]).toFixed(3), "width").toBe(30);
+    expect(+(hi[1] - lo[1]).toFixed(3), "depth").toBe(10);
+    const expected = 30 * 10 * 5 - (4 - Math.PI) * 5;
+    expect(volume, `volume ${volume}, expected ${expected}`).toBeCloseTo(
+      expected,
+      0,
+    );
   }, 60000);
 
   // A plate with a corner rounded by a sketch ARC, a hole CUT through it and
