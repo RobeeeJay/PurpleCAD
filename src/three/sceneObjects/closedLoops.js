@@ -44,6 +44,7 @@ export {
 // keep it -- but beyond this many cycles the sketch is an overlapping
 // arrangement, and its regions are the faces below.
 const MAX_ENUMERATED_CYCLES = 128;
+const MAX_CYCLE_EDGES = 2000;
 
 export function findClosedLoopsWithShapes(
   shapes,
@@ -479,8 +480,21 @@ export function findClosedLoopsWithShapes(
   // thread -- the window froze while a copy was nudged over its original.
   // Past this many, stop and take the arrangement's faces instead.
   let overflow = results.length > MAX_ENUMERATED_CYCLES;
-  const dfs = (start, cur, path, visited) => {
-    if (path.length > 24 || dfsBudget <= 0 || overflow) return;
+  // The depth limit counts BRANCH points, not edges.  It used to be 24 edges,
+  // so an outline longer than 25 was never a region: a 30-sided polygon, or a
+  // curve imported as a chain of beziers.  A point where only two edges meet
+  // is a plain step along one boundary -- it offers no choice, so it adds
+  // nothing to the search the limit exists to bound, and every cycle the old
+  // rule found is found the same way.  MAX_CYCLE_EDGES only keeps the
+  // per-step path copies affordable.
+  const dfs = (start, cur, path, visited, branches) => {
+    if (
+      branches > 24 ||
+      path.length > MAX_CYCLE_EDGES ||
+      dfsBudget <= 0 ||
+      overflow
+    )
+      return;
     dfsBudget--;
     for (const { si, otherNode } of adj[cur] || []) {
       if (path.some((e) => e.si === si)) continue;
@@ -502,12 +516,45 @@ export function findClosedLoopsWithShapes(
         otherNode,
         [...path, { si, fromNode: cur, toNode: otherNode }],
         new Set([...visited, otherNode]),
+        branches + ((adj[otherNode] || []).length > 2 ? 1 : 0),
       );
     }
   };
+  // A component with no branch point is one plain loop with one cycle: walk
+  // it from its first node only.  Starting from every node re-walked the
+  // whole loop each time, n^2 steps against the shared budget, which a
+  // loop of a few hundred edges would exhaust.  Components that branch are
+  // searched from every node as before, so the order regions come out in is
+  // unchanged.
+  const plainLoopDone = new Set();
+  const componentOf = new Map();
+  const isPlainLoop = new Map();
   Object.keys(adj).forEach((n) => {
     const ni = parseInt(n);
-    if ((adj[ni] || []).length >= 2) dfs(ni, ni, [], new Set([ni]));
+    if (componentOf.has(ni)) return;
+    const stack = [ni];
+    let plain = true;
+    componentOf.set(ni, ni);
+    while (stack.length) {
+      const cur = stack.pop();
+      if ((adj[cur] || []).length !== 2) plain = false;
+      for (const { otherNode } of adj[cur] || [])
+        if (!componentOf.has(otherNode)) {
+          componentOf.set(otherNode, ni);
+          stack.push(otherNode);
+        }
+    }
+    isPlainLoop.set(ni, plain);
+  });
+  Object.keys(adj).forEach((n) => {
+    const ni = parseInt(n);
+    if ((adj[ni] || []).length < 2) return;
+    const comp = componentOf.get(ni);
+    if (isPlainLoop.get(comp)) {
+      if (plainLoopDone.has(comp)) return;
+      plainLoopDone.add(comp);
+    }
+    dfs(ni, ni, [], new Set([ni]), 0);
   });
 
   if (overflow) {

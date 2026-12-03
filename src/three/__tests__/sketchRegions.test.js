@@ -1480,3 +1480,104 @@ describe("region detection is bounded on dense input", () => {
     expect(Array.isArray(loops)).toBe(true);
   });
 });
+
+// The cycle search used to stop at 25 edges, so a longer outline was never a
+// region: a 30-sided polygon, or a profile whose curve is a chain of beziers
+// (a Fusion spline imports as 14 of them), had nothing to extrude.
+describe("an outline of many edges is still a region", () => {
+  const ngon = (n, r = 1) => {
+    const pts = Array.from({ length: n }, (_, i) => ({
+      x: r * Math.cos((2 * Math.PI * i) / n),
+      y: r * Math.sin((2 * Math.PI * i) / n),
+    }));
+    return pts.map((p, i) => ({
+      type: "line",
+      x1: p.x,
+      y1: p.y,
+      x2: pts[(i + 1) % n].x,
+      y2: pts[(i + 1) % n].y,
+    }));
+  };
+
+  it("finds a 30-sided polygon and a 200-sided one", () => {
+    for (const n of [30, 200]) {
+      const loops = findClosedLoopsWithShapes(ngon(n));
+      expect(loops.length, `${n}-gon regions`).toBe(1);
+      expect(loops[0].shapeIndices.length, `${n}-gon edges`).toBe(n);
+    }
+  });
+
+  it("finds a long chain of beziers closed by a line", () => {
+    // Forty cubics along a sine wave from x=0 to x=40, closed underneath.
+    const shapes = [];
+    for (let i = 0; i < 40; i++) {
+      const y = (x) => Math.sin(x / 3);
+      shapes.push({
+        type: "bezier",
+        p0: { x: i, y: y(i) + 2 },
+        p1: { x: i + 1 / 3, y: y(i + 1 / 3) + 2 },
+        p2: { x: i + 2 / 3, y: y(i + 2 / 3) + 2 },
+        p3: { x: i + 1, y: y(i + 1) + 2 },
+      });
+    }
+    shapes.push({
+      type: "line",
+      x1: 40,
+      y1: Math.sin(40 / 3) + 2,
+      x2: 40,
+      y2: 0,
+    });
+    shapes.push({ type: "line", x1: 40, y1: 0, x2: 0, y2: 0 });
+    shapes.push({ type: "line", x1: 0, y1: 0, x2: 0, y2: 2 });
+    const loops = findClosedLoopsWithShapes(shapes);
+    expect(loops.length).toBe(1);
+    expect(loops[0].shapeIndices.length).toBe(43);
+  });
+
+  it("still finds both halves and the whole of a long outline split by a line", () => {
+    // A 40-gon cut across by a chord: two regions and their union, as for
+    // any outline with a line across it.
+    const shapes = ngon(40, 10);
+    shapes.push({ type: "line", x1: 0, y1: -20, x2: 0, y2: 20 });
+    const areas = findClosedLoopsWithShapes(shapes)
+      .map((l) => Math.round(polyArea(l.polygon)))
+      .sort((a, b) => a - b);
+    expect(areas.length, `areas ${areas}`).toBe(3);
+    expect(areas[0]).toBe(areas[1]);
+  });
+});
+
+describe("a very long plain loop is found within the search budget", () => {
+  // Walking a plain loop from every one of its points cost n^2 steps of a
+  // shared 150,000-step budget: the long loop itself was found on its first
+  // walk, but the budget was gone before any shape searched after it, so the
+  // square drawn beside it was not a region.
+  it("finds a 1000-sided polygon and a square drawn after it", () => {
+    const n = 1000;
+    const pts = Array.from({ length: n }, (_, i) => ({
+      x: 10 * Math.cos((2 * Math.PI * i) / n),
+      y: 10 * Math.sin((2 * Math.PI * i) / n),
+    }));
+    const shapes = pts.map((p, i) => ({
+      type: "line",
+      x1: p.x,
+      y1: p.y,
+      x2: pts[(i + 1) % n].x,
+      y2: pts[(i + 1) % n].y,
+    }));
+    const sq = [
+      [20, 0],
+      [22, 0],
+      [22, 2],
+      [20, 2],
+    ];
+    sq.forEach(([x1, y1], i) => {
+      const [x2, y2] = sq[(i + 1) % 4];
+      shapes.push({ type: "line", x1, y1, x2, y2 });
+    });
+    const sizes = findClosedLoopsWithShapes(shapes)
+      .map((l) => l.shapeIndices.length)
+      .sort((a, b) => a - b);
+    expect(sizes).toEqual([4, n]);
+  });
+});
