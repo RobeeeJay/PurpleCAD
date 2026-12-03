@@ -145,14 +145,14 @@ const ConstrainSection = ({ isSketchMode }) => {
         <>
           <button
             className={`toolbar-btn ${sketchConstraintMode === "coincident" ? "active" : ""}`}
-            title="Coincident — make two points share the same position"
+            data-tooltip="Coincident — make two points share the same position"
             onClick={handleCoincidentConstraint}
           >
             <CoincidentArt />
           </button>
           <button
             className={`toolbar-btn ${sketchConstraintMode === "midpoint" ? "active" : ""}`}
-            title="Midpoint — pin a point to the middle of a line, arc or curve (click the point, then the target)"
+            data-tooltip="Midpoint — pin a point to the middle of a line, arc or curve (click the point, then the target)"
             onClick={handleMidpointConstraint}
           >
             <MidpointArt />
@@ -160,7 +160,7 @@ const ConstrainSection = ({ isSketchMode }) => {
           <CentreConstraintButton />
           <button
             className={`toolbar-btn ${sketchConstraintMode === "distance" ? "active" : ""}`}
-            title="Distance — set a fixed distance between two points, or the gap between two parallel lines"
+            data-tooltip="Distance — set a fixed distance between two points, or the gap between two parallel lines"
             onClick={handleDistanceConstraint}
           >
             <DistanceArt />
@@ -178,7 +178,7 @@ const ConstrainSection = ({ isSketchMode }) => {
             return (
               <button
                 className="toolbar-btn"
-                title={
+                data-tooltip={
                   axis === "vertical"
                     ? "Vertical — force the selected line to be vertical (it is nearer upright than level)"
                     : axis === "horizontal"
@@ -227,7 +227,7 @@ const ConstrainSection = ({ isSketchMode }) => {
               <>
                 <button
                   className="toolbar-btn"
-                  title="Parallel — make two selected lines parallel (select two lines)"
+                  data-tooltip="Parallel — make two selected lines parallel (select two lines)"
                   disabled={!ready}
                   onClick={() => applyPair("parallel")}
                 >
@@ -235,7 +235,7 @@ const ConstrainSection = ({ isSketchMode }) => {
                 </button>
                 <button
                   className="toolbar-btn"
-                  title="Colinear — make two selected lines lie on the same line"
+                  data-tooltip="Colinear — make two selected lines lie on the same line"
                   disabled={!ready}
                   onClick={() => applyPair("colinear")}
                 >
@@ -243,7 +243,7 @@ const ConstrainSection = ({ isSketchMode }) => {
                 </button>
                 <button
                   className="toolbar-btn"
-                  title="Angle — hold an angle between two selected lines"
+                  data-tooltip="Angle — hold an angle between two selected lines"
                   disabled={!ready}
                   onClick={() =>
                     useStore
@@ -259,7 +259,7 @@ const ConstrainSection = ({ isSketchMode }) => {
                 </button>
                 <button
                   className="toolbar-btn"
-                  title="Tangent — make a line tangent to an arc/circle, or two arcs/circles tangent"
+                  data-tooltip="Tangent — make a line tangent to an arc/circle, or two arcs/circles tangent"
                   disabled={!ready}
                   onClick={() => applyPair("tangent")}
                 >
@@ -267,7 +267,7 @@ const ConstrainSection = ({ isSketchMode }) => {
                 </button>
                 <button
                   className="toolbar-btn"
-                  title="Equal — match two lines' length, or two circles/arcs' radius (select two)"
+                  data-tooltip="Equal — match two lines' length, or two circles/arcs' radius (select two)"
                   disabled={!ready}
                   onClick={() => applyPair("equal")}
                 >
@@ -312,7 +312,8 @@ const ConstrainSection = ({ isSketchMode }) => {
       {!isSketchMode && (
         <button
           className={`toolbar-btn ${pointToPointTool ? "active" : ""}`}
-          title="Point to Point — pick a vertex on one object, then a vertex on another, to align them"
+          data-tooltip="Point to Point — pick a vertex on one object, then a vertex on another, to align them"
+          aria-label="Point to Point — pick a vertex on one object, then a vertex on another, to align them"
           onClick={() =>
             pointToPointTool
               ? cancelPointToPointTool()
@@ -325,7 +326,8 @@ const ConstrainSection = ({ isSketchMode }) => {
       {!isSketchMode && (
         <button
           className={`toolbar-btn ${originToolActive ? "active" : ""}`}
-          title="Change origin — click an object, then pick its rotation/scale pivot (centre of mass, centre of object, or a vertex)"
+          data-tooltip="Change origin — click an object, then pick its rotation/scale pivot (centre of mass, centre of object, or a vertex)"
+          aria-label="Change origin — click an object, then pick its rotation/scale pivot (centre of mass, centre of object, or a vertex)"
           onClick={() => setOriginToolActive(!originToolActive)}
         >
           <SvgIcon name="change-origin" size={20} />
@@ -333,14 +335,16 @@ const ConstrainSection = ({ isSketchMode }) => {
       )}
       <button
         className={`toolbar-btn ${measureTool ? "active" : ""}`}
-        title="Measure — distance between two picks (vertices/edges/faces/objects), a single face's dimensions, or selected line length"
+        data-tooltip="Measure — distance between two picks (vertices/edges/faces/objects), a single face's dimensions, or selected line length"
+        aria-label="Measure — distance between two picks (vertices/edges/faces/objects), a single face's dimensions, or selected line length"
         onClick={() => (measureTool ? cancelMeasureTool() : startMeasureTool())}
       >
         <SvgIcon name="measure" size={20} />
       </button>
       <button
         className={`toolbar-btn ${snapEnabled ? "active" : ""}`}
-        title={`${snapEnabled ? "Disable" : "Enable"} snap to grid (${snapDistanceMm}mm / ${snapAngleDeg}°) — set values in Settings`}
+        data-tooltip={`${snapEnabled ? "Disable" : "Enable"} snap to grid (${snapDistanceMm}mm / ${snapAngleDeg}°) — set values in Settings`}
+        aria-label={`${snapEnabled ? "Disable" : "Enable"} snap to grid (${snapDistanceMm}mm / ${snapAngleDeg}°) — set values in Settings`}
         onClick={toggleSnap}
       >
         <SvgIcon name="snap-to-grid" size={20} />

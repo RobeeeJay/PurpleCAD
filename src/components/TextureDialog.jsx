@@ -102,7 +102,7 @@ const TextureDialog = () => {
           type="button"
           style={pickBtn(!hasPng)}
           onClick={() => setTextureLibraryOpen(true)}
-          title="Choose a bump map from the texture library — white displaces outward, black stays"
+          data-tooltip="Choose a bump map from the texture library — white displaces outward, black stays"
         >
           {params.pngName ? `Image: ${params.pngName}` : "Image…"}
         </button>
@@ -110,7 +110,7 @@ const TextureDialog = () => {
           type="button"
           style={{ ...pickBtn(textureTool.picking === "faces"), marginLeft: 6 }}
           onClick={() => setTexturePicking("faces")}
-          title="Pick one or more connected faces to texture (click again to deselect)"
+          data-tooltip="Pick one or more connected faces to texture (click again to deselect)"
         >
           {!hasFace
             ? "Faces"
@@ -164,7 +164,7 @@ const TextureDialog = () => {
           type="button"
           style={{ ...toggleStyle(!!params.wrap), marginLeft: 8 }}
           onClick={() => updateTextureParams({ wrap: !params.wrap })}
-          title="On tiles the image across the whole surface; off applies it once at the picked point"
+          data-tooltip="On tiles the image across the whole surface; off applies it once at the picked point"
         >
           Wrap
         </button>
@@ -183,20 +183,25 @@ const TextureDialog = () => {
                 params.projection === "conform" ? "center" : "conform",
             })
           }
-          title="On conforms the image around a curved face (cylinder / sphere / curved wall); off projects it from the centre-most face's plane"
+          data-tooltip="On conforms the image around a curved face (cylinder / sphere / curved wall); off projects it from the centre-most face's plane"
           aria-label="Conform"
         >
           <SvgIcon name="conform" size={14} />
         </button>
 
-        <button type="button" onClick={cancel} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={cancel}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!ready}
-          title={
+          data-tooltip={
             ready
               ? "Confirm — apply the texture"
               : "Choose an image and pick faces first"

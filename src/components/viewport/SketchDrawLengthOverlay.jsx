@@ -28,7 +28,7 @@ export default function SketchDrawLengthOverlay({ variables }) {
           ? "Click the edge, or type a diameter and press Enter · Esc to cancel"
           : "Click the end point, or type a length and press Enter · Esc to cancel"}
       </div>
-      <div className="sketch-draw-length-overlay" title={hint}>
+      <div className="sketch-draw-length-overlay" data-tooltip={hint}>
         <span>{circle ? "Diameter (mm):" : "Length (mm):"}</span>
         <FormulaInput
           // Remounts for each new segment of a chain, which refocuses it after
@@ -37,7 +37,8 @@ export default function SketchDrawLengthOverlay({ variables }) {
           ref={inputRef}
           type="text"
           autoFocus
-          title={hint}
+          data-tooltip={hint}
+          aria-label={hint}
           variables={variables}
           value={typed}
           placeholder={live}

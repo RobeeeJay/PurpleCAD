@@ -37,7 +37,8 @@ const SplitSection = ({ bare = false }) => {
   const body = (
     <button
       className="toolbar-btn"
-      title="Split object — pick an object, then a face or plane to slice it into two"
+      data-tooltip="Split object — pick an object, then a face or plane to slice it into two"
+      aria-label="Split object — pick an object, then a face or plane to slice it into two"
       onClick={handleSplit}
     >
       <SvgIcon name="split-plane" size={20} />

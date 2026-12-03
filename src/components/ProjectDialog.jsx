@@ -57,7 +57,7 @@ const ProjectDialog = () => {
           <button
             className="variables-dialog-close"
             onClick={finish}
-            title="Cancel"
+            data-tooltip="Cancel"
           >
             ×
           </button>

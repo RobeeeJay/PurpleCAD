@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // The 2D sketch workflow with REAL mouse input: enter sketch mode, draw a
 // rectangle and a circle by clicking the canvas, undo/redo a shape, then
@@ -137,7 +138,7 @@ test.describe.serial("2D sketch workflow", () => {
     await expect.poll(async () => (await shapes()).length).toBe(before + 2);
 
     await page
-      .getByTitle("Trim — click or drag over a line", { exact: false })
+      .locator(tip("Trim — click or drag over a line", { exact: false }))
       .click();
     await expect(page.locator(".sketch-placement-hint")).toContainText(
       "Click or drag over a line or a point",
@@ -178,7 +179,7 @@ test.describe.serial("2D sketch workflow", () => {
     const before = (await shapes()).length;
 
     await page
-      .getByTitle("Chamfer — trim two connected lines", { exact: false })
+      .locator(tip("Chamfer — trim two connected lines", { exact: false }))
       .click();
     // The value field moved off the toolbar into the bottom dialog.
     const overlay = page.locator(".sketch-distance-input-overlay");
@@ -198,7 +199,7 @@ test.describe.serial("2D sketch workflow", () => {
     expect((await shapes()).length).toBeGreaterThan(before);
 
     // Done leaves the tool and closes the dialog.
-    await page.getByTitle("Done — leave the chamfer tool").click();
+    await page.locator(tip("Done — leave the chamfer tool")).click();
     await expect(overlay).toBeHidden();
     expect(
       await page.evaluate(() => window.__store.getState().sketchModifyMode),
@@ -246,7 +247,7 @@ test.describe.serial("2D sketch workflow", () => {
     );
 
     await page
-      .getByTitle("Bevel — trim two connected lines", { exact: false })
+      .locator(tip("Bevel — trim two connected lines", { exact: false }))
       .click();
     const overlay = page.locator(".sketch-distance-input-overlay");
     await expect(overlay).toContainText("Radius (mm)");
@@ -260,7 +261,7 @@ test.describe.serial("2D sketch workflow", () => {
           (await shapes()).find((sh) => sh.kind === "bevel")?.r ?? null,
       )
       .toBeCloseTo(0.5, 2);
-    await page.getByTitle("Done — leave the bevel tool").click();
+    await page.locator(tip("Done — leave the bevel tool")).click();
 
     // The bridge stored the FORMULA, not just the number.
     const bev = (await shapes()).find((sh) => sh.kind === "bevel");
@@ -319,7 +320,7 @@ test.describe.serial("2D sketch workflow", () => {
     expect(selected.shapeIdx).toBe(idx);
 
     await page
-      .getByTitle("Horizontal — force the selected line", { exact: false })
+      .locator(tip("Horizontal — force the selected line", { exact: false }))
       .click();
     const line = (await shapes())[idx];
     expect(line.y1).toBeCloseTo(line.y2, 5);
@@ -349,7 +350,7 @@ test.describe.serial("2D sketch workflow", () => {
     ).toBe(idx);
 
     await page
-      .getByTitle("Vertical — force the selected line", { exact: false })
+      .locator(tip("Vertical — force the selected line", { exact: false }))
       .click();
     const line = (await shapes())[idx];
     expect(line.x1).toBeCloseTo(line.x2, 5);
@@ -378,9 +379,11 @@ test.describe.serial("2D sketch workflow", () => {
     expect(sel?.shapeIdx).toBe(circleIdx);
 
     await page
-      .getByTitle("Offset — parallel copy of the selected lines", {
-        exact: false,
-      })
+      .locator(
+        tip("Offset — parallel copy of the selected lines", {
+          exact: false,
+        }),
+      )
       .click();
     await expect.poll(async () => (await shapes()).length).toBe(before + 1);
     const all = await shapes();
@@ -529,7 +532,7 @@ test.describe.serial("2D sketch workflow", () => {
     const before = (await shapes()).length;
 
     await page
-      .getByTitle("Mirror — pick a mirror line", { exact: false })
+      .locator(tip("Mirror — pick a mirror line", { exact: false }))
       .click();
     // First click: the mirror line; second: the geometry to reflect.
     const onLine = toScreen(6, 1.5);
@@ -554,7 +557,7 @@ test.describe.serial("2D sketch workflow", () => {
         ),
       )
       .toBe(1);
-    await page.getByTitle("Confirm — create the mirrored geometry").click();
+    await page.locator(tip("Confirm — create the mirrored geometry")).click();
 
     await expect.poll(async () => (await shapes()).length).toBe(before + 1);
     const circles = (await shapes()).filter((sh) => sh.type === "circle");
@@ -589,7 +592,7 @@ test.describe.serial("2D sketch workflow", () => {
     const before = (await shapes()).length;
 
     await page
-      .getByTitle("Circular Pattern — pick a centre point", { exact: false })
+      .locator(tip("Circular Pattern — pick a centre point", { exact: false }))
       .click();
     await page.mouse.click(L1.x, L1.y); // phase 1: the hub endpoint
     await expect
@@ -613,7 +616,7 @@ test.describe.serial("2D sketch workflow", () => {
         ),
       )
       .toBe(1);
-    await page.getByTitle("Confirm — create the patterned geometry").click();
+    await page.locator(tip("Confirm — create the patterned geometry")).click();
 
     // Copies appear (count comes from the document default, > 1), each the
     // same radius at the same distance from the hub as the source.
@@ -648,9 +651,11 @@ test.describe.serial("2D sketch workflow", () => {
     );
 
     await page
-      .getByTitle("Rectangular Pattern — repeat the selected", {
-        exact: false,
-      })
+      .locator(
+        tip("Rectangular Pattern — repeat the selected", {
+          exact: false,
+        }),
+      )
       .click();
     await page.mouse.click(R.x, R.y); // pick the circle (on its outline)
     const overlay = page.locator(".sketch-distance-input-overlay");
@@ -660,7 +665,7 @@ test.describe.serial("2D sketch workflow", () => {
     await inputs.nth(1).fill("gap"); // Offset X — a variable formula
     await inputs.nth(2).fill("1"); // Count Y
     await inputs.nth(3).fill("0"); // Offset Y
-    await page.getByTitle("Confirm — create the patterned geometry").click();
+    await page.locator(tip("Confirm — create the patterned geometry")).click();
 
     // The copy sits 30 mm (3 units) right of the source; the constraint
     // remembers the formula.
@@ -922,9 +927,11 @@ test.describe.serial("2D sketch workflow", () => {
 
     // The button is ALWAYS enabled; with nothing selected it enters the
     // guided mode and asks for a point first.
-    const midBtn = page.getByTitle("Midpoint — pin a point to the middle", {
-      exact: false,
-    });
+    const midBtn = page.locator(
+      tip("Midpoint — pin a point to the middle", {
+        exact: false,
+      }),
+    );
     await expect(midBtn).toBeEnabled();
     await midBtn.click();
     await expect(page.locator(".sketch-placement-hint")).toContainText(
@@ -1011,7 +1018,7 @@ test.describe.serial("2D sketch workflow", () => {
       .toBe("point");
 
     await page
-      .getByTitle("Midpoint — pin a point to the middle", { exact: false })
+      .locator(tip("Midpoint — pin a point to the middle", { exact: false }))
       .click();
     // The selection seeded pick #1 — the mode goes straight to the target ask.
     await expect(page.locator(".sketch-placement-hint")).toContainText(
@@ -1050,7 +1057,7 @@ test.describe.serial("2D sketch workflow", () => {
     });
 
     await page
-      .getByTitle("Midpoint — pin a point to the middle", { exact: false })
+      .locator(tip("Midpoint — pin a point to the middle", { exact: false }))
       .click();
     await expect(page.locator(".sketch-placement-hint")).toContainText(
       "Click a point",
@@ -1133,7 +1140,7 @@ test.describe.serial("2D sketch workflow", () => {
           .constraints.filter((c) => c.type === "midpoint").length,
     );
     await page
-      .getByTitle("Midpoint — pin a point to the middle", { exact: false })
+      .locator(tip("Midpoint — pin a point to the middle", { exact: false }))
       .click();
     await expect
       .poll(() =>
@@ -1266,7 +1273,7 @@ test.describe.serial("2D sketch workflow", () => {
       const idxLine = (await shapes()).length - 2;
       const idxPoint = idxLine + 1;
       await page
-        .getByTitle("Midpoint — pin a point to the middle", { exact: false })
+        .locator(tip("Midpoint — pin a point to the middle", { exact: false }))
         .click();
       await page.mouse.click(p.x, p.y);
       const onLine = toScreen((x1 + x2) / 2, (y1 + y2) / 2);
@@ -1297,9 +1304,11 @@ test.describe.serial("2D sketch workflow", () => {
 
     // Coincident, first pick then second: the FIRST travels to the second.
     await page
-      .getByTitle("Coincident — make two points share the same position", {
-        exact: false,
-      })
+      .locator(
+        tip("Coincident — make two points share the same position", {
+          exact: false,
+        }),
+      )
       .click();
     const pick = (pt) => toScreen(pt.x, pt.y);
     let p1 = pick(before[first.idxPoint]);

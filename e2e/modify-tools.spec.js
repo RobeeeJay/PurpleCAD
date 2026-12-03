@@ -2,6 +2,7 @@ import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import fs from "node:fs";
 import * as THREE from "three";
+import { tip } from "./tip.js";
 
 // The remaining modify tools driven end-to-end through their REAL dialogs:
 // Boolean (union via BooleanDialog), Shell, Hole, Draft, and Split.  Picks
@@ -63,7 +64,7 @@ test.describe.serial("modify tools through their dialogs", () => {
       window.__store.setState({ selectedIds: [1, 2] });
     });
     await expect(page.locator(".sketch-distance-input-overlay")).toBeVisible();
-    await page.getByTitle("Apply Union").click();
+    await page.locator(tip("Apply Union")).click();
     // The union consumes both inputs into a NEW csg item.
     await expect
       .poll(
@@ -99,7 +100,7 @@ test.describe.serial("modify tools through their dialogs", () => {
     const overlay = page.locator(".sketch-distance-input-overlay");
     await expect(overlay).toBeVisible();
     await overlay.locator("input").first().fill("2");
-    await page.getByTitle("Apply the shell").click();
+    await page.locator(tip("Apply the shell")).click();
     await expect.poll(() => item(11).then((i) => i.kind)).toBe("shell");
     expect((await item(11)).tris).toBeGreaterThan(12);
   });
@@ -140,12 +141,12 @@ test.describe.serial("modify tools through their dialogs", () => {
     });
     // While picking, the selection widget is locked to faces.
     const faceBtn = page.locator(
-      '.selection-widget-btn[title^="Select faces"]',
+      '.selection-widget-btn[data-tooltip^="Select faces"]',
     );
     await expect(faceBtn).toHaveClass(/active/);
     await expect(faceBtn).toBeDisabled();
     await expect(
-      page.locator('.selection-widget-btn[title^="Select objects"]'),
+      page.locator('.selection-widget-btn[data-tooltip^="Select objects"]'),
     ).not.toHaveClass(/active/);
 
     // Another body's face can't be picked: cube 11's top, at (0, 2, 0).
@@ -190,7 +191,7 @@ test.describe.serial("modify tools through their dialogs", () => {
     await overlay.locator(".shell-pick-faces").click();
     await expect(faceBtn).toBeEnabled();
 
-    await page.getByTitle("Apply the shell").click();
+    await page.locator(tip("Apply the shell")).click();
     await expect.poll(() => item(15).then((i) => i.kind)).toBe("shell");
     const committed = await page.evaluate(() => {
       const s = window.__store.getState();
@@ -214,7 +215,7 @@ test.describe.serial("modify tools through their dialogs", () => {
     await expect(overlay.locator(".shell-pick-faces")).toHaveText(
       "Open faces (1)",
     );
-    await page.getByTitle("Cancel").click();
+    await page.locator(tip("Cancel")).click();
   });
 
   test("hole cuts a plain bore via the dialog", async () => {
@@ -232,7 +233,7 @@ test.describe.serial("modify tools through their dialogs", () => {
       s.updateHoleParams({ threaded: false, lengthMm: 12, diameterMm: 6 });
     });
     await expect(page.locator(".sketch-distance-input-overlay")).toBeVisible();
-    await page.getByTitle("Cut the hole").click();
+    await page.locator(tip("Cut the hole")).click();
     await expect
       .poll(() => item(12).then((i) => i.kind), { timeout: 30000 })
       .toBe("hole");
@@ -249,7 +250,7 @@ test.describe.serial("modify tools through their dialogs", () => {
     });
     const overlay = page.locator(".sketch-distance-input-overlay");
     await expect(overlay).toBeVisible();
-    await page.getByTitle("Apply the draft").click();
+    await page.locator(tip("Apply the draft")).click();
     await expect
       .poll(() => item(13).then((i) => i.kind), { timeout: 30000 })
       .toBe("draft");
@@ -259,7 +260,7 @@ test.describe.serial("modify tools through their dialogs", () => {
     await addCube(15, -10);
     await page.evaluate(() => window.__store.getState().selectItem(15));
     await page
-      .getByTitle("Material — edit the material for", { exact: false })
+      .locator(tip("Material — edit the material for", { exact: false }))
       .click();
     const dialog = page.locator(".variables-dialog");
     await expect(dialog).toBeVisible();
@@ -294,7 +295,7 @@ test.describe.serial("modify tools through their dialogs", () => {
       });
     });
     await expect(page.locator(".sketch-distance-input-overlay")).toBeVisible();
-    await page.getByTitle("Split the object").click();
+    await page.locator(tip("Split the object")).click();
     // The cut yields two csg halves carrying the source's name.
     await expect
       .poll(
@@ -362,7 +363,7 @@ test.describe.serial("modify tools through their dialogs", () => {
         cutLabel: "plane",
       });
     });
-    await page.getByTitle("Split the object").click();
+    await page.locator(tip("Split the object")).click();
     const halves = () =>
       page.evaluate(() =>
         window.__store
@@ -436,10 +437,10 @@ test.describe.serial("modify tools through their dialogs", () => {
       });
     const widgetOn = (title) =>
       page
-        .locator(`.selection-widget-btn[title^="${title}"]`)
+        .locator(`.selection-widget-btn[data-tooltip^="${title}"]`)
         .evaluate((b) => b.classList.contains("active"));
 
-    await page.getByTitle(/^Split object/).click();
+    await page.locator(tip(/^Split object/)).click();
     expect(await widgetOn("Select objects")).toBe(true);
     let p = await at(0, 1, 1);
     await page.mouse.click(p.x, p.y);
@@ -473,7 +474,7 @@ test.describe.serial("modify tools through their dialogs", () => {
     await expect.poll(async () => (await tool()).cut).toBe("face of Step");
     expect((await tool()).error).toBeNull();
 
-    await page.getByTitle("Split the object").click();
+    await page.locator(tip("Split the object")).click();
     await expect
       .poll(
         () =>
@@ -545,7 +546,7 @@ test.describe.serial("modify tools through their dialogs", () => {
     const before = await tris();
 
     await page
-      .getByTitle("Simplify — fewer triangles", { exact: false })
+      .locator(tip("Simplify — fewer triangles", { exact: false }))
       .click();
     await page.locator("#simplify-tolerance").fill("0.2");
     // The preview runs the op through IPC and reports what it would do.
@@ -553,7 +554,7 @@ test.describe.serial("modify tools through their dialogs", () => {
       "triangles, within",
       { timeout: 30000 },
     );
-    await page.getByTitle("Apply the simplify").click();
+    await page.locator(tip("Apply the simplify")).click();
     await expect
       .poll(
         () =>
@@ -569,13 +570,13 @@ test.describe.serial("modify tools through their dialogs", () => {
       () => window.__store.getState().history.length,
     );
     await page
-      .getByTitle("Edit simplify — deviation or triangle count")
+      .locator(tip("Edit simplify — deviation or triangle count"))
       .click();
     await page
       .getByRole("button", { name: "Triangle count", exact: true })
       .click();
     await page.locator("#simplify-triangles").fill("300");
-    await page.getByTitle("Apply the simplify").click();
+    await page.locator(tip("Apply the simplify")).click();
     await expect.poll(tris, { timeout: 60000 }).toBeLessThanOrEqual(300);
     expect(
       await page.evaluate(() => window.__store.getState().history.length),
@@ -596,7 +597,7 @@ test.describe.serial("modify tools through their dialogs", () => {
       window.__store.getState().startBooleanTool("union");
       window.__store.setState({ selectedIds: [60, 61] });
     });
-    await page.getByTitle("Apply Union").click();
+    await page.locator(tip("Apply Union")).click();
     await expect
       .poll(
         () =>
@@ -669,7 +670,7 @@ test.describe.serial("modify tools through their dialogs", () => {
       });
 
     await page
-      .getByTitle("Convert to Surfaces — rebuild", { exact: false })
+      .locator(tip("Convert to Surfaces — rebuild", { exact: false }))
       .click();
     await page.locator("#convert-tolerance").fill("0.01");
     // The preview recognises the surfaces through IPC and says what it found.
@@ -677,7 +678,7 @@ test.describe.serial("modify tools through their dialogs", () => {
       "3 faces: 2 planes, 1 cylinder",
       { timeout: 30000 },
     );
-    await page.getByTitle("Rebuild the body as exact faces").click();
+    await page.locator(tip("Rebuild the body as exact faces")).click();
     await expect
       .poll(
         () =>
@@ -699,9 +700,9 @@ test.describe.serial("modify tools through their dialogs", () => {
     const steps = await page.evaluate(
       () => window.__store.getState().history.length,
     );
-    await page.getByTitle("Edit convert to surfaces — tolerance").click();
+    await page.locator(tip("Edit convert to surfaces — tolerance")).click();
     await page.locator("#convert-tolerance").fill("0.02");
-    await page.getByTitle("Rebuild the body as exact faces").click();
+    await page.locator(tip("Rebuild the body as exact faces")).click();
     await expect
       .poll(async () => (await recipe())?.tol, { timeout: 60000 })
       .toBe(0.02);
@@ -728,7 +729,7 @@ test.describe.serial("modify tools through their dialogs", () => {
       window.__store.getState().startBooleanTool("union");
       window.__store.setState({ selectedIds: [70, 71] });
     });
-    await page.getByTitle("Apply Union").click();
+    await page.locator(tip("Apply Union")).click();
     await expect
       .poll(
         () =>
@@ -787,7 +788,7 @@ test.describe.serial("modify tools through their dialogs", () => {
         };
       }),
     ).toEqual({ target: 62, selected: 62, note: null });
-    await page.getByTitle("Cancel").click();
+    await page.locator(tip("Cancel")).click();
   });
 
   test("Drop to Ground drops the selection straight down at once", async () => {
@@ -817,8 +818,8 @@ test.describe.serial("modify tools through their dialogs", () => {
     await expect.poll(async () => (await placed()).low).toBeGreaterThan(1);
     const before = await placed();
 
-    await page.getByTitle(/^Ground —/).click();
-    await page.getByTitle(/^Drop to Ground/).click();
+    await page.locator(tip(/^Ground —/)).click();
+    await page.locator(tip(/^Drop to Ground/)).click();
     await expect.poll(async () => (await placed()).low).toBeCloseTo(0, 6);
     expect((await placed()).x, "no sideways move").toBeCloseTo(before.x, 9);
     expect(
@@ -847,8 +848,8 @@ test.describe.serial("modify tools through their dialogs", () => {
       });
       s.selectItem(72);
     });
-    await page.getByTitle(/^Ground —/).click();
-    await page.getByTitle(/^Face to Ground/).click();
+    await page.locator(tip(/^Ground —/)).click();
+    await page.locator(tip(/^Face to Ground/)).click();
     await expect(
       page.getByText("Click the face to lay on the ground"),
     ).toBeVisible();
@@ -901,7 +902,7 @@ test.describe.serial("modify tools through their dialogs", () => {
         ),
       )
       .toEqual({ x: 0, y: 1, z: 0 });
-    await page.getByTitle("Lay the body on the face").click();
+    await page.locator(tip("Lay the body on the face")).click();
 
     // Upside down, resting on the end that was on top.
     const pose = await page.evaluate(() => {
@@ -956,8 +957,8 @@ test.describe.serial("modify tools through their dialogs", () => {
       return min;
     };
     const openFaceToGround = async () => {
-      await page.getByTitle(/^Ground —/).click();
-      await page.getByTitle(/^Face to Ground/).click();
+      await page.locator(tip(/^Ground —/)).click();
+      await page.locator(tip(/^Face to Ground/)).click();
     };
     const seedFace = () =>
       page.evaluate(() =>
@@ -992,8 +993,8 @@ test.describe.serial("modify tools through their dialogs", () => {
     await expect(
       page.getByText("Click the body to lay on the ground"),
     ).toBeVisible();
-    await expect(page.getByTitle("Select an object first")).toBeDisabled();
-    await expect(page.getByTitle("Select a face first")).toBeDisabled();
+    await expect(page.locator(tip("Select an object first"))).toBeDisabled();
+    await expect(page.locator(tip("Select a face first"))).toBeDisabled();
 
     // Real clicks on the body: the first takes the body, the second a face
     // of it.
@@ -1065,12 +1066,12 @@ test.describe.serial("modify tools through their dialogs", () => {
     ).toEqual({ x: 0.4, y: 0.2, z: 0.6 });
 
     // Cancel puts the mesh back where the model says it is.
-    await page.getByTitle("Cancel").click();
+    await page.locator(tip("Cancel")).click();
     await expect.poll(async () => faceY(await pose())).not.toBeCloseTo(-1, 2);
 
     await openFaceToGround();
     await seedFace();
-    await page.getByTitle("Lay the body on the face").click();
+    await page.locator(tip("Lay the body on the face")).click();
     await expect(
       page.getByText("Confirm to lay the body on this face"),
     ).toHaveCount(0);

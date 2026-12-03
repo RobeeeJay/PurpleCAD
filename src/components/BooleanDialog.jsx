@@ -272,7 +272,7 @@ const BooleanDialog = () => {
           type="button"
           style={pickBtn(pick === "primary")}
           onClick={pickPrimary}
-          title={OP_LABELS[operation].primary}
+          data-tooltip={OP_LABELS[operation].primary}
         >
           {OP_LABELS[operation].primary}: {setLabel(primaryIds)}
         </button>
@@ -283,7 +283,7 @@ const BooleanDialog = () => {
             disabled={primaryIds.length === 0}
             style={pickBtn(pick === "secondary", primaryIds.length === 0)}
             onClick={pickSecondary}
-            title={
+            data-tooltip={
               primaryIds.length === 0
                 ? "Pick the object to cut first"
                 : OP_LABELS[operation].secondary
@@ -292,14 +292,19 @@ const BooleanDialog = () => {
             {OP_LABELS[operation].secondary}: {setLabel(secondaryIds)}
           </button>
         )}
-        <button type="button" onClick={close} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={close}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!valid}
-          title={
+          data-tooltip={
             valid
               ? `Apply ${OP_NAME[operation]}`
               : hasSecondary

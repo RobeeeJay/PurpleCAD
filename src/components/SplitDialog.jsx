@@ -109,7 +109,7 @@ const SplitDialog = () => {
           type="button"
           style={pickBtn(splitPick === "object")}
           onClick={() => setSplitPick("object")}
-          title="Pick the object to split"
+          data-tooltip="Pick the object to split"
         >
           Object: {objectName ?? "none"}
         </button>
@@ -117,18 +117,23 @@ const SplitDialog = () => {
           type="button"
           style={pickBtn(splitPick === "cut")}
           onClick={() => setSplitPick("cut")}
-          title="Pick the cut — a face or plane"
+          data-tooltip="Pick the cut — a face or plane"
         >
           Cut: {cutLabel ?? "none"}
         </button>
-        <button type="button" onClick={close} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={close}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!valid}
-          title={valid ? "Split the object" : "Pick an object and a cut"}
+          data-tooltip={valid ? "Split the object" : "Pick an object and a cut"}
           style={barBtn(true, !valid)}
         >
           Split

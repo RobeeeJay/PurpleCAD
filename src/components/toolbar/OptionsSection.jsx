@@ -9,7 +9,8 @@ const OptionsSection = () => {
     <ToolbarSection label="Misc">
       <button
         className="toolbar-btn"
-        title="Settings — field of view and snap"
+        data-tooltip="Settings — field of view and snap"
+        aria-label="Settings — field of view and snap"
         onClick={() => setSettingsDialogOpen(true)}
       >
         <SvgIcon name="settings-cog" size={20} />

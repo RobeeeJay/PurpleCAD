@@ -57,11 +57,15 @@ const ProjectsDialog = () => {
             <button
               className="projects-new-btn"
               onClick={create}
-              title="Create a new project"
+              data-tooltip="Create a new project"
             >
               + New project
             </button>
-            <button className="projects-close" onClick={close} title="Close">
+            <button
+              className="projects-close"
+              onClick={close}
+              data-tooltip="Close"
+            >
               ×
             </button>
           </div>
@@ -101,7 +105,7 @@ const ProjectsDialog = () => {
                 ) : (
                   <div
                     className="project-name"
-                    title="Double-click to rename"
+                    data-tooltip="Double-click to rename"
                     onDoubleClick={(e) => {
                       e.stopPropagation();
                       setRenamingId(p.id);
@@ -114,7 +118,8 @@ const ProjectsDialog = () => {
                 <div className="project-actions">
                   <button
                     className="project-icon-btn"
-                    title="Rename project"
+                    data-tooltip="Rename project"
+                    aria-label="Rename project"
                     onClick={(e) => {
                       e.stopPropagation();
                       setRenamingId(p.id);
@@ -125,7 +130,8 @@ const ProjectsDialog = () => {
                   </button>
                   <button
                     className="project-icon-btn"
-                    title="Duplicate project"
+                    data-tooltip="Duplicate project"
+                    aria-label="Duplicate project"
                     onClick={(e) => {
                       e.stopPropagation();
                       duplicateProject(p.id);
@@ -136,7 +142,8 @@ const ProjectsDialog = () => {
                   {projects.length > 1 && (
                     <button
                       className="project-icon-btn project-danger"
-                      title="Delete project"
+                      data-tooltip="Delete project"
+                      aria-label="Delete project"
                       onClick={(e) => {
                         e.stopPropagation();
                         if (

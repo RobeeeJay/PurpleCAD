@@ -1,6 +1,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import fs from "node:fs";
+import { tip } from "./tip.js";
 
 // REAL raycast picking on mesh bodies — the one seam every other tool spec
 // sidesteps by seeding picks through the store.  Here the clicks are aimed
@@ -44,7 +45,7 @@ test.describe.serial("real raycast picking", () => {
 
   test("Ctrl+click picks a real edge; chamfer confirms end-to-end", async () => {
     await page
-      .getByTitle("Chamfer — select faces/edges", { exact: false })
+      .locator(tip("Chamfer — select faces/edges", { exact: false }))
       .click();
     // Top-front edge of the cube (world): from (-1,2,1) to (1,2,1) → aim at
     // its midpoint.  The default camera looks from +X/+Y/+Z so it's visible.
@@ -66,7 +67,7 @@ test.describe.serial("real raycast picking", () => {
 
     const overlay = page.locator(".sketch-distance-input-overlay");
     await overlay.locator("input").first().fill("2");
-    await page.getByTitle("Confirm — apply the chamfer").click();
+    await page.locator(tip("Confirm — apply the chamfer")).click();
     await expect
       .poll(() =>
         page.evaluate(
@@ -82,9 +83,11 @@ test.describe.serial("real raycast picking", () => {
     // The cube is now a chamfered csg with a REAL tessellated mesh — clicking
     // its top face must run growConnectedFaceSet on genuine geometry.
     await page
-      .getByTitle("Texture — displace faces with a black-and-white image", {
-        exact: false,
-      })
+      .locator(
+        tip("Texture — displace faces with a black-and-white image", {
+          exact: false,
+        }),
+      )
       .click();
     const top = await screenPt(0.3, 2, -0.2); // on the top face, off-centre
     await page.mouse.click(top.x, top.y);
@@ -333,5 +336,50 @@ test.describe.serial("real raycast picking", () => {
     const box = await page.locator(".viewport canvas").first().boundingBox();
     await page.mouse.move(box.x + box.width - 12, box.y + 12);
     await expect.poll(lit).toBeNull();
+  });
+
+  // The panel's lengths are read off the mesh, whose vertices are float32:
+  // a 108 mm cube measures 108.00000190734863, and the panel showed every
+  // digit of it.
+  test("the transform panel shows a 108 mm cube as 108, not its float32 reading", async () => {
+    await page.evaluate(() => {
+      const s = window.__store.getState();
+      s.setChamferSelectMode(null);
+      s.setSelectedSubGeometry(null);
+      s.addItem({
+        id: 401,
+        name: "Cube 401",
+        type: "cube",
+        children: [],
+        dimensions: { width: 10.8, height: 10.8, depth: 10.8 },
+        position: { x: 30, y: 5.4, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+      });
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__store.getState()._cameraControls.getItemLocalSizeMm(401),
+        ),
+      )
+      .not.toBeNull();
+    // Select only once the mesh exists: the panel reads the size off the mesh
+    // when it renders, and selecting in the same tick as the add rendered it
+    // with no mesh yet -- every length 0 and disabled.
+    await page.evaluate(() => window.__store.getState().selectItem(401));
+    const local = await page.evaluate(() =>
+      window.__store.getState()._cameraControls.getItemLocalSizeMm(401),
+    );
+    // Without this the test could pass on a clean reading and prove nothing.
+    expect(local.x, "the mesh reading carries float32 noise").not.toBe(108);
+
+    const inputs = page.locator(".transform-dialog input");
+    await expect(inputs).toHaveCount(9);
+    await expect
+      .poll(() => inputs.evaluateAll((els) => els.map((e) => e.value)), {
+        message: "the panel's position, length and rotation fields",
+      })
+      .toEqual(["300", "0", "54", "108", "108", "108", "0", "0", "0"]);
   });
 });

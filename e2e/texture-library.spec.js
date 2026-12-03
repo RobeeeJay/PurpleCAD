@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // Texture library: defaults render, picking one arms the tool, imports are
 // size-guarded / renamable / deletable-with-warning, and imports persist.
@@ -13,9 +14,11 @@ test.describe.serial("texture library", () => {
     page = await app.firstWindow();
     await expect(page.locator(".toolbar")).toBeVisible();
     await page
-      .getByTitle("Texture — displace faces with a black-and-white image", {
-        exact: false,
-      })
+      .locator(
+        tip("Texture — displace faces with a black-and-white image", {
+          exact: false,
+        }),
+      )
       .click();
   });
 
@@ -25,9 +28,11 @@ test.describe.serial("texture library", () => {
 
   test("defaults render in three categories; picking one arms the tool", async () => {
     await page
-      .getByTitle("Choose a bump map from the texture library", {
-        exact: false,
-      })
+      .locator(
+        tip("Choose a bump map from the texture library", {
+          exact: false,
+        }),
+      )
       .click();
     const dialog = page.locator(".texture-library-dialog");
     await expect(dialog).toBeVisible();
@@ -36,7 +41,7 @@ test.describe.serial("texture library", () => {
     // Every default card renders a real thumbnail.
     expect(await dialog.locator(".texture-thumb img").count()).toBe(10);
 
-    await dialog.getByTitle('Use "Knurled grip"').click();
+    await dialog.locator(tip('Use "Knurled grip"')).click();
     await expect(dialog).toBeHidden();
     const armed = await page.evaluate(() => {
       const p = window.__store.getState().textureTool?.params;
@@ -53,9 +58,11 @@ test.describe.serial("texture library", () => {
     // thumbnail's dataURL straight from the DOM (the built app doesn't serve
     // source modules).
     await page
-      .getByTitle("Choose a bump map from the texture library", {
-        exact: false,
-      })
+      .locator(
+        tip("Choose a bump map from the texture library", {
+          exact: false,
+        }),
+      )
       .click();
     await expect(page.locator(".texture-library-dialog")).toBeVisible();
     const seams = await page.evaluate(async () => {
@@ -129,9 +136,11 @@ test.describe.serial("texture library", () => {
 
   test("import guards size, lands in rename, persists; delete warns", async () => {
     await page
-      .getByTitle("Choose a bump map from the texture library", {
-        exact: false,
-      })
+      .locator(
+        tip("Choose a bump map from the texture library", {
+          exact: false,
+        }),
+      )
       .click();
     const dialog = page.locator(".texture-library-dialog");
 
@@ -186,7 +195,7 @@ test.describe.serial("texture library", () => {
     expect(stored).toEqual(["Rock face"]);
 
     // Delete warns, then removes and persists.
-    await dialog.getByTitle("Delete texture").click();
+    await dialog.locator(tip("Delete texture")).click();
     const confirms = await page.evaluate(() => window.__confirms);
     expect(confirms.some((m) => /Delete "Rock face"/.test(m))).toBe(true);
     await expect(dialog.getByText("Rock face", { exact: true })).toBeHidden();

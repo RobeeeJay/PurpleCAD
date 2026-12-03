@@ -107,7 +107,7 @@ const EmbossDialog = () => {
           type="button"
           style={pickBtn(embossTool.picking === "geometry")}
           onClick={() => setEmbossPicking("geometry")}
-          title="Pick sketch loops / text on one plane"
+          data-tooltip="Pick sketch loops / text on one plane"
         >
           {`Geometry (${nProfiles})`}
         </button>
@@ -115,7 +115,7 @@ const EmbossDialog = () => {
           type="button"
           style={{ ...pickBtn(embossTool.picking === "faces"), marginLeft: 6 }}
           onClick={() => setEmbossPicking("faces")}
-          title="Pick one or more connected faces to emboss onto (click again to deselect)"
+          data-tooltip="Pick one or more connected faces to emboss onto (click again to deselect)"
         >
           {!hasFace
             ? "Faces"
@@ -126,7 +126,7 @@ const EmbossDialog = () => {
           type="button"
           style={{ ...toggleStyle(params.deboss), marginLeft: 10 }}
           onClick={() => updateEmbossParams({ deboss: !params.deboss })}
-          title="On recesses the geometry (deboss); off raises it (emboss)"
+          data-tooltip="On recesses the geometry (deboss); off raises it (emboss)"
         >
           Deboss
         </button>
@@ -140,7 +140,7 @@ const EmbossDialog = () => {
             type="button"
             style={toggleStyle(!!params.mirrorH)}
             onClick={() => updateEmbossParams({ mirrorH: !params.mirrorH })}
-            title="Flip the geometry left-to-right"
+            data-tooltip="Flip the geometry left-to-right"
           >
             Horizontal
           </button>
@@ -148,7 +148,7 @@ const EmbossDialog = () => {
             type="button"
             style={toggleStyle(!!params.mirrorV)}
             onClick={() => updateEmbossParams({ mirrorV: !params.mirrorV })}
-            title="Flip the geometry top-to-bottom"
+            data-tooltip="Flip the geometry top-to-bottom"
           >
             Vertical
           </button>
@@ -247,20 +247,27 @@ const EmbossDialog = () => {
                 params.projection === "conform" ? "center" : "conform",
             })
           }
-          title="On wraps the geometry around a cylindrical face (conform, falls back to flat on a flat face); off projects from the centre-most face's plane (center)"
+          data-tooltip="On wraps the geometry around a cylindrical face (conform, falls back to flat on a flat face); off projects from the centre-most face's plane (center)"
           aria-label="Conform"
         >
           <SvgIcon name="conform" size={14} />
         </button>
 
-        <button type="button" onClick={cancel} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={cancel}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!ready}
-          title={ready ? "Stamp the relief" : "Pick geometry and a face first"}
+          data-tooltip={
+            ready ? "Stamp the relief" : "Pick geometry and a face first"
+          }
           style={barBtn(true, !ready)}
         >
           Confirm

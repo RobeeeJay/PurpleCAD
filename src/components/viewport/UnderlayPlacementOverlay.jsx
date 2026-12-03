@@ -68,13 +68,14 @@ export default function UnderlayPlacementOverlay() {
       </div>
       <div className="sketch-distance-input-overlay">
         <span
-          title="Real-world width the image represents. Set it to a known dimension in the picture so anything traced over it comes out to size."
+          data-tooltip="Real-world width the image represents. Set it to a known dimension in the picture so anything traced over it comes out to size."
           style={{ ...LBL, marginLeft: 0 }}
         >
           Width (mm):
         </span>
         <FormulaInput
-          title="Real-world width the image represents. Set it to a known dimension in the picture so anything traced over it comes out to size."
+          data-tooltip="Real-world width the image represents. Set it to a known dimension in the picture so anything traced over it comes out to size."
+          aria-label="Real-world width the image represents. Set it to a known dimension in the picture so anything traced over it comes out to size."
           variables={variables}
           autoFocus
           value={String(underlayImport.widthMm ?? "")}
@@ -89,13 +90,14 @@ export default function UnderlayPlacementOverlay() {
           }}
         />
         <span
-          title="Turns the underlay on the sketch plane, for a photo or scan that was not taken square."
+          data-tooltip="Turns the underlay on the sketch plane, for a photo or scan that was not taken square."
           style={LBL}
         >
           Rot°:
         </span>
         <input
-          title="Turns the underlay on the sketch plane, for a photo or scan that was not taken square."
+          data-tooltip="Turns the underlay on the sketch plane, for a photo or scan that was not taken square."
+          aria-label="Turns the underlay on the sketch plane, for a photo or scan that was not taken square."
           type="number"
           step="15"
           value={underlayImport.rotationDeg ?? 0}
@@ -106,13 +108,14 @@ export default function UnderlayPlacementOverlay() {
           style={{ width: 56 }}
         />
         <span
-          title="How strongly the underlay shows through. Lower fades it so the sketch lines drawn over it stay readable; it does not affect the geometry."
+          data-tooltip="How strongly the underlay shows through. Lower fades it so the sketch lines drawn over it stay readable; it does not affect the geometry."
           style={LBL}
         >
           Opacity:
         </span>
         <input
-          title="How strongly the underlay shows through. Lower fades it so the sketch lines drawn over it stay readable; it does not affect the geometry."
+          data-tooltip="How strongly the underlay shows through. Lower fades it so the sketch lines drawn over it stay readable; it does not affect the geometry."
+          aria-label="How strongly the underlay shows through. Lower fades it so the sketch lines drawn over it stay readable; it does not affect the geometry."
           type="range"
           min="0.05"
           max="1"
@@ -127,7 +130,7 @@ export default function UnderlayPlacementOverlay() {
           <button
             type="button"
             onClick={remove}
-            title="Remove the underlay from this sketch"
+            data-tooltip="Remove the underlay from this sketch"
             style={btn(false)}
           >
             Remove
@@ -136,7 +139,7 @@ export default function UnderlayPlacementOverlay() {
         <button
           type="button"
           onClick={cancel}
-          title="Cancel"
+          data-tooltip="Cancel"
           style={btn(false)}
         >
           Cancel
@@ -145,7 +148,7 @@ export default function UnderlayPlacementOverlay() {
           type="button"
           onClick={confirm}
           disabled={!widthValid}
-          title="Confirm — place the image under this sketch"
+          data-tooltip="Confirm — place the image under this sketch"
           style={btn(true, !widthValid)}
         >
           Confirm

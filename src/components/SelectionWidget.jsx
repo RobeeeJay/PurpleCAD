@@ -100,7 +100,7 @@ const SelectionWidget = () => {
             key={key}
             type="button"
             className={`selection-widget-btn${on ? " active" : ""}${greyed ? " greyed" : ""}`}
-            title={
+            data-tooltip={
               locked
                 ? nothingPickable
                   ? `${title} — the active tool picks sketch geometry instead`
@@ -121,7 +121,7 @@ const SelectionWidget = () => {
       <button
         type="button"
         className={`selection-widget-btn${chainOn ? " active" : ""}${chainEnabled ? "" : " greyed"}`}
-        title={
+        data-tooltip={
           chainEnabled
             ? "Chain selection (B) — follow a face/edge across the curve angle limit"
             : "Chain selection (B) — enable Face or Edge selection to use"
@@ -134,7 +134,7 @@ const SelectionWidget = () => {
       {chainOn && (
         <label
           className="selection-widget-angle"
-          title="Largest bend between neighbouring faces/edges still followed as one surface. Raise it to carry a selection round a tighter curve; lower it to stop at a crease."
+          data-tooltip="Largest bend between neighbouring faces/edges still followed as one surface. Raise it to carry a selection round a tighter curve; lower it to stop at a crease."
         >
           <NumberInput
             value={curveDetectionAngleDeg}

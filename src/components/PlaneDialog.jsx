@@ -213,14 +213,19 @@ const PlaneDialog = () => {
             style={barInput(Number.isFinite(offv))}
           />
         </Field>
-        <button type="button" onClick={close} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={close}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!valid}
-          title={valid ? "Create the plane" : "Enter valid values"}
+          data-tooltip={valid ? "Create the plane" : "Enter valid values"}
           style={barBtn(true, !valid)}
         >
           Create

@@ -142,7 +142,7 @@ const ShellDialog = () => {
           className="shell-pick-faces"
           style={{ ...pickBtn(target.picking), marginLeft: 10 }}
           onClick={() => setPicking(!target.picking)}
-          title="Pick faces to remove, leaving the shell open there"
+          data-tooltip="Pick faces to remove, leaving the shell open there"
         >
           {`Open faces (${openFaces.length})`}
         </button>
@@ -150,20 +150,25 @@ const ShellDialog = () => {
           <button
             type="button"
             onClick={clearOpenFaces}
-            title="Close every face again"
+            data-tooltip="Close every face again"
             style={barBtn()}
           >
             Clear
           </button>
         )}
-        <button type="button" onClick={close} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={close}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!valid || busy}
-          title={valid ? "Apply the shell" : "Enter a valid thickness"}
+          data-tooltip={valid ? "Apply the shell" : "Enter a valid thickness"}
           style={barBtn(true, !valid || busy)}
         >
           {busy ? "Working…" : isEdit ? "Save" : "Shell"}

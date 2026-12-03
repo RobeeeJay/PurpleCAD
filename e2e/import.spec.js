@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // STL and STEP import through the real menu → file chooser → importGeometry
 // path.  The STL fixture is generated in-test (a 20 mm binary-STL cube); the
@@ -48,9 +49,12 @@ test.describe.serial("import", () => {
   });
 
   const importVia = async (menuItemTitle, file) => {
-    await page.getByTitle("Load / Import", { exact: false }).first().click();
+    await page
+      .locator(tip("Load / Import", { exact: false }))
+      .first()
+      .click();
     const chooser = page.waitForEvent("filechooser");
-    await page.getByTitle(menuItemTitle, { exact: false }).click();
+    await page.locator(tip(menuItemTitle, { exact: false })).click();
     await (await chooser).setFiles(file);
   };
 
@@ -169,7 +173,7 @@ test.describe.serial("import", () => {
       window.__store.getState().startBooleanTool("union");
       window.__store.setState({ selectedIds: [boxId, 7001] });
     }, boxId);
-    await page.getByTitle("Apply Union").click();
+    await page.locator(tip("Apply Union")).click();
     await expect
       .poll(() => page.evaluate(() => window.__store.getState().notification), {
         timeout: 30000,
@@ -239,7 +243,7 @@ test.describe.serial("import", () => {
       s.startBooleanTool("union");
       window.__store.setState({ selectedIds: [cubeId, 7100] });
     }, cubeId);
-    await page.getByTitle("Apply Union").click();
+    await page.locator(tip("Apply Union")).click();
     const unionId = () =>
       page.evaluate(
         () =>

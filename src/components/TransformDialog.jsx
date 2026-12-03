@@ -2,7 +2,11 @@ import { useState } from "react";
 import { useStore } from "../store";
 import { NumberInput } from "./inputs";
 import { MM_PER_UNIT } from "../three/sceneObjects/dimensions.js";
-import { lengthToScale, scaleToLength } from "../utils/transformMath.js";
+import {
+  displayValue,
+  lengthToScale,
+  scaleToLength,
+} from "../utils/transformMath.js";
 import { DISPLAY_AXES } from "../utils/axisDisplay.js";
 import "../styles/TransformDialog.css";
 
@@ -14,6 +18,10 @@ import "../styles/TransformDialog.css";
 // timeline's Moved/Scaled/Rotated step (recordTransformHistory).
 const RAD2DEG = 180 / Math.PI;
 const DEG2RAD = Math.PI / 180;
+// Shown precision: 0.1 um and a thousandth of a degree, finer than anything
+// typed into the panel, coarse enough to drop float noise.
+const MM_PLACES = 4;
+const DEG_PLACES = 3;
 
 const TransformDialog = () => {
   const selectedId = useStore((s) => s.selectedId);
@@ -87,14 +95,14 @@ const TransformDialog = () => {
 
   const row = (label, render, extra, hint) => (
     <div className="tf-row">
-      <span className="tf-label" title={hint}>
+      <span className="tf-label" data-tooltip={hint}>
         {label}
       </span>
       <div className="tf-fields">
         {DISPLAY_AXES.map((a) => (
           <label
             key={a.label}
-            title={hint}
+            data-tooltip={hint}
             className={`tf-field tf-axis-${a.label.toLowerCase()}`}
           >
             <span>{a.label}</span>
@@ -113,7 +121,7 @@ const TransformDialog = () => {
         "Position (mm)",
         (a) => (
           <NumberInput
-            value={a.sign * pos[a.key] * MM_PER_UNIT}
+            value={displayValue(a.sign * pos[a.key] * MM_PER_UNIT, MM_PLACES)}
             onCommit={(v) => applyPos(a, v)}
           />
         ),
@@ -124,14 +132,14 @@ const TransformDialog = () => {
         "Length (mm)",
         (a) => (
           <NumberInput
-            value={lengthMm(a.key) ?? 0}
+            value={displayValue(lengthMm(a.key) ?? 0, MM_PLACES)}
             disabled={!local}
             onCommit={(v) => applyLength(a, v)}
           />
         ),
         <button
           className={`tf-lock${locked ? " on" : ""}`}
-          title={
+          data-tooltip={
             locked
               ? "Lengths scale proportionally — click to edit axes individually"
               : "Lengths scale individually — click to lock proportions"
@@ -146,7 +154,7 @@ const TransformDialog = () => {
         "Rotation (°)",
         (a) => (
           <NumberInput
-            value={a.sign * rot[a.key] * RAD2DEG}
+            value={displayValue(a.sign * rot[a.key] * RAD2DEG, DEG_PLACES)}
             onCommit={(v) => applyRot(a, v)}
           />
         ),

@@ -179,7 +179,7 @@ const SettingsDialog = () => {
           <button
             className="variables-dialog-close"
             onClick={close}
-            title="Close"
+            data-tooltip="Close"
           >
             ×
           </button>

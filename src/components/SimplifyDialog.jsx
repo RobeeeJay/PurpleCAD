@@ -141,7 +141,7 @@ const SimplifyDialog = () => {
           type="button"
           style={{ ...toggleBtn(mode === "deviation"), marginRight: 4 }}
           onClick={() => setMode("deviation")}
-          title="Remove as many triangles as possible while staying within a distance of the original surface"
+          data-tooltip="Remove as many triangles as possible while staying within a distance of the original surface"
         >
           Deviation
         </button>
@@ -149,7 +149,7 @@ const SimplifyDialog = () => {
           type="button"
           style={{ ...toggleBtn(mode === "triangles"), marginRight: 10 }}
           onClick={() => setMode("triangles")}
-          title="Cut to a number of triangles, however far that moves the surface"
+          data-tooltip="Cut to a number of triangles, however far that moves the surface"
         >
           Triangle count
         </button>
@@ -182,14 +182,19 @@ const SimplifyDialog = () => {
             />
           </Field>
         )}
-        <button type="button" onClick={close} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={close}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!valid || busy}
-          title={valid ? "Apply the simplify" : "Enter a valid value"}
+          data-tooltip={valid ? "Apply the simplify" : "Enter a valid value"}
           style={barBtn(true, !valid || busy)}
         >
           {busy ? "Working…" : isEdit ? "Save" : "Simplify"}

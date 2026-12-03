@@ -37,7 +37,7 @@ const ToolbarDropdown = ({ trigger, title, triggerActive = false, items }) => {
       <button
         ref={btnRef}
         className={`toolbar-btn ${open || triggerActive ? "active" : ""}`}
-        title={title}
+        data-tooltip={title}
         onClick={() => setOpen((o) => !o)}
       >
         {trigger}
@@ -54,7 +54,7 @@ const ToolbarDropdown = ({ trigger, title, triggerActive = false, items }) => {
               <button
                 key={it.key}
                 className={`toolbar-dropdown-item ${it.active ? "active" : ""}`}
-                title={it.title || it.label}
+                data-tooltip={it.title || it.label}
                 disabled={it.disabled}
                 onClick={() => {
                   setOpen(false);

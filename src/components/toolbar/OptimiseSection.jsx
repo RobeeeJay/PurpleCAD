@@ -30,7 +30,12 @@ const OptimiseSection = ({ bare = false }) => {
   const body = (
     <button
       className={`toolbar-btn ${optimiseTool ? "active" : ""}`}
-      title={
+      data-tooltip={
+        ready || optimiseTool
+          ? "Generative design (experimental) — remove the material that carries no load"
+          : "Generative design (experimental) — select a body first"
+      }
+      aria-label={
         ready || optimiseTool
           ? "Generative design (experimental) — remove the material that carries no load"
           : "Generative design (experimental) — select a body first"

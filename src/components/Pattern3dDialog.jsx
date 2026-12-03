@@ -316,7 +316,7 @@ const Pattern3dDialog = () => {
             type="button"
             onClick={pickObject}
             style={pickBtn(pickSource)}
-            title="Pick the object to pattern"
+            data-tooltip="Pick the object to pattern"
           >
             {pickSource ? "Click an object…" : (sourceName ?? "Pick object")}
           </button>
@@ -331,7 +331,7 @@ const Pattern3dDialog = () => {
                 type="button"
                 onClick={pickAxis}
                 style={pickBtn(circularAxisPick)}
-                title="Pick the rotation axis (a line or edge)"
+                data-tooltip="Pick the rotation axis (a line or edge)"
               >
                 {circularAxisPick
                   ? "Click a line/edge…"
@@ -409,14 +409,19 @@ const Pattern3dDialog = () => {
             </Field>
           </>
         )}
-        <button type="button" onClick={close} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={close}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!valid}
-          title={valid ? "Create the pattern" : "Enter valid values"}
+          data-tooltip={valid ? "Create the pattern" : "Enter valid values"}
           style={barBtn(true, !valid)}
         >
           Create

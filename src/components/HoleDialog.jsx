@@ -155,7 +155,10 @@ const HoleDialog = () => {
             }}
             onKeyDown={onKey}
             style={barInput(true)}
-            title={
+            data-tooltip={
+              params.threaded ? "Set by the selected thread" : "Hole diameter"
+            }
+            aria-label={
               params.threaded ? "Set by the selected thread" : "Hole diameter"
             }
           />
@@ -174,14 +177,19 @@ const HoleDialog = () => {
             style={barInput(true)}
           />
         </Field>
-        <button type="button" onClick={cancel} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={cancel}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!valid}
-          title={valid ? "Cut the hole" : "Enter a length and diameter"}
+          data-tooltip={valid ? "Cut the hole" : "Enter a length and diameter"}
           style={barBtn(true, !valid)}
         >
           Confirm

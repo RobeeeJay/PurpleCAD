@@ -75,7 +75,7 @@ const DraftDialog = () => {
           type="button"
           style={pickBtn(draftTool.picking === "main")}
           onClick={() => setDraftPicking("main")}
-          title="Pick the main (neutral) face"
+          data-tooltip="Pick the main (neutral) face"
         >
           {hasMain ? "Main face ✓" : "Main face"}
         </button>
@@ -83,7 +83,7 @@ const DraftDialog = () => {
           type="button"
           style={{ ...pickBtn(draftTool.picking === "faces"), marginLeft: 6 }}
           onClick={() => setDraftPicking("faces")}
-          title="Pick the faces to taper (click again to deselect)"
+          data-tooltip="Pick the faces to taper (click again to deselect)"
         >
           {`Faces (${nFaces})`}
         </button>
@@ -107,19 +107,24 @@ const DraftDialog = () => {
           type="button"
           style={{ ...toggleStyle(draftTool.flip), marginLeft: 10 }}
           onClick={() => updateDraftParams({ flip: !draftTool.flip })}
-          title="Flip the draft direction"
+          data-tooltip="Flip the draft direction"
         >
           Flip
         </button>
 
-        <button type="button" onClick={cancel} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={cancel}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!ready}
-          title={
+          data-tooltip={
             ready ? "Apply the draft" : "Pick the main face and faces first"
           }
           style={barBtn(true, !ready)}

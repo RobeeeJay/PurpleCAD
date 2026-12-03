@@ -66,7 +66,7 @@ const PointToPointDialog = () => {
             type="button"
             style={pickBtn(tool.picking === "A")}
             onClick={() => setPicking("A")}
-            title="Pick the vertex on the object to move"
+            data-tooltip="Pick the vertex on the object to move"
           >
             {hasA ? "Point A ✓" : "Point A"}
           </button>
@@ -74,19 +74,24 @@ const PointToPointDialog = () => {
             type="button"
             style={{ ...pickBtn(tool.picking === "B"), marginLeft: 6 }}
             onClick={() => setPicking("B")}
-            title="Pick the target vertex on a different object"
+            data-tooltip="Pick the target vertex on a different object"
           >
             {hasB ? "Point B ✓" : "Point B"}
           </button>
         </Field>
-        <button type="button" onClick={cancel} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={cancel}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!ready}
-          title={ready ? "Align A onto B" : "Pick both points first"}
+          data-tooltip={ready ? "Align A onto B" : "Pick both points first"}
           style={barBtn(true, !ready)}
         >
           Confirm
