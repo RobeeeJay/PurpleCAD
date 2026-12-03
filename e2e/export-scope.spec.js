@@ -129,10 +129,35 @@ test("the scene export is named after a renamed project", async () => {
   });
 });
 
-test("the selection export takes only the selected body, named after it", async () => {
+// A selection is named after the project, then a minus and each selected
+// object -- it used to be the object's name alone, or "selection" for
+// several, which lost which project the file came from.  The project was
+// renamed "Mini Cabinet: v2" above.
+test("the selection export takes only the selected body, named after the project and it", async () => {
   await page.evaluate(() => window.__store.getState().selectItem(831));
   const stl = await exportVia("Export selected as STL");
-  expect(stl).toMatchObject({ name: "Right.stl", triangles: 12 });
+  expect(stl).toMatchObject({
+    name: "Mini Cabinet_ v2-Right.stl",
+    triangles: 12,
+  });
   const step = await exportVia("Export selected as STEP");
-  expect(step).toMatchObject({ name: "Right.step", text: "ISO-10303-21;" });
+  expect(step).toMatchObject({
+    name: "Mini Cabinet_ v2-Right.step",
+    text: "ISO-10303-21;",
+  });
+});
+
+test("a selection of several bodies lists each one in the file name", async () => {
+  await page.evaluate(() => window.__store.getState().setSelection([830, 831]));
+  const stl = await exportVia("Export selected as STL");
+  expect(stl).toMatchObject({
+    name: "Mini Cabinet_ v2-Left-Right.stl",
+    triangles: 24,
+  });
+});
+
+// An image used to be saved as "scene.png" in every project.
+test("a saved image is named after the project", async () => {
+  const png = await exportVia("Save image (.png)");
+  expect(png.name).toBe("Mini Cabinet_ v2.png");
 });

@@ -14,6 +14,7 @@ import {
 } from "../../three/importGeometry.js";
 import { DEFAULT_UNDERLAY } from "../../three/sceneObjects/sketchUnderlay.js";
 import SvgIcon from "../icons/SvgIcon.jsx";
+import { exportFileName } from "../../utils/exportFileName.js";
 
 const DocumentSection = () => {
   const history = useStore((s) => s.history);
@@ -140,20 +141,23 @@ const DocumentSection = () => {
     return items.filter((i) => ids.has(i.id));
   };
   const nSelected = selectedItems().length;
-  // The file is named for what it holds: the project for the scene, one
-  // object's name, or "selection" for several.
-  const fileSafe = (name, fallback) =>
-    (name || fallback).replace(/[\\/:*?"<>|]+/g, "_");
+  // The file is named for what it holds: the project, followed for a
+  // selection by the selected objects' names.
+  const projectName = () => {
+    const { projects, activeProjectId } = useStore.getState();
+    return projects.find((p) => p.id === activeProjectId)?.name;
+  };
   const exportScope = (scope) => {
-    if (scope === "scene") {
-      const { projects, activeProjectId } = useStore.getState();
-      const project = projects.find((p) => p.id === activeProjectId);
-      return { list: items, name: fileSafe(project?.name, "scene") };
-    }
+    if (scope === "scene")
+      return { list: items, name: exportFileName(projectName()) };
     const list = selectedItems();
-    const name =
-      list.length === 1 ? fileSafe(list[0].name, "selection") : "selection";
-    return { list, name };
+    return {
+      list,
+      name: exportFileName(
+        projectName(),
+        list.map((i) => i.name),
+      ),
+    };
   };
 
   // Export payload: the chosen items, the whole scene (so a selected body's
@@ -224,7 +228,7 @@ const DocumentSection = () => {
       alert("Couldn't capture the viewport.");
       return;
     }
-    download(blob, "scene.png");
+    download(blob, `${exportFileName(projectName())}.png`);
   };
 
   // Import — open the file picker restricted to the chosen kind.
