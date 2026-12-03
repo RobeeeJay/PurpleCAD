@@ -24,6 +24,16 @@ const kind = (type) =>
 
 const items = (v) => v?.items ?? (v && !v.error && v.type ? [v] : []);
 
+// A list the probe cut short: before version 5 it wrote at most 25 items of
+// any list, and a medal's 33 letters came across as 25, silently.  Says which
+// list, or null when it's whole.
+const shortOf = (v, what) =>
+  typeof v?.count === "number" &&
+  Array.isArray(v.items) &&
+  v.count > v.items.length
+    ? `the dump lists only ${v.items.length} of its ${v.count} ${what}; version 5 of the probe writes them all`
+    : null;
+
 // A Fusion parameter as a PurpleCAD length: its formula when the grammar can
 // say it, else its value in mm.  `note` explains a fallback.
 function length(param) {
@@ -568,6 +578,9 @@ function extrudeStep(entry, bodies, sketchTransforms, report) {
     return skip(`it extends to a ${kind(f.extentOne?.type)}, not a distance`);
   if (Math.abs(f.taperAngleOne?.value ?? 0) > 1e-12)
     return skip("it is tapered");
+  const cut =
+    shortOf(f.profile, "profiles") ?? shortOf(entry.entity.bodies, "bodies");
+  if (cut) return skip(cut);
   const profiles = items(f.profile);
   const sketches = new Set(profiles.map((p) => p.sketch));
   if (!profiles.length || sketches.size !== 1)
@@ -637,6 +650,11 @@ function selection(edgeSet, toScene) {
 }
 
 function filletSteps(entry, bodies, toScene, report) {
+  const cut = shortOf(entry.inputs?.edgeSets, "edge sets");
+  if (cut) {
+    report.push(`${entry.name}: not imported, because ${cut}`);
+    return [];
+  }
   const sets = items(entry.inputs?.edgeSets);
   const bodyName = items(entry.entity.bodies)[0]?.name;
   if (!bodies.has(bodyName)) {
@@ -647,6 +665,13 @@ function filletSteps(entry, bodies, toScene, report) {
   sets.forEach((set, i) => {
     if (kind(set.type) !== "ConstantRadiusFilletEdgeSet") {
       report.push(`${entry.name}: a ${kind(set.type)} is not imported yet`);
+      return;
+    }
+    const short = shortOf(set.edges, "edges and faces");
+    if (short) {
+      report.push(
+        `${entry.name}: edge set ${i + 1} not imported, because ${short}`,
+      );
       return;
     }
     const sel = selection(set, toScene);

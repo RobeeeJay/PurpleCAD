@@ -78,7 +78,7 @@ Changing `ItemWidth` from 21.1 to 31.1 mm now does what it does in Fusion. The s
 - **Earlier versions of this doc said** that changing `ItemWidth` on the stand stretched the left half over the right and didn't widen the slot. That was true while symmetry was dropped, and it's why the import now maps symmetry to mirror copies.
 - **Splines don't move.** PurpleCAD's solver holds a bezier's points fixed, so a spline keeps its shape while the lines around it follow their variables.
 - **Ellipses and text are left out** of sketches, and listed.
-- **The medal stops at its third fillet.** Its hook used to have no region at all: PurpleCAD's region finder never divided an arc, so the hook's leg crossing the arc over its hole closed nothing. The region finder now divides circles and arcs wherever a curve crosses or ends on them, the hook comes in at its full height (36.31 mm against Fusion's 36.32, the difference being the mesh's facets), and four of Fillet3's six edges fillet. The other two are the rim's bottom edge, the long piece round the medal and the short piece showing inside the hook's hole. The long one fails even at 0.1 mm, so it isn't the radius; the short one takes 0.1 mm but not Fusion's 0.4 mm. Why isn't known yet.
+- **The medal needs a version 5 dump for its lettering.** Every step the importer supports now builds (its two Moves and its two extrudes up to a face are still skipped, and none of them touches the Outer Ring), and on a version 4 dump the ring came out 138.7 mm³ heavier than Fusion's. That was eight letters. Before version 5 the probe wrote at most 25 items of any list, and the lettering is one extrude of 33 profiles, so eight letters were never in the dump. Nothing said so. They were found by casting vertical rays through PurpleCAD's ring and through the probe's STEP file on a 0.25 mm grid and drawing where the two differ: eight red letters, 148 mm³ that only PurpleCAD had. A dump that says a list holds more than it lists now stops that step with a note, and version 5 writes every profile and body. The full medal against a version 5 dump hasn't been measured yet.
 - **Two-sided, symmetric, thin, tapered and to-object extrudes** are reported and skipped, and so is anything that depends on them.
 - **Which bodies a join or cut works on** comes from `participantBodies`, which a version 2 probe couldn't read (Fusion returns it as a plain list, and only version 3 unpacks it). When it's empty, which in Fusion means "whatever the extrude meets", or the dump is version 2, the importer takes the bodies Fusion reports afterwards. Whether those ever differ from what Fusion actually cut isn't known yet.
 - **No revolve, chamfer, move, copy, combine, shell, pattern or hole** yet.
@@ -91,7 +91,7 @@ Changing `ItemWidth` from 21.1 to 31.1 mm now does what it does in Fusion. The s
 
 The order is set by the sample designs: what blocks the most real steps goes first.
 
-1. **The medal's rim fillet**, above. Nothing is known about it yet beyond what fails.
+1. **The medal against a version 5 dump**, to confirm the ring then matches Fusion's volume.
 2. **Chamfer, move, copy and combine**, which finish the coaster holder.
 3. **Splines the solver can move.** The stand's splines come across fine because they're only ever moved by the mirror, but a spline with a dimension on it stays put. A two-way symmetry constraint in the solver would also bring across the point pairs that aren't whole curves; nothing in the sample designs needs it yet.
 4. **Revolve**, for the chess pieces that aren't meshes.

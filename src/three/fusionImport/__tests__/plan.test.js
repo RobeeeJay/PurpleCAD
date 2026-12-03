@@ -236,6 +236,32 @@ describe("planFromProbe", () => {
     );
   });
 
+  // Before version 5 the probe wrote at most 25 items of any list.  A medal's
+  // lettering, one extrude of 33 profiles, came across as 25 and 8 letters
+  // were silently never cut (138.7 mm3 of the body).  A list the dump says
+  // holds more than it lists must stop that step, not build part of it.
+  it("refuses an extrude or fillet whose list the probe cut short", () => {
+    const plate = read("fusion-plate-probe.json");
+    const cut = plate.timeline.find((e) => e.name === "Extrude2");
+    cut.entity.profile.count = 2;
+    const plan = planFromProbe(plate);
+    expect(plan.steps.find((s) => s.name === "Extrude2")).toBeUndefined();
+    expect(plan.report).toContain(
+      "Extrude2: not imported yet, because the dump lists only 1 of its 2 profiles; version 5 of the probe writes them all",
+    );
+
+    const block = read("fusion-block-probe.json");
+    const fillet = block.timeline.find((e) =>
+      e.entityType.endsWith("FilletFeature"),
+    );
+    fillet.inputs.edgeSets.items[0].edges.count = 30;
+    const blockPlan = planFromProbe(block);
+    expect(blockPlan.steps.some((s) => s.kind === "fillet")).toBe(false);
+    expect(blockPlan.report.join("\n")).toMatch(
+      /edge set 1 not imported, because the dump lists only 1 of its 30 edges and faces/,
+    );
+  });
+
   // participantBodies (probe version 3) names the bodies a cut works on;
   // the bodies reported afterwards are only the fallback.
   it("cuts the bodies Fusion was told to cut", () => {
