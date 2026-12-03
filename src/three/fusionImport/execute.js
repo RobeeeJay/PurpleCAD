@@ -25,9 +25,15 @@ import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
 import { waitForSettled } from "../../api/settle.js";
 
 // How far a region's area may differ from the Fusion profile it stands for.
-// Regions are measured off the polygon the viewport offers them as (32
-// segments to a circle), which reads a circle's area about 0.6% low.
+// Regions are measured off finely sampled polygons (MATCH_PRECISION_MM), so
+// this covers Fusion's rounding, not sampling.
 const AREA_TOLERANCE = 0.02;
+// How far a region's centroid may sit from the profile's, as a fraction of
+// the profile's size (the square root of its area).  A 32-segment polygon
+// moves a centroid by far less; the medal's wrong match was 23% off.
+const CENTROID_TOLERANCE = 0.05;
+// Chord deviation the regions are sampled at for matching, in mm.
+const MATCH_PRECISION_MM = 0.001;
 
 const regionArea = (r) =>
   polyArea(r.polygon) - r.holes.reduce((s, h) => s + polyArea(h), 0);
@@ -54,22 +60,22 @@ function addSketch(step) {
   return id;
 }
 
-// The sketch region Fusion extruded: by area first, then the nearest centroid
-// among the regions of that area.  Centroid alone picked wrong: concentric
-// rings (the medal's) all have theirs at the centre.
-function matchRegion(sketch, profile, notes, stepName) {
-  // Every region, islands inside holes included: the agent API's
-  // sketchRegions offers only outermost ones, and the medal's inner rings
-  // are islands.
-  const regions = regionsWithShapes(
-    sketch.shapes,
-    32,
-    activePrecision(),
-  ).filter((r) => r.polygon.length >= 3);
-  if (!regions.length)
+// The sketch region Fusion extruded: the one with the profile's area AND its
+// centroid, nearest centroid first.  Centroid alone picked wrong: concentric
+// rings (the medal's) all have theirs at the centre.  Area alone picked
+// wrong too: the medal's hook band had no region, and the hole inside it was
+// within 2% of its area, 1.2 mm off its centroid, so the hole was extruded
+// as a solid disc and the failure surfaced two steps later at a fillet.
+function matchRegion(sketch, profile, stepName) {
+  // Measured on finely sampled regions: at the document's resolution a
+  // small circle is so few segments that a 4 mm bore reads 3% small.
+  const fine = regionsWithShapes(sketch.shapes, 32, MATCH_PRECISION_MM).filter(
+    (r) => r.polygon.length >= 3,
+  );
+  if (!fine.length)
     throw new Error(`${stepName}: the sketch has no closed region`);
   const [fx, fy] = profile.centroid;
-  const scored = regions.map((r) => {
+  const scored = fine.map((r) => {
     const c = polyAreaCentroid(r.polygon);
     const area = regionArea(r);
     return {
@@ -79,15 +85,34 @@ function matchRegion(sketch, profile, notes, stepName) {
       d: Math.hypot(c.x - fx, c.y - fy),
     };
   });
-  const sameArea = scored.filter((x) => x.off <= AREA_TOLERANCE);
-  const best = (sameArea.length ? sameArea : scored).sort((a, b) =>
-    sameArea.length ? a.d - b.d : a.off - b.off,
-  )[0];
-  if (!sameArea.length)
-    notes.push(
-      `${stepName}: no region has the profile's area; took the nearest, ${(best.area * 100).toFixed(1)} mm2 against Fusion's ${(profile.area * 100).toFixed(1)} mm2`,
+  const reach = CENTROID_TOLERANCE * Math.sqrt(profile.area);
+  const fits = scored
+    .filter((x) => x.off <= AREA_TOLERANCE && x.d <= reach)
+    .sort((a, b) => a.d - b.d);
+  if (!fits.length) {
+    // Nothing PurpleCAD built from the sketch is Fusion's profile, so
+    // whatever is extruded instead would be wrong.  Say how near it came.
+    const near = scored.sort((a, b) => a.off - b.off)[0];
+    throw new Error(
+      `${stepName}: no sketch region matches Fusion's profile of ${(profile.area * 100).toFixed(1)} mm2; the nearest in area is ${(near.area * 100).toFixed(1)} mm2 with its centre ${(near.d * 10).toFixed(2)} mm away`,
     );
-  return best.r;
+  }
+  // The extrude takes the region as the document samples it, which is the
+  // same region when bounded by the same shapes.
+  const key = (r) => JSON.stringify(r.loopShapes);
+  const want = polyAreaCentroid(fits[0].r.polygon);
+  const same = regionsWithShapes(sketch.shapes, 32, activePrecision())
+    .filter((r) => r.polygon.length >= 3 && key(r) === key(fits[0].r))
+    .map((r) => {
+      const c = polyAreaCentroid(r.polygon);
+      return { r, d: Math.hypot(c.x - want.x, c.y - want.y) };
+    })
+    .sort((a, b) => a.d - b.d);
+  if (!same.length)
+    throw new Error(
+      `${stepName}: the matching region has no counterpart at the document's resolution`,
+    );
+  return same[0].r;
 }
 
 const itemExists = (id) => useStore.getState().items.some((i) => i.id === id);
@@ -120,7 +145,7 @@ async function addExtrude(step, sketchId, bodies, bodyCentres, notes) {
   const store = useStore.getState();
   const sketch = store.items.find((i) => i.id === sketchId);
   const profiles = step.profiles.map((p) =>
-    extrudeProfile(sketch, matchRegion(sketch, p, notes, step.name)),
+    extrudeProfile(sketch, matchRegion(sketch, p, step.name)),
   );
   const isCut = step.op === "cut";
   const defsFrom = (firstId) =>

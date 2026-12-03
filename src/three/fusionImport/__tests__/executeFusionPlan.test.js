@@ -171,6 +171,29 @@ describe("executeFusionPlan", () => {
     expect(hi.map((v) => +v.toFixed(3) + 0)).toEqual([20, 10, 8]);
   }, 60000);
 
+  // A region with the right area in the wrong place is not Fusion's profile.
+  // The medal's hook band had no region, and the hole inside it was within
+  // 2% of its area, so the hole was extruded as a disc and the import only
+  // failed two steps later.  Moving the plate's hole profile 1 mm sideways
+  // in the dump must stop the import at that extrude, saying why.
+  it("stops at an extrude whose profile matches no region in place", async () => {
+    useStore.getState().newDocument();
+    const plan = planFromProbe(
+      JSON.parse(fs.readFileSync("test-files/fusion-plate-probe.json", "utf8")),
+    );
+    const cut = plan.steps.find((s) => s.name === "Extrude2");
+    cut.profiles[0].centroid = [
+      cut.profiles[0].centroid[0] + 0.1,
+      cut.profiles[0].centroid[1],
+    ];
+    const result = await executeFusionPlan(plan);
+    expect(result.ok).toBe(false);
+    expect(result.notes.at(-1)).toMatch(
+      /^Stopped: Extrude2: no sketch region matches Fusion's profile of 12\.6 mm2; the nearest in area is 12\.6 mm2 with its centre 1\.00 mm away$/,
+    );
+    expect(result.built.map((b) => b.step)).not.toContain("Extrude2");
+  }, 60000);
+
   // The designs this was built for sit in fusion-exports/, which is ignored:
   // they are the owner's own models.  Where one is present, its rebuild is
   // checked against the volume and bounding box Fusion measured.
