@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // The angle constraint through the real toolbar, field and marker: vitest
 // renders no components and has no sketch view to double-click on.
@@ -67,14 +68,14 @@ test.describe.serial("angle constraint", () => {
   });
 
   test("the button waits for two lines to be selected", async () => {
-    await expect(page.getByTitle(/^Angle/)).toBeDisabled();
+    await expect(page.locator(tip(/^Angle/))).toBeDisabled();
   });
 
   test("two selected lines take an angle typed into its field", async () => {
     await page.evaluate(() =>
       window.__store.getState().setSketchMultiSelectedIndices([0, 1]),
     );
-    await page.getByTitle(/^Angle/).click();
+    await page.locator(tip(/^Angle/)).click();
     await expect(field()).toBeFocused();
     await expect(field()).toHaveValue("45.00");
     await field().fill("60");

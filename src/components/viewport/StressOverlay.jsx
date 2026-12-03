@@ -70,14 +70,14 @@ export default function StressOverlay() {
   return (
     <div className="sketch-distance-input-overlay" style={BAR_STYLE}>
       <button
-        title="Pick the faces that are HELD — bolted, clamped, or resting on something that does not move"
+        data-tooltip="Pick the faces that are HELD — bolted, clamped, or resting on something that does not move"
         style={pickBtn(phase === "fixtures")}
         onClick={() => setStressPhase("fixtures")}
       >
         Held faces: {held || "none"}
       </button>
       <button
-        title="Pick the faces the force is applied to; it is spread over their area"
+        data-tooltip="Pick the faces the force is applied to; it is spread over their area"
         style={pickBtn(phase === "loads")}
         onClick={() => setStressPhase("loads")}
       >
@@ -137,7 +137,7 @@ export default function StressOverlay() {
         />
       </Field>
       <button
-        title="Solve the load case and colour the body"
+        data-tooltip="Solve the load case and colour the body"
         style={barBtn(true, !ready || busy || stressSolving)}
         disabled={!ready || busy || stressSolving}
         onClick={solve}
@@ -149,7 +149,7 @@ export default function StressOverlay() {
             : "Solve"}
       </button>
       <button
-        title="Clear both face picks and start the load case again"
+        data-tooltip="Clear both face picks and start the load case again"
         style={barBtn(false, held === 0 && loaded === 0)}
         disabled={held === 0 && loaded === 0}
         onClick={() => {
@@ -163,7 +163,7 @@ export default function StressOverlay() {
         Reset picks
       </button>
       <button
-        title="Close the stress tool and take the colours off"
+        data-tooltip="Close the stress tool and take the colours off"
         style={barBtn(false)}
         onClick={() => {
           useStore.getState().clearStressResult();

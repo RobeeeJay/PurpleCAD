@@ -77,7 +77,7 @@ const VariablesDialog = () => {
           <button
             className="variables-dialog-close"
             onClick={cancel}
-            title="Close without saving"
+            data-tooltip="Close without saving"
           >
             ×
           </button>
@@ -105,7 +105,12 @@ const VariablesDialog = () => {
                       value={row.name}
                       placeholder="name"
                       className={dup || badName ? "invalid" : ""}
-                      title={
+                      data-tooltip={
+                        badName
+                          ? "Names must start with a letter or underscore and contain only letters, digits, or underscores — no spaces or leading digits"
+                          : undefined
+                      }
+                      aria-label={
                         badName
                           ? "Names must start with a letter or underscore and contain only letters, digits, or underscores — no spaces or leading digits"
                           : undefined
@@ -140,7 +145,7 @@ const VariablesDialog = () => {
                   <td>
                     <button
                       className="variables-row-remove"
-                      title="Remove row"
+                      data-tooltip="Remove row"
                       onClick={() => removeRow(i)}
                     >
                       ×
@@ -163,7 +168,7 @@ const VariablesDialog = () => {
               className="variables-btn primary"
               onClick={close}
               disabled={!canSave}
-              title={
+              data-tooltip={
                 canSave
                   ? undefined
                   : "Every variable needs a unique valid name and a resolvable value"

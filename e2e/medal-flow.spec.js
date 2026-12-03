@@ -14,6 +14,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import { exportPartPcad, importPartPcad } from "./exportPart.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -337,7 +338,7 @@ test.describe.serial("medal", () => {
       window.__store.setState({ selectedIds: [id, 211] });
     }, medalId);
     await expect(page.locator(".sketch-distance-input-overlay")).toBeVisible();
-    await page.getByTitle("Apply Union").click();
+    await page.locator(tip("Apply Union")).click();
     await expect
       .poll(
         () =>
@@ -413,7 +414,7 @@ test.describe.serial("medal", () => {
     const overlay = page.locator(".sketch-distance-input-overlay");
     await expect(overlay).toBeVisible();
     await overlay.locator("input").first().fill(String(V.RimBevel));
-    await page.getByTitle("Confirm — apply the chamfer").click();
+    await page.locator(tip("Confirm — apply the chamfer")).click();
     await expect
       .poll(
         () =>
@@ -469,7 +470,7 @@ test.describe.serial("medal", () => {
       },
     );
     await expect(page.locator(".sketch-distance-input-overlay")).toBeVisible();
-    await page.getByTitle("Cut the hole").click();
+    await page.locator(tip("Cut the hole")).click();
     await expect
       .poll(
         () =>
@@ -616,7 +617,7 @@ test.describe.serial("medal", () => {
       { id: medalId, thick: V.MedalThick, raise: V.TextRaise },
     );
     await page.waitForTimeout(1200); // debounced ghost settles
-    await page.getByTitle("Stamp the relief").click();
+    await page.locator(tip("Stamp the relief")).click();
     await expect
       .poll(
         () =>

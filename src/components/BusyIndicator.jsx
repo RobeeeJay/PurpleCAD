@@ -61,7 +61,7 @@ const BusyIndicator = () => {
         type="button"
         className="busy-cancel"
         onClick={requestOperationCancel}
-        title="Stop this operation"
+        data-tooltip="Stop this operation"
       >
         Cancel
       </button>

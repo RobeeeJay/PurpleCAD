@@ -4,6 +4,7 @@
 // the one in view are rebuilt now, not left for when they are next visited.
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -21,7 +22,7 @@ test.afterAll(async () => {
 
 test("there is no resolution toggle on the toolbar", async () => {
   await expect(
-    page.getByTitle(/High resolution|Normal resolution/),
+    page.locator(tip(/High resolution|Normal resolution/)),
   ).toHaveCount(0);
 });
 
@@ -85,7 +86,7 @@ test("a new Resolution rebuilds the steps after the one in view", async () => {
     steps[1],
   );
 
-  await page.getByTitle("Settings — field of view and snap").click();
+  await page.locator(tip("Settings — field of view and snap")).click();
   const dialog = page.locator(".variables-dialog", { hasText: "Resolution" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText("High resolution")).toHaveCount(0);

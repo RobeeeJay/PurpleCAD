@@ -13,6 +13,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import { exportPartPcad, importPartPcad } from "./exportPart.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -103,7 +104,7 @@ const unionOf = async (...ids) => {
   await expect(
     bar.locator("button", { hasText: new RegExp(`${ids.length} objects`) }),
   ).toBeVisible();
-  await page.getByTitle("Apply Union").click();
+  await page.locator(tip("Apply Union")).click();
   const found = () =>
     page.evaluate(
       (s) =>

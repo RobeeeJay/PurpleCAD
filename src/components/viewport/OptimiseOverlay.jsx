@@ -58,7 +58,7 @@ export default function OptimiseOverlay() {
   return (
     <div className="sketch-distance-input-overlay" style={BAR_STYLE}>
       <span
-        title="Experimental: the result is a voxel model at whatever detail was affordable, it carries no factor of safety, and none of it has been checked against a physical test. Treat the shape as a starting point to model properly, not as a part to make."
+        data-tooltip="Experimental: the result is a voxel model at whatever detail was affordable, it carries no factor of safety, and none of it has been checked against a physical test. Treat the shape as a starting point to model properly, not as a part to make."
         style={{
           fontSize: 10,
           fontWeight: 600,
@@ -75,14 +75,14 @@ export default function OptimiseOverlay() {
         Experimental
       </span>
       <button
-        title="Pick the faces that are HELD — these anchor the part, and material is only kept where it connects back to them"
+        data-tooltip="Pick the faces that are HELD — these anchor the part, and material is only kept where it connects back to them"
         style={pickBtn(phase === "fixtures")}
         onClick={() => setPhase("fixtures")}
       >
         Held faces: {held || "none"}
       </button>
       <button
-        title="Pick the faces the force is applied to"
+        data-tooltip="Pick the faces the force is applied to"
         style={pickBtn(phase === "loads")}
         onClick={() => setPhase("loads")}
       >
@@ -171,7 +171,7 @@ export default function OptimiseOverlay() {
         />
       </Field>
       <button
-        title="Run the optimisation; the shape updates on the body after every step"
+        data-tooltip="Run the optimisation; the shape updates on the body after every step"
         style={barBtn(true, !ready || running)}
         disabled={!ready || running}
         onClick={run}
@@ -186,7 +186,7 @@ export default function OptimiseOverlay() {
         <>
           <span
             style={{ fontSize: 11, color: "#aaa", marginLeft: 4 }}
-            title="Compliance is the work the load does: lower is stiffer. Movement is how far the densities shifted this step -- it settles toward zero."
+            data-tooltip="Compliance is the work the load does: lower is stiffer. Movement is how far the densities shifted this step -- it settles toward zero."
           >
             {progress.compliance != null &&
               `stiffness ${(1 / progress.compliance).toExponential(2)}`}
@@ -197,7 +197,7 @@ export default function OptimiseOverlay() {
               ` · ${Math.round((progress.kept / progress.designElements) * 100)}% kept`}
           </span>
           <button
-            title="Stop here and keep the shape currently on screen"
+            data-tooltip="Stop here and keep the shape currently on screen"
             style={barBtn(false)}
             onClick={stop}
           >
@@ -207,7 +207,7 @@ export default function OptimiseOverlay() {
       )}
       {result && !running && (
         <button
-          title="Keep the optimised shape as a new body, leaving the original as it was"
+          data-tooltip="Keep the optimised shape as a new body, leaving the original as it was"
           style={barBtn(true)}
           onClick={apply}
         >
@@ -217,7 +217,7 @@ export default function OptimiseOverlay() {
         </button>
       )}
       <button
-        title="Clear both face picks and start the load case again"
+        data-tooltip="Clear both face picks and start the load case again"
         style={barBtn(false, held === 0 && loaded === 0)}
         disabled={held === 0 && loaded === 0}
         onClick={() => {
@@ -229,7 +229,7 @@ export default function OptimiseOverlay() {
         Reset picks
       </button>
       <button
-        title="Close without keeping the result"
+        data-tooltip="Close without keeping the result"
         style={barBtn(false)}
         onClick={cancel}
       >

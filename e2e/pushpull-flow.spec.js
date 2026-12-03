@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 // Full push/pull lifecycle against the real app: create → push/pull (the
 // bottom-bar dialog's Confirm) → edit distance (Timeline Edit, the same bar) →
 // retarget (Timeline + the same bar) → Flip.
@@ -63,7 +64,7 @@ test.describe.serial("push/pull lifecycle", () => {
     const overlay = page.locator(".sketch-distance-input-overlay");
     await expect(overlay).toBeVisible();
     await overlay.locator("input").first().fill("5");
-    await page.getByTitle("Confirm — apply the push/pull").click();
+    await page.locator(tip("Confirm — apply the push/pull")).click();
 
     // The cube became a push/pull CSG, recorded as a "Pulled" timeline step.
     await expect
@@ -89,12 +90,12 @@ test.describe.serial("push/pull lifecycle", () => {
   // Edit reopens the tool's own bar (it used to be a separate floating "Edit
   // push/pull" panel with a Save button), seeded with the step's distance.
   test("edit the push/pull distance from the Timeline", async () => {
-    await page.getByTitle("Edit push/pull distance").click();
+    await page.locator(tip("Edit push/pull distance")).click();
     const overlay = page.locator(".sketch-distance-input-overlay");
     await expect(overlay).toBeVisible();
     await expect(overlay.locator("input").first()).toHaveValue("5");
     await overlay.locator("input").first().fill("12");
-    await page.getByTitle("Confirm — apply the push/pull").click();
+    await page.locator(tip("Confirm — apply the push/pull")).click();
     await expect(overlay).toBeHidden();
 
     // 12 mm → 1.2 scene units; updatePushPullParams writes it synchronously.
@@ -115,7 +116,7 @@ test.describe.serial("push/pull lifecycle", () => {
       () => window.__store.getState().history.length,
     );
 
-    await page.getByTitle(/^Retarget push\/pull/).click();
+    await page.locator(tip(/^Retarget push\/pull/)).click();
     // Overlay reopens with the prior face pre-selected; switch it to the +X
     // face (a unique normal, so no centroid is needed to match it).
     await page.evaluate((id) => {
@@ -126,7 +127,7 @@ test.describe.serial("push/pull lifecycle", () => {
       });
     }, CUBE_ID);
     await expect(page.locator(".sketch-distance-input-overlay")).toBeVisible();
-    await page.getByTitle("Confirm — apply the push/pull").click();
+    await page.locator(tip("Confirm — apply the push/pull")).click();
 
     // Updated in place (no new step) and now targets the +X face.
     await expect
@@ -161,7 +162,7 @@ test.describe.serial("push/pull lifecycle", () => {
     await expect(overlay).toBeVisible();
     await overlay.locator("input").first().fill("3");
     await overlay.getByRole("button", { name: "Flip" }).click();
-    await page.getByTitle("Confirm — apply the push/pull").click();
+    await page.locator(tip("Confirm — apply the push/pull")).click();
     await expect(overlay).toBeHidden();
     // A new "Pushed" step, 3 mm in.
     await expect

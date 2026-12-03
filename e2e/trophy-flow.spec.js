@@ -7,6 +7,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import { exportPartPcad, importPartPcad } from "./exportPart.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -159,7 +160,7 @@ const unionWith = async (otherId) => {
       hasText: /2 objects/,
     }),
   ).toBeVisible();
-  await page.getByTitle("Apply Union").click();
+  await page.locator(tip("Apply Union")).click();
   await expect
     .poll(
       () =>
@@ -831,7 +832,7 @@ test.describe.serial("trophy", () => {
       { id: trophyId, plinthH: PLINTH.h },
     );
     await page.waitForTimeout(1200); // debounced ghost settles
-    await page.getByTitle("Stamp the relief").click();
+    await page.locator(tip("Stamp the relief")).click();
     await expect
       .poll(
         () =>

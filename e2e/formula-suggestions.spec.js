@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // The variable-name suggestion list a formula field pops up must be wholly on
 // screen and on top of everything.  It used to open below the field inside the
@@ -70,7 +71,7 @@ test.describe.serial("formula field suggestions", () => {
     }, VARIABLES);
     await page.waitForTimeout(1800);
     await page
-      .getByTitle("Centre — put the centre of one shape", { exact: false })
+      .locator(tip("Centre — put the centre of one shape", { exact: false }))
       .click();
     await expect(page.locator(".sketch-centre-overlay")).toBeVisible();
   });

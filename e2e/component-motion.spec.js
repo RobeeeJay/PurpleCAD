@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 // Components and their motion, driven through the Objects list and the motion
 // dialog: a component (was "folder") holds a cube; its motion is set up with
@@ -79,7 +80,7 @@ test.describe.serial("component motion", () => {
     const button = page.locator(".tree-view-header .tree-header-btn", {
       has: page.locator("svg"),
     });
-    await page.getByTitle(/^New component/).click();
+    await page.locator(tip(/^New component/)).click();
     await expect.poll(async () => (await state()).folders.length).toBe(1);
     const folder = (await state()).folders[0];
     folderId = folder.id;
@@ -94,7 +95,7 @@ test.describe.serial("component motion", () => {
   });
 
   test("the motion button opens the dialog with the reference pick live", async () => {
-    await page.getByTitle(/^Motion — set how this component moves/).click();
+    await page.locator(tip(/^Motion — set how this component moves/)).click();
     await expect(dialog()).toBeVisible();
     expect((await state()).motionTool).toMatchObject({
       folderId,
@@ -152,7 +153,7 @@ test.describe.serial("component motion", () => {
 
   test("play slides the lid, and running into the wall stops it with a red ring", async ({}, testInfo) => {
     const x0 = await lidX();
-    await page.getByTitle("Play the motion").click();
+    await page.locator(tip("Play the motion")).click();
     await expect.poll(async () => (await motion()).playing).toEqual([folderId]);
     await expect.poll(lidX).toBeGreaterThan(x0 + 0.3);
     // The lid (x -1..1) meets the wall (x 3..5) after 20 mm of its 40.
@@ -177,24 +178,26 @@ test.describe.serial("component motion", () => {
     const marker = (await motion()).collisionMarker;
     expect(marker.x).toBeCloseTo(hit.point.x, 6);
     await expect(
-      page.getByTitle("Stopped by a collision — press to carry on"),
+      page.locator(tip("Stopped by a collision — press to carry on")),
     ).toBeVisible();
     await snap(testInfo, "motion-collision");
   });
 
   test("play again carries on past it; stop puts the lid back", async () => {
     const xHit = await lidX();
-    await page.getByTitle("Stopped by a collision — press to carry on").click();
+    await page
+      .locator(tip("Stopped by a collision — press to carry on"))
+      .click();
     await expect.poll(async () => (await state()).motionCollision).toBeNull();
     expect((await motion()).collisionMarker).toBeNull();
     await expect.poll(lidX).toBeGreaterThan(xHit + 0.3);
-    await page.getByTitle("Stop the motion").click();
+    await page.locator(tip("Stop the motion")).click();
     await expect.poll(async () => (await motion()).playing).toEqual([]);
     await expect.poll(lidX).toBeCloseTo(0, 6);
   });
 
   test("a rotation turns the lid about its reference without moving its centre", async () => {
-    await page.getByTitle(/^Motion — set how this component moves/).click();
+    await page.locator(tip(/^Motion — set how this component moves/)).click();
     await expect(dialog()).toBeVisible();
     // It re-opens on the saved motion, reference kept.
     expect((await state()).motionTool).toMatchObject({
@@ -205,7 +208,7 @@ test.describe.serial("component motion", () => {
     await expect(
       dialog().getByRole("button", { name: "Face ✓" }),
     ).toBeVisible();
-    await dialog().getByTitle("Pick the reference on any part").click();
+    await dialog().locator(tip("Pick the reference on any part")).click();
     await expect
       .poll(async () => (await state()).motionTool.picking)
       .toBe(true);
@@ -231,14 +234,14 @@ test.describe.serial("component motion", () => {
     await dialog().getByRole("button", { name: "Confirm" }).click();
     await expect(dialog()).toBeHidden();
     const before = await lidMatrix();
-    await page.getByTitle("Play the motion").click();
+    await page.locator(tip("Play the motion")).click();
     await expect
       .poll(async () => Math.abs((await lidMatrix())[0] - before[0]))
       .toBeGreaterThan(0.05);
     const during = await lidMatrix();
     expect(during[12]).toBeCloseTo(before[12], 6);
     expect(during[14]).toBeCloseTo(before[14], 6);
-    await page.getByTitle("Stop the motion").click();
+    await page.locator(tip("Stop the motion")).click();
     await expect
       .poll(async () => (await lidMatrix())[0])
       .toBeCloseTo(before[0], 6);

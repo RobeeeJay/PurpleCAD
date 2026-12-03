@@ -16,7 +16,7 @@ export default function ComponentMotionButtons({ folder }) {
     <>
       <button
         className={`tree-action-btn motion-btn ${hasMotion ? "always-visible" : ""}`}
-        title="Motion — set how this component moves: a rotation or a slide along an axis"
+        data-tooltip="Motion — set how this component moves: a rotation or a slide along an axis"
         onClick={(e) => {
           e.stopPropagation();
           openMotionTool(folder.id);
@@ -27,7 +27,7 @@ export default function ComponentMotionButtons({ folder }) {
       {hasMotion && (
         <button
           className={`tree-action-btn play-btn always-visible ${playing ? "active" : ""}`}
-          title={
+          data-tooltip={
             collided
               ? "Stopped by a collision — press to carry on"
               : playing

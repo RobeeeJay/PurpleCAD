@@ -41,7 +41,7 @@ const Runs = ({ runs }) =>
         <a
           key={k}
           href={r.href}
-          title={`Open ${r.href} in your browser`}
+          data-tooltip={`Open ${r.href} in your browser`}
           className="license-link"
           onClick={(e) => openLink(e, r.href)}
         >
@@ -152,7 +152,7 @@ const LicenseDialog = ({ onClose }) => {
           <button
             className="variables-dialog-close"
             onClick={onClose}
-            title="Close"
+            data-tooltip="Close"
           >
             ×
           </button>

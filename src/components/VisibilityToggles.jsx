@@ -57,7 +57,7 @@ const VisibilityToggles = ({ className }) => {
           key={key}
           type="button"
           className={`selection-widget-btn${on ? " active" : ""}`}
-          title={`${title} (${on ? "on" : "off"})`}
+          data-tooltip={`${title} (${on ? "on" : "off"})`}
           onClick={toggle}
         >
           <Icon />

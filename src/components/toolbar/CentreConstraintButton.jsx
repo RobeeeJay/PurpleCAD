@@ -20,7 +20,7 @@ export default function CentreConstraintButton() {
   return (
     <button
       className={`toolbar-btn ${active ? "active" : ""}`}
-      title="Centre — put the centre of one shape on the centre of another, with an optional X/Y offset"
+      data-tooltip="Centre — put the centre of one shape on the centre of another, with an optional X/Y offset"
       onClick={toggle}
     >
       <CentreArt />

@@ -1,6 +1,7 @@
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import fs from "node:fs";
+import { tip } from "./tip.js";
 
 // REAL raycast picking on mesh bodies — the one seam every other tool spec
 // sidesteps by seeding picks through the store.  Here the clicks are aimed
@@ -44,7 +45,7 @@ test.describe.serial("real raycast picking", () => {
 
   test("Ctrl+click picks a real edge; chamfer confirms end-to-end", async () => {
     await page
-      .getByTitle("Chamfer — select faces/edges", { exact: false })
+      .locator(tip("Chamfer — select faces/edges", { exact: false }))
       .click();
     // Top-front edge of the cube (world): from (-1,2,1) to (1,2,1) → aim at
     // its midpoint.  The default camera looks from +X/+Y/+Z so it's visible.
@@ -66,7 +67,7 @@ test.describe.serial("real raycast picking", () => {
 
     const overlay = page.locator(".sketch-distance-input-overlay");
     await overlay.locator("input").first().fill("2");
-    await page.getByTitle("Confirm — apply the chamfer").click();
+    await page.locator(tip("Confirm — apply the chamfer")).click();
     await expect
       .poll(() =>
         page.evaluate(
@@ -82,9 +83,11 @@ test.describe.serial("real raycast picking", () => {
     // The cube is now a chamfered csg with a REAL tessellated mesh — clicking
     // its top face must run growConnectedFaceSet on genuine geometry.
     await page
-      .getByTitle("Texture — displace faces with a black-and-white image", {
-        exact: false,
-      })
+      .locator(
+        tip("Texture — displace faces with a black-and-white image", {
+          exact: false,
+        }),
+      )
       .click();
     const top = await screenPt(0.3, 2, -0.2); // on the top face, off-centre
     await page.mouse.click(top.x, top.y);

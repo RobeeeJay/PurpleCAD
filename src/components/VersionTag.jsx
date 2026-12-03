@@ -98,7 +98,7 @@ const VersionTag = () => {
     >
       {stats && stats.sketch && selected && (
         <>
-          <span title="Points / lines / constraints currently selected · renderer JS heap">
+          <span data-tooltip="Points / lines / constraints currently selected · renderer JS heap">
             {[
               selected.points > 0 && `${selected.points} pts`,
               selected.lines > 0 && `${selected.lines} lines`,
@@ -119,7 +119,7 @@ const VersionTag = () => {
       )}
       {stats && stats.sketch && !selected && (
         <>
-          <span title="Faces / lines / constraints in the open sketch · renderer JS heap">
+          <span data-tooltip="Faces / lines / constraints in the open sketch · renderer JS heap">
             {compact(stats.sketch.faces)} faces
             <span className="version-tag-sep">·</span>
             {compact(stats.sketch.lines)} lines
@@ -137,7 +137,7 @@ const VersionTag = () => {
       )}
       {stats && !stats.sketch && (
         <>
-          <span title="Faces / points across all visible bodies · renderer JS heap">
+          <span data-tooltip="Faces / points across all visible bodies · renderer JS heap">
             {compact(stats.faces ?? 0)} faces
             <span className="version-tag-sep">·</span>
             {compact(stats.points ?? 0)} pts

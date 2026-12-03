@@ -178,7 +178,7 @@ export default function PushPullOverlay() {
           style={pickBtn(!editing, editing)}
           disabled={editing}
           onClick={clearSelectedSubGeometry}
-          title={
+          data-tooltip={
             editing
               ? "Use Retarget on the timeline step to change the faces"
               : nFaces > 0
@@ -207,18 +207,23 @@ export default function PushPullOverlay() {
           style={{ ...toggleBtn(flip), marginLeft: 4 }}
           aria-pressed={flip}
           onClick={() => setFlip(!flip)}
-          title="Flip: push the faces in instead of pulling them out"
+          data-tooltip="Flip: push the faces in instead of pulling them out"
         >
           Flip
         </button>
-        <button type="button" onClick={close} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={close}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!ready}
-          title={
+          data-tooltip={
             ready
               ? "Confirm — apply the push/pull"
               : nFaces === 0

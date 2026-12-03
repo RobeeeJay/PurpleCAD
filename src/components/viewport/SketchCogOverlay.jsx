@@ -110,7 +110,7 @@ export default function SketchCogOverlay({ sketchMode, selectedId }) {
             type="button"
             style={pickBtn(tool.picking)}
             onClick={() => store().setCogPicking(true)}
-            title="Pick the centre point"
+            data-tooltip="Pick the centre point"
           >
             {tool.centre && !tool.picking ? "Centre ✓" : "Centre"}
           </button>
@@ -141,7 +141,7 @@ export default function SketchCogOverlay({ sketchMode, selectedId }) {
             gap: 4,
             marginLeft: 8,
           }}
-          title="Make the cog out of plain lines instead. They can be edited one by one, but it is no longer a cog: it can't be re-opened here."
+          data-tooltip="Make the cog out of plain lines instead. They can be edited one by one, but it is no longer a cog: it can't be re-opened here."
         >
           <input
             type="checkbox"
@@ -162,7 +162,7 @@ export default function SketchCogOverlay({ sketchMode, selectedId }) {
         <button
           type="button"
           onClick={() => store().cancelCogTool()}
-          title="Cancel"
+          data-tooltip="Cancel"
           style={barBtn()}
         >
           Cancel
@@ -171,7 +171,7 @@ export default function SketchCogOverlay({ sketchMode, selectedId }) {
           type="button"
           onClick={() => store().confirmCog(selectedId)}
           disabled={!ready}
-          title={
+          data-tooltip={
             ready ? (editing ? "Update this cog" : "Add the cog") : problem
           }
           style={barBtn(true, !ready)}

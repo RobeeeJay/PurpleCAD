@@ -111,7 +111,7 @@ export default function SketchDistanceOverlay({
         : "Distance the constraint holds. Changing it re-solves the sketch and moves the geometry to suit.";
 
   return (
-    <div className="sketch-distance-input-overlay" title={hint}>
+    <div className="sketch-distance-input-overlay" data-tooltip={hint}>
       <span>
         {sketchDistanceInput.cornerResize
           ? sketchDistanceInput.cornerResize.mode === "bevel"
@@ -130,7 +130,8 @@ export default function SketchDistanceOverlay({
       <FormulaInput
         type="text"
         autoFocus
-        title={hint}
+        data-tooltip={hint}
+        aria-label={hint}
         variables={variables}
         // Remount when the target changes (e.g. line-length → parallel-line
         // gap) so the shown default reflects the new measurement.
@@ -399,7 +400,7 @@ export default function SketchDistanceOverlay({
           <button
             type="button"
             onClick={cancelOffset}
-            title="Cancel — discard the offset"
+            data-tooltip="Cancel — discard the offset"
             style={{
               fontSize: 11,
               padding: "3px 10px",
@@ -416,7 +417,7 @@ export default function SketchDistanceOverlay({
           <button
             type="button"
             onClick={confirmOffset}
-            title="Confirm — keep the offset at this distance"
+            data-tooltip="Confirm — keep the offset at this distance"
             style={{
               fontSize: 11,
               padding: "3px 10px",

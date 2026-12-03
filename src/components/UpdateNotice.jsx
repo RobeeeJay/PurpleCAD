@@ -33,7 +33,7 @@ const UpdateNotice = () => {
         <span>PurpleCAD {update.version} is available</span>
         <button
           className="variables-dialog-close"
-          title="Close"
+          data-tooltip="Close"
           onClick={() => s.setAvailableUpdate(null)}
         >
           ×

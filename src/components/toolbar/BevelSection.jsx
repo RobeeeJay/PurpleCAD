@@ -81,28 +81,32 @@ const BevelSection = ({ bare = false }) => {
     <>
       <button
         className={`toolbar-btn ${chamferSelectMode === "chamfer" ? "active" : ""}`}
-        title="Chamfer — select faces/edges, then confirm a distance"
+        data-tooltip="Chamfer — select faces/edges, then confirm a distance"
+        aria-label="Chamfer — select faces/edges, then confirm a distance"
         onClick={() => toggleMode("chamfer")}
       >
         <SvgIcon name="chamfer" size={20} />
       </button>
       <button
         className={`toolbar-btn ${chamferSelectMode === "fillet" ? "active" : ""}`}
-        title="Bevel — select faces/edges, then confirm a radius"
+        data-tooltip="Bevel — select faces/edges, then confirm a radius"
+        aria-label="Bevel — select faces/edges, then confirm a radius"
         onClick={() => toggleMode("fillet")}
       >
         <SvgIcon name="fillet" size={20} />
       </button>
       <button
         className={`toolbar-btn ${pushPullSelectMode ? "active" : ""}`}
-        title="Push/Pull — select faces, then confirm a distance to move them along their normal"
+        data-tooltip="Push/Pull — select faces, then confirm a distance to move them along their normal"
+        aria-label="Push/Pull — select faces, then confirm a distance to move them along their normal"
         onClick={togglePushPull}
       >
         <SvgIcon name="push-pull" size={20} />
       </button>
       <button
         className="toolbar-btn"
-        title="Shell — hollow the selected body to a wall thickness"
+        data-tooltip="Shell — hollow the selected body to a wall thickness"
+        aria-label="Shell — hollow the selected body to a wall thickness"
         disabled={!canShell}
         onClick={openShell}
       >
@@ -110,7 +114,12 @@ const BevelSection = ({ bare = false }) => {
       </button>
       <button
         className="toolbar-btn"
-        title={
+        data-tooltip={
+          canSimplify(selectedBody)
+            ? "Simplify — fewer triangles for the selected mesh body, within a deviation or to a count"
+            : "Simplify — select a mesh body (an import, a split piece, or a modelled body) first"
+        }
+        aria-label={
           canSimplify(selectedBody)
             ? "Simplify — fewer triangles for the selected mesh body, within a deviation or to a count"
             : "Simplify — select a mesh body (an import, a split piece, or a modelled body) first"
@@ -122,7 +131,12 @@ const BevelSection = ({ bare = false }) => {
       </button>
       <button
         className="toolbar-btn"
-        title={
+        data-tooltip={
+          canConvert(selectedBody)
+            ? "Convert to Surfaces — rebuild the selected mesh body as exact planes, cylinders, cones, spheres, tori and oval walls"
+            : "Convert to Surfaces — select a mesh body (an import or a simplified mesh) first"
+        }
+        aria-label={
           canConvert(selectedBody)
             ? "Convert to Surfaces — rebuild the selected mesh body as exact planes, cylinders, cones, spheres, tori and oval walls"
             : "Convert to Surfaces — select a mesh body (an import or a simplified mesh) first"
@@ -134,21 +148,24 @@ const BevelSection = ({ bare = false }) => {
       </button>
       <button
         className={`toolbar-btn ${holeTool ? "active" : ""}`}
-        title="Hole — pick a face then a point, then cut a (optionally threaded) hole"
+        data-tooltip="Hole — pick a face then a point, then cut a (optionally threaded) hole"
+        aria-label="Hole — pick a face then a point, then cut a (optionally threaded) hole"
         onClick={toggleHole}
       >
         <SvgIcon name="hole" size={20} />
       </button>
       <button
         className={`toolbar-btn ${embossTool ? "active" : ""}`}
-        title="Emboss — stamp sketch geometry onto a face as a raised or recessed relief"
+        data-tooltip="Emboss — stamp sketch geometry onto a face as a raised or recessed relief"
+        aria-label="Emboss — stamp sketch geometry onto a face as a raised or recessed relief"
         onClick={toggleEmboss}
       >
         <SvgIcon name="emboss-deboss" size={20} />
       </button>
       <button
         className={`toolbar-btn ${draftTool ? "active" : ""}`}
-        title="Draft — taper faces about a neutral (main) face for moulding/casting"
+        data-tooltip="Draft — taper faces about a neutral (main) face for moulding/casting"
+        aria-label="Draft — taper faces about a neutral (main) face for moulding/casting"
         onClick={toggleDraft}
       >
         <SvgIcon name="draft" size={20} />

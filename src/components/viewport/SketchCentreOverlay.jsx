@@ -93,7 +93,7 @@ export default function SketchCentreOverlay({
             type="button"
             style={pickBtn(tool.picking === "A")}
             onClick={() => store().setCentrePicking("A")}
-            title="Pick the shape to move"
+            data-tooltip="Pick the shape to move"
           >
             {hasA ? "Shape A ✓" : "Shape A"}
           </button>
@@ -101,7 +101,7 @@ export default function SketchCentreOverlay({
             type="button"
             style={{ ...pickBtn(tool.picking === "B"), marginLeft: 6 }}
             onClick={() => store().setCentrePicking("B")}
-            title="Pick the shape to centre it on"
+            data-tooltip="Pick the shape to centre it on"
           >
             {hasB ? "Shape B ✓" : "Shape B"}
           </button>
@@ -111,7 +111,7 @@ export default function SketchCentreOverlay({
         <button
           type="button"
           onClick={() => store().cancelCentreTool()}
-          title="Cancel"
+          data-tooltip="Cancel"
           style={barBtn()}
         >
           Cancel
@@ -120,7 +120,7 @@ export default function SketchCentreOverlay({
           type="button"
           onClick={() => store().confirmCentre(selectedId)}
           disabled={!ready}
-          title={
+          data-tooltip={
             ready
               ? editing
                 ? "Update this centre constraint"

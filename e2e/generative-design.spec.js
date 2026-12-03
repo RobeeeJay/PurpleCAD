@@ -7,6 +7,7 @@
 // body that comes out the far end.
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -78,18 +79,18 @@ test.describe.serial("generative design", () => {
       bodyId,
     );
     await expect(
-      page.getByTitle(/Generative design \(experimental\)/),
+      page.locator(tip(/Generative design \(experimental\)/)),
     ).toBeVisible();
-    await page.getByTitle(/Generative design \(experimental\)/).click();
+    await page.locator(tip(/Generative design \(experimental\)/)).click();
     const bar = page.locator(".sketch-distance-input-overlay");
     await expect(bar).toBeVisible();
     await expect(bar.getByText("Experimental")).toBeVisible();
-    await expect(bar.getByTitle(/no factor of safety/)).toBeVisible();
+    await expect(bar.locator(tip(/no factor of safety/))).toBeVisible();
     await page.evaluate(() => window.__store.getState().cancelOptimiseTool());
   });
 
   test("the toolbar offers it for a selected body", async () => {
-    const button = page.getByTitle(/^Generative design \(experimental\)/);
+    const button = page.locator(tip(/^Generative design \(experimental\)/));
     await expect(button).toBeVisible();
     await expect(button).toBeEnabled();
     await page.evaluate(() => window.__store.getState().selectItem(null));
@@ -103,7 +104,7 @@ test.describe.serial("generative design", () => {
 
   test("carves the body down to a load path and keeps it as a new body", async () => {
     test.setTimeout(600_000);
-    await page.getByTitle(/^Generative design \(experimental\)/).click();
+    await page.locator(tip(/^Generative design \(experimental\)/)).click();
     const bar = page.locator(".sketch-distance-input-overlay");
     await expect(bar).toBeVisible();
 
@@ -139,17 +140,17 @@ test.describe.serial("generative design", () => {
       s.setOptimiseFaceSelection({ itemId: id, faceTris: cap(hi) });
       s.setOptimiseParams({ resolution: 20, iterations: 12, forceN: 400 });
     }, bodyId);
-    await expect(bar.getByTitle(/faces that are HELD/)).not.toContainText(
+    await expect(bar.locator(tip(/faces that are HELD/))).not.toContainText(
       "none",
     );
-    await expect(bar.getByTitle(/force is applied to/)).not.toContainText(
+    await expect(bar.locator(tip(/force is applied to/))).not.toContainText(
       "none",
     );
 
     const before = await page.evaluate(
       () => window.__store.getState().items.length,
     );
-    await page.getByTitle(/^Run the optimisation/).click();
+    await page.locator(tip(/^Run the optimisation/)).click();
     await expect
       .poll(
         () => page.evaluate(() => !!window.__store.getState().optimiseResult),
@@ -220,7 +221,7 @@ test.describe.serial("generative design", () => {
     expect(preview.vertexCount).toBeGreaterThan(20);
 
     // Apply keeps it as a NEW body, leaving the blank alone.
-    await page.getByTitle(/Keep the optimised shape/).click();
+    await page.locator(tip(/Keep the optimised shape/)).click();
     await expect
       .poll(() => page.evaluate(() => window.__store.getState().items.length))
       .toBe(before + 1);
@@ -291,7 +292,7 @@ test.describe.serial("generative design", () => {
       });
     }, bodyId);
 
-    await page.getByTitle(/^Run the optimisation/).click();
+    await page.locator(tip(/^Run the optimisation/)).click();
     // Several distinct shapes arrive before the run is anywhere near done.
     await expect
       .poll(() => page.evaluate(() => window.__frames.length), {
@@ -312,7 +313,7 @@ test.describe.serial("generative design", () => {
     expect(midRun.running).toBe(true);
 
     // Stop keeps what is on screen rather than throwing the run away.
-    await page.getByTitle(/Stop here and keep/).click();
+    await page.locator(tip(/Stop here and keep/)).click();
     const stopped = await page.evaluate(() => {
       window.__unwatch?.();
       const st = window.__store.getState();

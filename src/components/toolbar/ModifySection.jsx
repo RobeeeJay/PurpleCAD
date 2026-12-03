@@ -29,7 +29,8 @@ const ModifySection = ({ bare = false }) => {
   const splitButton = (
     <button
       className="toolbar-btn"
-      title="Split — separate a union back into its original objects"
+      data-tooltip="Split — separate a union back into its original objects"
+      aria-label="Split — separate a union back into its original objects"
       disabled={!canSplit}
       onClick={handleSplit}
     >

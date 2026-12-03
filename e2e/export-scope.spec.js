@@ -4,6 +4,7 @@
 // Driven through the real menu; the download is captured as its Blob.
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 
 let app;
 let page;
@@ -61,7 +62,7 @@ test.afterAll(async () => {
 });
 
 const menuItem = async (label) => {
-  await page.getByTitle("Save / Export").click();
+  await page.locator(tip("Save / Export")).click();
   return page.getByRole("button", { name: label });
 };
 

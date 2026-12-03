@@ -25,7 +25,7 @@ export const Field = ({ label, style, hint, children }) =>
   React.createElement(
     "span",
     {
-      title: hint,
+      "data-tooltip": hint,
       style: {
         display: "inline-flex",
         alignItems: "center",

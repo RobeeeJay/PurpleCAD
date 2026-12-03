@@ -270,19 +270,20 @@ export default function ChamferOverlay() {
         <button
           type="button"
           onClick={() => clearSelectedSubGeometry()}
-          title="Pick geometry — Alt+click faces, Ctrl+click edges (click to clear + re-pick)"
+          data-tooltip="Pick geometry — Alt+click faces, Ctrl+click edges (click to clear + re-pick)"
           style={{ ...pickBtn(!hasSelection), marginRight: 8 }}
         >
           {hasSelection ? `Geometry: ${selCount}` : "Select geometry"}
         </button>
         <span
-          title="Size of the chamfer or fillet on each selected edge. Bigger eats further into the body; larger than the adjacent face and the operation is rejected."
+          data-tooltip="Size of the chamfer or fillet on each selected edge. Bigger eats further into the body; larger than the adjacent face and the operation is rejected."
           style={{ fontSize: 11, color: "#aaa", marginRight: 4 }}
         >
           Distance (mm):
         </span>
         <FormulaInput
-          title="Size of the chamfer or fillet on each selected edge. Bigger eats further into the body; larger than the adjacent face and the operation is rejected."
+          data-tooltip="Size of the chamfer or fillet on each selected edge. Bigger eats further into the body; larger than the adjacent face and the operation is rejected."
+          aria-label="Size of the chamfer or fillet on each selected edge. Bigger eats further into the body; larger than the adjacent face and the operation is rejected."
           variables={variables}
           autoFocus
           value={distanceMm}
@@ -296,13 +297,14 @@ export default function ChamferOverlay() {
         {isChamfer && (
           <>
             <span
-              title="Slope of the chamfer. 45 gives an equal cut on both faces; other angles bias it towards one of them."
+              data-tooltip="Slope of the chamfer. 45 gives an equal cut on both faces; other angles bias it towards one of them."
               style={{ fontSize: 11, color: "#aaa", marginRight: 4 }}
             >
               Angle (°):
             </span>
             <FormulaInput
-              title="Slope of the chamfer. 45 gives an equal cut on both faces; other angles bias it towards one of them."
+              data-tooltip="Slope of the chamfer. 45 gives an equal cut on both faces; other angles bias it towards one of them."
+              aria-label="Slope of the chamfer. 45 gives an equal cut on both faces; other angles bias it towards one of them."
               variables={variables}
               value={angleDeg}
               onChange={(e) => {
@@ -317,7 +319,7 @@ export default function ChamferOverlay() {
         <button
           type="button"
           onClick={cancel}
-          title="Cancel"
+          data-tooltip="Cancel"
           style={{
             fontSize: 11,
             padding: "3px 10px",
@@ -335,7 +337,7 @@ export default function ChamferOverlay() {
           type="button"
           onClick={applyChamfer}
           disabled={!confirmOk}
-          title={
+          data-tooltip={
             confirmOk
               ? `Confirm — apply the ${isChamfer ? "chamfer" : "fillet"}`
               : hasSelection

@@ -396,7 +396,8 @@ const DocumentSection = () => {
     <ToolbarSection label="Document">
       <button
         className="toolbar-btn"
-        title="Projects — manage and switch between projects"
+        data-tooltip="Projects — manage and switch between projects"
+        aria-label="Projects — manage and switch between projects"
         onClick={() => setProjectsDialogOpen(true)}
       >
         <SvgIcon name="projects" size={20} />
@@ -404,7 +405,8 @@ const DocumentSection = () => {
       <button
         ref={saveBtnRef}
         className="toolbar-btn"
-        title="Save / Export"
+        data-tooltip="Save / Export"
+        aria-label="Save / Export"
         onClick={() => setSaveMenuOpen((open) => !open)}
       >
         <SvgIcon name="save" size={20} />
@@ -419,7 +421,7 @@ const DocumentSection = () => {
           >
             <button
               className="toolbar-dropdown-item"
-              title="Save the document as a portable .pcad file"
+              data-tooltip="Save the document as a portable .pcad file"
               onClick={handleSave}
             >
               Save document (.pcad)
@@ -431,14 +433,14 @@ const DocumentSection = () => {
               <Fragment key={fmt}>
                 <button
                   className="toolbar-dropdown-item"
-                  title={`Export every visible body as ${what}`}
+                  data-tooltip={`Export every visible body as ${what}`}
                   onClick={() => handler("scene")}
                 >
                   {`Export scene as ${fmt}`}
                 </button>
                 <button
                   className="toolbar-dropdown-item"
-                  title={
+                  data-tooltip={
                     nSelected
                       ? `Export only the selected ${nSelected === 1 ? "object" : `${nSelected} objects`} as ${what}`
                       : "Select the objects to export first"
@@ -452,7 +454,7 @@ const DocumentSection = () => {
             ))}
             <button
               className="toolbar-dropdown-item"
-              title="Save a PNG screenshot of the viewport"
+              data-tooltip="Save a PNG screenshot of the viewport"
               onClick={handleSaveImage}
             >
               Save image (.png)
@@ -463,7 +465,8 @@ const DocumentSection = () => {
       <button
         ref={importBtnRef}
         className="toolbar-btn"
-        title="Load / Import"
+        data-tooltip="Load / Import"
+        aria-label="Load / Import"
         onClick={() => setImportMenuOpen((open) => !open)}
       >
         <SvgIcon name="open" size={20} />
@@ -478,28 +481,28 @@ const DocumentSection = () => {
           >
             <button
               className="toolbar-dropdown-item"
-              title="Open a saved .pcad document"
+              data-tooltip="Open a saved .pcad document"
               onClick={handleLoadClick}
             >
               Load document (.pcad)
             </button>
             <button
               className="toolbar-dropdown-item"
-              title="Import an STL mesh as a solid body"
+              data-tooltip="Import an STL mesh as a solid body"
               onClick={() => handleImportKind(".stl")}
             >
               Import STL
             </button>
             <button
               className="toolbar-dropdown-item"
-              title="Import a STEP file as a solid body"
+              data-tooltip="Import a STEP file as a solid body"
               onClick={() => handleImportKind(".step,.stp")}
             >
               Import STEP
             </button>
             <button
               className="toolbar-dropdown-item"
-              title={
+              data-tooltip={
                 isSketch
                   ? "Import SVG paths as sketch geometry"
                   : "Select a sketch first — SVG imports into a sketch"
@@ -511,7 +514,7 @@ const DocumentSection = () => {
             </button>
             <button
               className="toolbar-dropdown-item"
-              title={
+              data-tooltip={
                 !isSketch
                   ? "Select a sketch first — an underlay is placed in a sketch"
                   : selectedItem?.underlay
@@ -542,7 +545,8 @@ const DocumentSection = () => {
         )}
       <button
         className="toolbar-btn"
-        title="Variables"
+        data-tooltip="Variables"
+        aria-label="Variables"
         onClick={() => setVariablesDialogOpen(true)}
       >
         <SvgIcon name="variables" size={20} />

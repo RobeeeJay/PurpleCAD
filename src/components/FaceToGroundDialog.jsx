@@ -58,7 +58,7 @@ const FaceToGroundDialog = () => {
             type="button"
             style={pickBtn(tool.picking === "object")}
             onClick={() => toggle("object")}
-            title="Select object — pick the body to lay on the ground"
+            data-tooltip="Select object — pick the body to lay on the ground"
           >
             {body ? `${body.name} ✓` : "Select object"}
           </button>
@@ -72,7 +72,7 @@ const FaceToGroundDialog = () => {
             style={pickBtn(tool.picking === "face", !body)}
             disabled={!body}
             onClick={() => toggle("face")}
-            title={
+            data-tooltip={
               body
                 ? "Select face — pick the face that goes on the ground"
                 : "Select an object first"
@@ -81,14 +81,21 @@ const FaceToGroundDialog = () => {
             {face ? "Face ✓" : "Select face"}
           </button>
         </Field>
-        <button type="button" onClick={cancel} title="Cancel" style={barBtn()}>
+        <button
+          type="button"
+          onClick={cancel}
+          data-tooltip="Cancel"
+          style={barBtn()}
+        >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
           disabled={!face}
-          title={face ? "Lay the body on the face" : "Select a face first"}
+          data-tooltip={
+            face ? "Lay the body on the face" : "Select a face first"
+          }
           style={barBtn(true, !face)}
         >
           Confirm
