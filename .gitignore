@@ -20,3 +20,4 @@ build-spike/
 
 # Fusion designs dumped by the PurpleCAD probe: the owner's own models.
 fusion-exports/
+__pycache__/

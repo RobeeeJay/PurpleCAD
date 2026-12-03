@@ -275,6 +275,49 @@ test.describe.serial("chamfer edit lifecycle", () => {
 // Base rebuilt it with Cut 14's 2 mm fillet, and a 1 mm fillet on Base's
 // corner ran 1 mm on the skirt and 2 mm above it.  Recalculated in the app, the
 // last step's fillet must be the same 1 mm the whole height of the corner.
+// Loads the Pi 3 fixture and recalculates it, returning once a pass has been
+// SEEN to start and has then finished.  The fixture's caches match the default
+// resolution, so loading starts no recalc and the click is the first import of
+// the orchestrator chunk.  The tests used to wait a fixed 500 ms and then poll
+// for idle; when the pass had not started by then the poll passed at once and
+// they measured the fixture's STORED meshes -- a fillet reaching 0.2 up part of
+// the corner and a Base of 47379.0 mm3, the exact numbers both tests failed
+// with, intermittently, in full container runs.
+async function loadAndRecalculate(page) {
+  const doc = JSON.parse(
+    fs.readFileSync("test-files/pi3-base-fillet.pcad", "utf8"),
+  );
+  await page.evaluate((d) => window.__store.getState().loadDocument(d), doc);
+  await expect.poll(() => storeIdle(page), { timeout: 120000 }).toBe(true);
+  await page.evaluate(() => {
+    window.__recalcStartMs = null;
+    const armed = performance.now();
+    const stop = window.__store.subscribe((s) => {
+      if (s.regenProgress == null) return;
+      window.__recalcStartMs = performance.now() - armed;
+      stop();
+    });
+  });
+  await page.locator(tip("Recalculate every step from the beginning")).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__recalcStartMs), {
+      timeout: 60000,
+      message: "Recalculate never started a pass",
+    })
+    .not.toBeNull();
+  const startMs = await page.evaluate(() => window.__recalcStartMs);
+  console.log(
+    `pi3 recalculation started ${Math.round(startMs)} ms after the click`,
+  );
+  await expect.poll(() => storeIdle(page), { timeout: 240000 }).toBe(true);
+}
+
+const storeIdle = (page) =>
+  page.evaluate(() => {
+    const s = window.__store.getState();
+    return s.pendingOperations === 0 && s.regenProgress == null;
+  });
+
 test.describe("a fillet on a union after a later step changed one of its inputs", () => {
   test("runs the whole corner at the size asked for", async () => {
     test.setTimeout(300000);
@@ -282,24 +325,7 @@ test.describe("a fillet on a union after a later step changed one of its inputs"
     try {
       const page = await app.firstWindow();
       await expect(page.locator(".toolbar")).toBeVisible();
-      const doc = JSON.parse(
-        fs.readFileSync("test-files/pi3-base-fillet.pcad", "utf8"),
-      );
-      await page.evaluate(
-        (d) => window.__store.getState().loadDocument(d),
-        doc,
-      );
-      const idle = () =>
-        page.evaluate(() => {
-          const s = window.__store.getState();
-          return s.pendingOperations === 0 && s.regenProgress == null;
-        });
-      await expect.poll(idle, { timeout: 120000 }).toBe(true);
-      await page
-        .locator(tip("Recalculate every step from the beginning"))
-        .click();
-      await page.waitForTimeout(500);
-      await expect.poll(idle, { timeout: 240000 }).toBe(true);
+      await loadAndRecalculate(page);
       // How far the rounding reaches in from Base's +x +z corner, per height.
       const r = await page.evaluate(() => {
         const it = window.__store.getState().items.find((i) => i.id === 15);
@@ -375,25 +401,9 @@ test.describe("a fillet on a union after a later step changed one of its inputs"
     try {
       const page = await app.firstWindow();
       await expect(page.locator(".toolbar")).toBeVisible();
-      const doc = JSON.parse(
-        fs.readFileSync("test-files/pi3-base-fillet.pcad", "utf8"),
-      );
-      await page.evaluate(
-        (d) => window.__store.getState().loadDocument(d),
-        doc,
-      );
-      const idle = () =>
-        page.evaluate(() => {
-          const s = window.__store.getState();
-          return s.pendingOperations === 0 && s.regenProgress == null;
-        });
-      await expect.poll(idle, { timeout: 120000 }).toBe(true);
       // The fixture's stored meshes predate the union fix: rebuild them first.
-      await page
-        .locator(tip("Recalculate every step from the beginning"))
-        .click();
-      await page.waitForTimeout(500);
-      await expect.poll(idle, { timeout: 240000 }).toBe(true);
+      await loadAndRecalculate(page);
+      const idle = () => storeIdle(page);
       const volume = () =>
         page.evaluate(() => {
           const g = window.__store

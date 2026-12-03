@@ -8,6 +8,7 @@ import { ensureOcc } from "../../occ/init.js";
 import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
+import { recalculateTimeline } from "../../regenerateOrchestrator.js";
 
 beforeAll(async () => {
   await ensureOcc();
@@ -73,6 +74,126 @@ describe("executeFusionPlan", () => {
     expect(hi.map((v) => +v.toFixed(3) + 0)).toEqual([20, 10, 5]);
   }, 60000);
 
+  // The rectangle's width as Fusion had it: a dimension driven by a user
+  // parameter, with the sides held horizontal and vertical.  Carried over,
+  // changing the variable must resize the block and keep its fillet.
+  it("keeps a dimension driven by a variable, so the variable still resizes the part", async () => {
+    useStore.getState().newDocument();
+    const probe = blockProbe();
+    probe.userParameters.push({
+      name: "Width",
+      expression: "20 mm",
+      value: 2,
+      unit: "mm",
+    });
+    const sk = probe.timeline[0].entity;
+    const ref = (type, token) => ({
+      type: `adsk::fusion::${type}`,
+      entityToken: token,
+    });
+    sk.constraints = [
+      {
+        type: "adsk::fusion::HorizontalConstraint",
+        line: ref("SketchLine", sk.curves[0].token),
+      },
+      {
+        type: "adsk::fusion::VerticalConstraint",
+        line: ref("SketchLine", sk.curves[1].token),
+      },
+      {
+        type: "adsk::fusion::HorizontalConstraint",
+        line: ref("SketchLine", sk.curves[2].token),
+      },
+      {
+        type: "adsk::fusion::VerticalConstraint",
+        line: ref("SketchLine", sk.curves[3].token),
+      },
+    ];
+    sk.dimensions = [
+      {
+        type: "adsk::fusion::SketchLinearDimension",
+        isDriving: true,
+        orientation: 0,
+        entityOne: ref("SketchPoint", sk.curves[0].start.token),
+        entityTwo: ref("SketchPoint", sk.curves[0].end.token),
+        parameter: { expression: "Width", value: 2 },
+      },
+    ];
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const sketch = useStore.getState().items.find((i) => i.name === "Sketch1");
+    expect(sketch.constraints).toContainEqual(
+      expect.objectContaining({ type: "distance", distance: "Width" }),
+    );
+
+    const vars = useStore.getState().variables;
+    useStore
+      .getState()
+      .setVariables(
+        vars.map((v) => (v.name === "Width" ? { ...v, formula: "30" } : v)),
+      );
+    await recalculateTimeline();
+    const block = useStore.getState().items.find((i) => i.name === "Block");
+    const { volume, lo, hi } = measure(block);
+    expect(+(hi[0] - lo[0]).toFixed(3), "width").toBe(30);
+    expect(+(hi[1] - lo[1]).toFixed(3), "depth").toBe(10);
+    const expected = 30 * 10 * 5 - (4 - Math.PI) * 5;
+    expect(volume, `volume ${volume}, expected ${expected}`).toBeCloseTo(
+      expected,
+      0,
+    );
+  }, 60000);
+
+  // A plate with a corner rounded by a sketch ARC, a hole CUT through it and
+  // a boss JOINED on top, started from the plate's top FACE.  A wrong arc
+  // direction sweeps 270 degrees instead of 90 and changes the plate's area;
+  // a cut or join that missed changes the volume by a whole cylinder.
+  it("cuts, joins from a face and follows a sketch arc", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const plates = useStore
+      .getState()
+      .items.filter((i) => i.name === "Plate" && i.visible !== false);
+    const plate = plates.at(-1);
+    expect(plate.regenerator?.kind).toBe("extrudeUnion");
+    const { volume, lo, hi } = measure(plate);
+    const expected =
+      (200 - 4 + Math.PI) * 5 - Math.PI * 4 * 5 + Math.PI * 2.25 * 3;
+    expect(volume, `volume ${volume}, expected ${expected}`).toBeCloseTo(
+      expected,
+      0,
+    );
+    expect(lo.map((v) => +v.toFixed(3) + 0)).toEqual([0, 0, 0]);
+    expect(hi.map((v) => +v.toFixed(3) + 0)).toEqual([20, 10, 8]);
+  }, 60000);
+
+  // A region with the right area in the wrong place is not Fusion's profile.
+  // The medal's hook band had no region, and the hole inside it was within
+  // 2% of its area, so the hole was extruded as a disc and the import only
+  // failed two steps later.  Moving the plate's hole profile 1 mm sideways
+  // in the dump must stop the import at that extrude, saying why.
+  it("stops at an extrude whose profile matches no region in place", async () => {
+    useStore.getState().newDocument();
+    const plan = planFromProbe(
+      JSON.parse(fs.readFileSync("test-files/fusion-plate-probe.json", "utf8")),
+    );
+    const cut = plan.steps.find((s) => s.name === "Extrude2");
+    cut.profiles[0].centroid = [
+      cut.profiles[0].centroid[0] + 0.1,
+      cut.profiles[0].centroid[1],
+    ];
+    const result = await executeFusionPlan(plan);
+    expect(result.ok).toBe(false);
+    expect(result.notes.at(-1)).toMatch(
+      /^Stopped: Extrude2: no sketch region matches Fusion's profile of 12\.6 mm2; the nearest in area is 12\.6 mm2 with its centre 1\.00 mm away$/,
+    );
+    expect(result.built.map((b) => b.step)).not.toContain("Extrude2");
+  }, 60000);
+
   // The designs this was built for sit in fusion-exports/, which is ignored:
   // they are the owner's own models.  Where one is present, its rebuild is
   // checked against the volume and bounding box Fusion measured.
@@ -106,6 +227,79 @@ describe("executeFusionPlan", () => {
       const fh = fusion.max.map((v) => v * 10);
       lo.forEach((v, k) => expect(v, `min ${k}`).toBeCloseTo(fl[k], 1));
       hi.forEach((v, k) => expect(v, `max ${k}`).toBeCloseTo(fh[k], 1));
+    },
+    120000,
+  );
+
+  // The medal's rim fillet failed in OCC with a walking failure along an
+  // edge of a periodic face spanning more than a full turn; the fillet now
+  // retries on a copy with its closed faces split.  Every step the importer
+  // supports builds, to the end (the lettering needs a version 5 dump).
+  const medal = "fusion-exports/Batchelor Commodore Medal v5-probe.json";
+  it.skipIf(!fs.existsSync(medal))(
+    "rebuilds the medal through all of its fillets",
+    async () => {
+      useStore.getState().newDocument();
+      const probe = JSON.parse(fs.readFileSync(medal, "utf8"));
+      const result = await executeFusionPlan(planFromProbe(probe));
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      const steps = new Set(result.built.map((b) => b.step));
+      for (const name of ["Fillet1", "Fillet3", "Fillet4"])
+        expect(steps.has(name), `built: ${[...steps]}`).toBe(true);
+    },
+    300000,
+  );
+
+  // The stand's right half is held symmetric to its left in Fusion, and
+  // `d5` sets the left half of the slot from ItemWidth.  With the right half
+  // a mirror copy, a wider item widens the slot on both sides of the centre
+  // line; before, the left half stretched over the right and nothing widened.
+  it.skipIf(!fs.existsSync(stand))(
+    "widens the stand's slot on both sides when ItemWidth grows",
+    async () => {
+      useStore.getState().newDocument();
+      const probe = JSON.parse(fs.readFileSync(stand, "utf8"));
+      const result = await executeFusionPlan(planFromProbe(probe));
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      const before = measure(
+        useStore.getState().items.find((i) => i.name === "Stand"),
+      );
+      const vars = useStore.getState().variables;
+      useStore
+        .getState()
+        .setVariables(
+          vars.map((v) =>
+            v.name === "ItemWidth" ? { ...v, formula: "31.1" } : v,
+          ),
+        );
+      await recalculateTimeline();
+      const sketch = useStore
+        .getState()
+        .items.find((i) => i.name === "Sketch1");
+      const mirrors = sketch.constraints.filter((c) => c.type === "mirror");
+      expect(mirrors.length, "mirror copies").toBeGreaterThan(0);
+      // Every copy is still its original's reflection, and the slot walls
+      // (the two vertical lines below the top) are 10 mm further apart.
+      const walls = sketch.shapes
+        .filter(
+          (s) =>
+            s.type === "line" &&
+            !s.dashed &&
+            Math.abs(s.x1 - s.x2) < 1e-5 && // solver noise, ~1e-6 once mirrored
+            Math.min(s.y1, s.y2) < -1,
+        )
+        .map((s) => s.x1)
+        .sort((a, b) => a - b);
+      expect(walls.length, `walls ${walls}`).toBe(2);
+      expect((walls[1] - walls[0]) * 10, "slot width").toBeCloseTo(
+        21.7 + 10,
+        3,
+      );
+      const after = measure(
+        useStore.getState().items.find((i) => i.name === "Stand"),
+      );
+      const width = (m) => m.hi[0] - m.lo[0];
+      expect(width(after) - width(before), "stand width").toBeCloseTo(10, 2);
     },
     120000,
   );

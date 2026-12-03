@@ -1,0 +1,283 @@
+import { describe, it, expect } from "vitest";
+import fs from "fs";
+import { planFromProbe, fusionDesignName } from "../plan.js";
+
+const read = (name) =>
+  JSON.parse(fs.readFileSync(`test-files/${name}`, "utf8"));
+
+// An imported design opens as a project of its own, named as it is in Fusion.
+// The probe records that name; a dump from before it, or a hand-made one,
+// falls back to the file's name without the "-probe" the script adds.
+describe("fusionDesignName", () => {
+  it("takes Fusion's name for the design, else the dump's file name", () => {
+    expect(
+      fusionDesignName({ document: "Coaster Holder v5" }, "x-probe.json"),
+    ).toBe("Coaster Holder v5");
+    expect(fusionDesignName({}, "Block-probe.json")).toBe("Block");
+    expect(fusionDesignName({}, "plate.JSON")).toBe("plate");
+    expect(fusionDesignName({})).toBe("Fusion design");
+  });
+});
+
+describe("planFromProbe", () => {
+  // Fusion's up axis is a preference the design doesn't carry; a version 3
+  // probe records it, and getting it wrong lays the part on its side.
+  it("takes the up axis from the probe unless told", () => {
+    const probe = read("fusion-block-probe.json");
+    const sketchRot = (p, opts) =>
+      planFromProbe(p, opts).steps.find((s) => s.kind === "sketch").rotation;
+    const zUp = sketchRot(probe);
+    expect(zUp.x).toBeCloseTo(-Math.PI / 2, 12);
+    expect(sketchRot({ ...probe, upPreference: "Y" }).x).toBeCloseTo(0, 12);
+    expect(sketchRot({ ...probe, upPreference: "Y" }, { up: "Z" })).toEqual(
+      zUp,
+    );
+  });
+
+  // The constraints must keep the sketch where Fusion solved it.  One that
+  // would move it (here a width formula that disagrees with the geometry)
+  // drops them all, rather than import a sketch that isn't Fusion's.
+  it("leaves out constraints that would move the sketch", () => {
+    const probe = read("fusion-block-probe.json");
+    probe.userParameters.push({ name: "Width", expression: "25 mm" });
+    const sk = probe.timeline[0].entity;
+    const point = (p) => ({
+      type: "adsk::fusion::SketchPoint",
+      entityToken: p.token,
+    });
+    sk.dimensions = [
+      {
+        type: "adsk::fusion::SketchLinearDimension",
+        isDriving: true,
+        orientation: 0,
+        entityOne: point(sk.curves[0].start),
+        entityTwo: point(sk.curves[0].end),
+        parameter: { expression: "Width", value: 2.5 },
+      },
+    ];
+    const plan = planFromProbe(probe);
+    expect(plan.steps[0].constraints).toEqual([]);
+    expect(plan.report.join("\n")).toMatch(
+      /Sketch1: its constraints were left out, because they moved the sketch/,
+    );
+    // At the geometry's own 20 mm, the same dimension is kept.
+    probe.userParameters.at(-1).expression = "20 mm";
+    expect(planFromProbe(probe).steps[0].constraints).toContainEqual(
+      expect.objectContaining({ type: "distance", distance: "Width" }),
+    );
+  });
+
+  // Fusion's symmetry constraint pairs single points; PurpleCAD's mirror
+  // copies whole shapes.  A line and an arc held symmetric end for end about
+  // a centre line become mirror copies.  Both copies run the other way from
+  // their originals (a reflection reverses an arc's sweep, and Fusion drew
+  // the line from the far end), so the ends must be matched by position.
+  it("turns curves held symmetric about a line into mirror copies", () => {
+    const pt = (x, y) => ({ token: `${x},${y}`, xyz: [x, y, 0] });
+    const line = (a, b, construction = false) => ({
+      type: "adsk::fusion::SketchLine",
+      token: `${a.token}-${b.token}`,
+      construction,
+      start: a,
+      end: b,
+    });
+    const arc = (c, r, a0, a1) => ({
+      type: "adsk::fusion::SketchArc",
+      token: `arc@${c.token}:${a0}`,
+      construction: false,
+      center: c,
+      radius: r,
+      start: pt(c.xyz[0] + r * Math.cos(a0), c.xyz[1] + r * Math.sin(a0)),
+      end: pt(c.xyz[0] + r * Math.cos(a1), c.xyz[1] + r * Math.sin(a1)),
+    });
+    const ref = (p) => ({
+      type: "adsk::fusion::SketchPoint",
+      entityToken: p.token,
+    });
+    const axis = line(pt(1, 0), pt(1, 1), true);
+    const a = line(pt(0.25, 0), pt(0.75, 0.5));
+    const b = line(pt(1.25, 0.5), pt(1.75, 0)); // a reflected, drawn reversed
+    const c = arc(pt(0.5, 0.75), 0.25, 0, Math.PI / 2);
+    // c reflected about x = 1: Fusion's arcs run counter-clockwise, so the
+    // reflection starts at the image of c's END.
+    const d = arc(pt(1.5, 0.75), 0.25, Math.PI / 2, Math.PI);
+    const sym = (p, q) => ({
+      type: "adsk::fusion::SymmetryConstraint",
+      entityOne: ref(p),
+      entityTwo: ref(q),
+      symmetryLine: {
+        type: "adsk::fusion::SketchLine",
+        entityToken: axis.token,
+      },
+    });
+    const probe = read("fusion-block-probe.json");
+    probe.timeline = [probe.timeline[0]];
+    const sk = probe.timeline[0].entity;
+    sk.curves = [axis, a, c, b, d];
+    sk.constraints = [
+      sym(a.start, b.end),
+      sym(a.end, b.start),
+      sym(c.start, d.end),
+      sym(c.end, d.start),
+    ];
+    sk.dimensions = [];
+    const step = planFromProbe(probe).steps[0];
+    expect(step.constraints.filter((k) => k.type === "mirror")).toEqual([
+      { type: "mirror", shapeIdx: 3, origIdx: 1, lineIdx: 0 },
+      { type: "mirror", shapeIdx: 4, origIdx: 2, lineIdx: 0 },
+    ]);
+    // Each copy is exactly the reflection PurpleCAD's mirror would make, so
+    // nothing jumps the first time the sketch is solved.
+    expect(step.shapes[3].x1).toBeCloseTo(1.75, 12);
+    expect(step.shapes[3].x2).toBeCloseTo(1.25, 12);
+    expect(step.shapes[4].cx).toBeCloseTo(1.5, 12);
+
+    // A "copy" that isn't the reflection is built from its own values and
+    // its symmetry is reported as left out.
+    b.start.xyz = [1.26, 0.5, 0];
+    const plan = planFromProbe(probe);
+    expect(
+      plan.steps[0].constraints.filter((k) => k.type === "mirror"),
+    ).toEqual([{ type: "mirror", shapeIdx: 4, origIdx: 2, lineIdx: 0 }]);
+    expect(plan.steps[0].shapes[3].x1).toBe(1.26);
+    expect(plan.report.join("\n")).toMatch(/Symmetry x2/);
+  });
+
+  // A Fusion canvas is a picture on a plane; PurpleCAD's nearest thing is a
+  // sketch's underlay, which shows while that sketch is being edited.  A
+  // canvas turned 30 degrees on the block's sketch plane must land on that
+  // sketch, centred where Fusion draws it, at its size and angle.
+  const PNG =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const canvasEntry = (u, v, m, extra = {}) => ({
+    name: "Photo",
+    entityType: "adsk::fusion::Canvas",
+    entity: {
+      type: "adsk::fusion::Canvas",
+      name: "Photo",
+      opacity: 40,
+      imageData: PNG,
+      plane: {
+        origin: { array: [0, 0, 0] },
+        uDirection: { array: u },
+        vDirection: { array: v },
+      },
+      transform: { type: "adsk::core::Matrix2D", array: [...m, 0, 0, 1] },
+      ...extra,
+    },
+  });
+
+  it("puts a canvas under the sketch on its plane", () => {
+    const probe = read("fusion-block-probe.json");
+    const t = Math.PI / 6;
+    const [w, h] = [4, 3];
+    const m = [
+      w * Math.cos(t),
+      -h * Math.sin(t),
+      1,
+      w * Math.sin(t),
+      h * Math.cos(t),
+      2,
+    ];
+    probe.timeline.unshift(canvasEntry([1, 0, 0], [0, 1, 0], m));
+    const plan = planFromProbe(probe);
+    const sketch = plan.steps.find((s) => s.kind === "sketch");
+    const u = sketch.underlay;
+    expect(u.dataUrl).toBe(PNG);
+    expect(u.widthMm).toBeCloseTo(40, 9);
+    expect(u.imageAspect).toBeCloseTo(0.75, 9);
+    expect(u.rotationDeg).toBeCloseTo(30, 9);
+    expect(u.opacity).toBe(0.4);
+    // The picture's centre: its corner (1, 2) plus half of each edge.
+    expect(u.offsetX).toBeCloseTo(1 + (m[0] + m[1]) / 2, 9);
+    expect(u.offsetY).toBeCloseTo(2 + (m[3] + m[4]) / 2, 9);
+    expect(plan.report).toContain("Photo: the underlay of Sketch1");
+  });
+
+  // An underlay turns and scales but can't flip.  Seen from the sketch's
+  // side, a canvas whose plane faces the other way reads mirrored, so it gets
+  // an empty sketch of its own, framed on the picture, where it was in the
+  // timeline.
+  it("gives a canvas its own sketch when no sketch sees it the right way round", () => {
+    const probe = read("fusion-block-probe.json");
+    probe.timeline.unshift(
+      canvasEntry([0, 1, 0], [1, 0, 0], [4, 0, 0, 0, 3, 0]),
+    );
+    const plan = planFromProbe(probe);
+    const [own, block] = plan.steps;
+    expect(block.underlay).toBeUndefined();
+    expect(own).toMatchObject({ kind: "sketch", name: "Photo", shapes: [] });
+    expect(own.underlay).toMatchObject({
+      offsetX: 0,
+      offsetY: 0,
+      rotationDeg: 0,
+    });
+    expect(own.underlay.widthMm).toBeCloseTo(40, 9);
+    // Centred on the picture: Fusion (1.5, 2, 0), Z up, is scene (1.5, 0, -2).
+    expect(own.position.x).toBeCloseTo(1.5, 9);
+    expect(own.position.y).toBeCloseTo(0, 9);
+    expect(own.position.z).toBeCloseTo(-2, 9);
+    expect(plan.report.join("\n")).toMatch(/left off Sketch1.*mirrored/);
+  });
+
+  // A probe before version 4 has only the path of Fusion's temporary copy.
+  it("says when a canvas's picture isn't in the dump", () => {
+    const probe = read("fusion-block-probe.json");
+    probe.timeline.unshift(
+      canvasEntry([1, 0, 0], [0, 1, 0], [4, 0, 0, 0, 3, 0], {
+        imageData: undefined,
+        imageFilename: "/tmp/gone.jpg",
+      }),
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.some((s) => s.underlay)).toBe(false);
+    expect(plan.report).toContain(
+      "Photo: the picture isn't in this dump; version 4 of the probe includes it",
+    );
+  });
+
+  // Before version 5 the probe wrote at most 25 items of any list.  A medal's
+  // lettering, one extrude of 33 profiles, came across as 25 and 8 letters
+  // were silently never cut (138.7 mm3 of the body).  A list the dump says
+  // holds more than it lists must stop that step, not build part of it.
+  it("refuses an extrude or fillet whose list the probe cut short", () => {
+    const plate = read("fusion-plate-probe.json");
+    const cut = plate.timeline.find((e) => e.name === "Extrude2");
+    cut.entity.profile.count = 2;
+    const plan = planFromProbe(plate);
+    expect(plan.steps.find((s) => s.name === "Extrude2")).toBeUndefined();
+    expect(plan.report).toContain(
+      "Extrude2: not imported yet, because the dump lists only 1 of its 2 profiles; version 5 of the probe writes them all",
+    );
+
+    const block = read("fusion-block-probe.json");
+    const fillet = block.timeline.find((e) =>
+      e.entityType.endsWith("FilletFeature"),
+    );
+    fillet.inputs.edgeSets.items[0].edges.count = 30;
+    const blockPlan = planFromProbe(block);
+    expect(blockPlan.steps.some((s) => s.kind === "fillet")).toBe(false);
+    expect(blockPlan.report.join("\n")).toMatch(
+      /edge set 1 not imported, because the dump lists only 1 of its 30 edges and faces/,
+    );
+  });
+
+  // participantBodies (probe version 3) names the bodies a cut works on;
+  // the bodies reported afterwards are only the fallback.
+  it("cuts the bodies Fusion was told to cut", () => {
+    const probe = read("fusion-plate-probe.json");
+    const cut = probe.timeline.find((e) => e.name === "Extrude2");
+    cut.inputs = {
+      participantBodies: [{ type: "adsk::fusion::BRepBody", name: "Other" }],
+    };
+    const plan = planFromProbe(probe);
+    expect(plan.steps.find((s) => s.name === "Extrude2")).toBeUndefined();
+    expect(plan.report).toContain(
+      "Extrude2: not imported yet, because its body Other was not imported",
+    );
+    cut.inputs = { participantBodies: [] };
+    expect(
+      planFromProbe(probe).steps.find((s) => s.name === "Extrude2").targets,
+    ).toEqual(["Plate"]);
+  });
+});

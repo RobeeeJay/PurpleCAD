@@ -7,7 +7,17 @@ Version 2 steps the timeline marker to each feature in turn (and puts it back
 at the end), because Fusion only reports a feature's inputs -- the edges a
 fillet takes, a combine's bodies -- with the timeline rolled back to it.  It
 also writes a STEP file of the finished design beside the JSON.
+
+Version 3 unpacks plain lists (an extrude's participantBodies came back as an
+unreadable vector) and records which axis Fusion is set to treat as up.
+
+Version 4 embeds each canvas's picture as a data URL.  Fusion keeps it only as
+a temporary file while the design is open, so the path alone is no use later.
+
+Version 5 writes every profile and body in a list, not the first 25: a medal's
+lettering is one extrude of 33 profiles, and 8 of its letters went missing.
 """
+import base64
 import json
 import os
 import traceback
@@ -15,7 +25,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 2
+VERSION = 5
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -176,6 +186,21 @@ def edge(e):
     return out
 
 
+# How many items of a list to write, from what the first one is.  Profiles and
+# bodies are what the importer rebuilds from, so all of them; a fillet's edge
+# set can be a whole rim; anything else is detail, capped.
+def list_limit(first):
+    try:
+        kind = kind_of(downcast(first))
+    except Exception:
+        return MAX_ITEMS
+    if kind in ("Profile", "BRepBody"):
+        return None
+    if kind == "BRepEdge":
+        return MAX_EDGES
+    return MAX_ITEMS
+
+
 def is_collection(v):
     try:
         return isinstance(v.count, int) and callable(getattr(v, "item", None))
@@ -187,9 +212,17 @@ def value(v, depth):
     if v is None or isinstance(v, (bool, int, float, str)):
         return v
     if isinstance(v, (list, tuple)):
-        return [value(x, depth) for x in v[:MAX_ITEMS]]
+        limit = list_limit(v[0]) if len(v) else MAX_ITEMS
+        return [value(x, depth) for x in v[:limit]]
     if not isinstance(getattr(v, "objectType", None), str):
-        return repr(v)
+        # Some properties return a plain vector (participantBodies), not a
+        # collection with count and item.
+        try:
+            items = list(v)
+            limit = list_limit(items[0]) if items else MAX_ITEMS
+            return [value(x, depth) for x in items[:limit]]
+        except TypeError:
+            return repr(v)
     v = downcast(v)
     kind = kind_of(v)
     if kind in VECTORISH:
@@ -207,8 +240,9 @@ def value(v, depth):
         return ref(v)
     if is_collection(v):
         n = v.count
-        # A fillet's edge set can be a whole rim; keep every edge of it.
-        limit = MAX_EDGES if "Edge" in kind else MAX_ITEMS
+        limit = list_limit(v.item(0)) if n else MAX_ITEMS
+        if limit is None:
+            limit = n
         return {
             "type": v.objectType,
             "count": n,
@@ -332,6 +366,23 @@ def roll(o, before):
     return downcast(o.entity)
 
 
+IMAGE_TYPES = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".bmp": "image/bmp", ".gif": "image/gif", ".tif": "image/tiff",
+    ".tiff": "image/tiff", ".webp": "image/webp",
+}
+
+
+def canvas_image(canvas):
+    path = canvas.imageFilename
+    ext = os.path.splitext(path)[1].lower()
+    with open(path, "rb") as f:
+        data = base64.b64encode(f.read()).decode("ascii")
+    return "data:{};base64,{}".format(
+        IMAGE_TYPES.get(ext, "application/octet-stream"), data
+    )
+
+
 def timeline(design):
     items = []
     tl = design.timeline
@@ -364,6 +415,9 @@ def timeline(design):
                 entry["entityType"] = e.objectType
                 if e.objectType == "adsk::fusion::Sketch":
                     entry["entity"] = sketch(e)
+                elif e.objectType == "adsk::fusion::Canvas":
+                    entry["entity"] = reflect(e, 0)
+                    attempt(entry["entity"], "imageData", lambda: canvas_image(e))
                 else:
                     after = reflect(e, 0)
                     entry["entity"] = after
@@ -423,6 +477,14 @@ def export_step(design, path):
     return os.path.basename(path)
 
 
+def up_preference(app):
+    # The user's CURRENT preference, which a design made before it changed
+    # may not follow; the importer uses it only when not told otherwise.
+    orientation = app.preferences.generalPreferences.defaultModelingOrientation
+    z_up = adsk.core.DefaultModelingOrientations.ZUpModelingOrientation
+    return "Z" if orientation == z_up else "Y"
+
+
 def run(context):
     ui = None
     try:
@@ -452,6 +514,7 @@ def run(context):
             "components": [c.name for c in each(design.allComponents)],
             "occurrences": occurrences(design),
         }
+        attempt(data, "upPreference", lambda: up_preference(app))
         # A direct-modelling design has no timeline to read.
         if design.designType == adsk.fusion.DesignTypes.ParametricDesignType:
             data["timeline"] = timeline(design)

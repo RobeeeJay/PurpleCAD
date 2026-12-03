@@ -60,6 +60,15 @@ genuine wedge worth chasing, not a slow machine. The variance predates the
 budget change (it fails the same way at 3e4ea95) and is unexplained; it is a
 question about the recalc path, not about the test.
 
+A test that triggers a recalculation must wait until it has SEEN one start
+(subscribe to the store for a non-null `regenProgress`), never a fixed sleep
+followed by an idle poll. The Recalculate button imports the orchestrator chunk
+first, and the pass started 2.6-4.0 s after the click in full container runs;
+a 500 ms sleep let the idle poll pass before it began, and the pi3 fillet tests
+measured the fixture's SAVED meshes -- failing intermittently with the same
+numbers every time, which looked like a fillet race for weeks
+(`chamfer-edit-flow.spec.js#loadAndRecalculate`).
+
 The failure-screenshot fixture (`e2e/fixtures.js`) takes its screenshot with a
 TIMEOUT. A test that fails because a recalculation never settled leaves the
 renderer busy in a native call, and `page.screenshot()` then never returns --
@@ -679,6 +688,13 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   checked "some triangles came back" passed on the broken result
   (`hollowChamferRepro`); check the mesh is closed -- every welded edge shared
   by exactly two triangles -- as `cogBevel.test.js` does.
+  **A fillet can fail walking along an edge of a periodic face wider than a
+  full turn.** A union that merges two coaxial walls (a Fusion medal's rim:
+  ring wall plus backing disc) left one cylindrical face spanning 0 to 7.67
+  rad, and MakeFillet reported WalkingFailure on its rim edge at any radius.
+  `FilletShape` now retries on a copy split by `ShapeUpgrade_ShapeDivideClosed`,
+  which fixed the medal -- but a hook built to the same pattern still fails
+  with and without it, so it is a fallback, not an explanation.
   BRepCheck is not enough on its own: at 0.4 mm the cog passes it yet its top
   face meshes with a patch missing on every tooth (240 open edges, identical
   at every mesher setting tried), and the stricter `BRepAlgoAPI_Check` flags
@@ -1403,7 +1419,12 @@ sources are picked) that reuses the creation UI.
   (`lineEndsOnLine`, a T-junction). Crossings alone used to be the rule, so a
   line drawn from one side of a rectangle to the other, ending on both, made
   no region: a cabinet panel's 0.2-wide strip couldn't be picked to extrude.
-  A line ending on a circle or arc still doesn't split it. And a loop inside
+  Circles and ARCS are divided the same way: where a line, circle or arc
+  crosses them and where one ENDS on them, and an arc ending partway along a
+  line divides the line as a T. Until then arcs were never divided at all and
+  a line ending exactly on a circle didn't divide it, so a Fusion medal's hook
+  (a leg crossing an arc over a hole) had no region; the import's area-only
+  match then extruded the hole as a disc instead. And a loop inside
   another is its HOLE only when strictly inside: the parts either side of
   such a line touch the outline they tile, and as holes they left the outer
   loop a region of no area that OCC built into a broken prism -- fused with

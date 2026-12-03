@@ -1,4 +1,5 @@
 #include "occ_core.h"
+#include <ShapeUpgrade_ShapeDivideClosed.hxx>
 #include <ShapeFix_Shape.hxx>
 
 namespace occ {
@@ -361,7 +362,26 @@ Val FilletShape(Js& js) {
         u.Build();
         unified = u.Shape();
       } catch (...) { /* keep the original if unify throws */ }
-      result = attempt(unified);
+      try {
+        result = attempt(unified);
+      } catch (const InvalidBevel&) {
+        throw;
+      } catch (const std::exception&) {
+        // Then on a copy with its closed faces split in two.  A union that
+        // merges two coaxial walls into one periodic face can leave its
+        // parameter range wider than a full turn (a medal's rim: 0 to 7.67
+        // rad), and MakeFillet's walk along an edge of it failed
+        // (StripeStatus WalkingFailure) at any radius.  Split, the medal's
+        // fillet builds.  It is NOT a general cure: a hook built to the same
+        // pattern failed the same way with and without the split, so the
+        // cause is not fully understood.  ShapeFix_Shape and a faces-only
+        // unify didn't help either.  RequireValidBevel still judges the
+        // result, so the retry can only turn a refusal into a valid body.
+        ShapeUpgrade_ShapeDivideClosed divide(shape);
+        divide.SetNbSplitPoints(1);
+        divide.Perform();
+        result = attempt(divide.Result());
+      }
     }
     if (result.IsNull()) return js.makeNumber(0);
     return js.makeNumber(StoreShape(result));

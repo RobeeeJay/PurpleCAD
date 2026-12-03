@@ -56,8 +56,14 @@ test.describe.serial("Fusion import", () => {
     pcadFile = (await exportPartPcad(page, testInfo, "fusion-block")).file;
   });
 
-  test("imports through the Load / Import menu and reports what it built", async () => {
+  // Like a .pcad, a design imported from the menu opens as a new project,
+  // named after it, and leaves the project that was open alone.
+  test("imports through the Load / Import menu into a new project named after the design", async () => {
     await call("document.new", { discardCurrent: true });
+    const before = await page.evaluate(() => {
+      const s = window.__store.getState();
+      return { id: s.activeProjectId, count: s.projects.length };
+    });
     const report = new Promise((resolve) =>
       page.once("dialog", async (d) => {
         resolve(d.message());
@@ -79,6 +85,88 @@ test.describe.serial("Fusion import", () => {
       window.__store.getState().items.map((i) => i.name),
     );
     expect(names).toEqual(["Sketch1", "Block"]);
+    const after = await page.evaluate(() => {
+      const s = window.__store.getState();
+      return {
+        id: s.activeProjectId,
+        count: s.projects.length,
+        name: s.projects.find((p) => p.id === s.activeProjectId)?.name,
+      };
+    });
+    expect(after.id).not.toBe(before.id);
+    expect(after.count).toBe(before.count + 1);
+    // The fixture predates the recorded name, so the file name is used.
+    expect(after.name).toBe("Block");
+  });
+
+  test("cuts a hole, joins a boss from the top face and follows an arc", async () => {
+    await call("document.new", { discardCurrent: true });
+    const plate = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const r = await call("document.importFusion", { probe: plate });
+    expect(r.ok, JSON.stringify(r.error)).toBe(true);
+    expect(r.result.ok, r.result.notes.join("\n")).toBe(true);
+    const body = r.result.bodies.filter((b) => b.name === "Plate").at(-1);
+    const expected =
+      (200 - 4 + Math.PI) * 5 - Math.PI * 4 * 5 + Math.PI * 2.25 * 3;
+    expect(
+      Math.abs(body.volumeMm3 - expected),
+      `volume ${body.volumeMm3}, expected ${expected.toFixed(3)}`,
+    ).toBeLessThan(0.5);
+    expect(body.bboxMm.max).toEqual([20, 10, 8]);
+  });
+
+  // A Fusion canvas (probe version 4 embeds its picture) becomes the
+  // underlay of the sketch on its plane, placed and sized as Fusion drew it.
+  test("brings a canvas across as the underlay of the sketch on its plane", async ({}, testInfo) => {
+    await call("document.new", { discardCurrent: true });
+    const withCanvas = JSON.parse(probe);
+    const png = `data:image/png;base64,${fs.readFileSync("test-files/fusion-canvas.png").toString("base64")}`;
+    withCanvas.timeline.unshift({
+      name: "Photo",
+      entityType: "adsk::fusion::Canvas",
+      entity: {
+        type: "adsk::fusion::Canvas",
+        name: "Photo",
+        opacity: 60,
+        imageData: png,
+        plane: {
+          origin: { array: [0, 0, 0] },
+          uDirection: { array: [1, 0, 0] },
+          vDirection: { array: [0, 1, 0] },
+        },
+        // 3 x 1.5 cm, its corner at (-0.5, -0.25): centred on the block.
+        transform: { array: [3, 0, -0.5, 0, 1.5, -0.25, 0, 0, 1] },
+      },
+    });
+    const r = await call("document.importFusion", { probe: withCanvas });
+    expect(r.ok, JSON.stringify(r.error)).toBe(true);
+    expect(r.result.ok, r.result.notes.join("\n")).toBe(true);
+    const underlay = await page.evaluate(
+      () =>
+        window.__store.getState().items.find((i) => i.name === "Sketch1")
+          .underlay,
+    );
+    expect(underlay.dataUrl).toBe(png);
+    expect(underlay.widthMm).toBeCloseTo(30, 9);
+    expect(underlay.offsetX).toBeCloseTo(1, 9);
+    expect(underlay.offsetY).toBeCloseTo(0.5, 9);
+    expect(underlay.opacity).toBe(0.6);
+    // For looking at: the picture under the block's outline.
+    await page.evaluate(() => {
+      const s = window.__store.getState();
+      s.selectItem(s.items.find((i) => i.name === "Sketch1").id);
+    });
+    await page.waitForTimeout(1500);
+    // Saved under test-results/, the only folder the container hands back.
+    const shot = testInfo.outputPath("canvas-underlay.png");
+    await page.screenshot({ path: shot, timeout: 10000 });
+    await testInfo.attach("canvas-underlay", {
+      path: shot,
+      contentType: "image/png",
+    });
+    await page.evaluate(() => window.__store.getState().selectItem(null));
   });
 
   test("the saved part reopens", async () => {
