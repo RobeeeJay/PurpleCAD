@@ -60,6 +60,15 @@ genuine wedge worth chasing, not a slow machine. The variance predates the
 budget change (it fails the same way at 3e4ea95) and is unexplained; it is a
 question about the recalc path, not about the test.
 
+A test that triggers a recalculation must wait until it has SEEN one start
+(subscribe to the store for a non-null `regenProgress`), never a fixed sleep
+followed by an idle poll. The Recalculate button imports the orchestrator chunk
+first, and the pass started 2.6-4.0 s after the click in full container runs;
+a 500 ms sleep let the idle poll pass before it began, and the pi3 fillet tests
+measured the fixture's SAVED meshes -- failing intermittently with the same
+numbers every time, which looked like a fillet race for weeks
+(`chamfer-edit-flow.spec.js#loadAndRecalculate`).
+
 The failure-screenshot fixture (`e2e/fixtures.js`) takes its screenshot with a
 TIMEOUT. A test that fails because a recalculation never settled leaves the
 renderer busy in a native call, and `page.screenshot()` then never returns --
