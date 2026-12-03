@@ -78,7 +78,7 @@ Changing `ItemWidth` from 21.1 to 31.1 mm now does what it does in Fusion. The s
 - **Earlier versions of this doc said** that changing `ItemWidth` on the stand stretched the left half over the right and didn't widen the slot. That was true while symmetry was dropped, and it's why the import now maps symmetry to mirror copies.
 - **Splines don't move.** PurpleCAD's solver holds a bezier's points fixed, so a spline keeps its shape while the lines around it follow their variables.
 - **Ellipses and text are left out** of sketches, and listed.
-- **A curve that ends partway along another isn't a junction in PurpleCAD** unless both are lines. Fusion splits a circle where a line ends on it, and a line where an arc ends on it; PurpleCAD's region finder doesn't, so a profile bounded that way has no region. The medal's hook is one, and the import stops at Extrude12 with "no sketch region matches Fusion's profile". That's a region-finder change, not an importer one.
+- **The medal stops at its third fillet.** Its hook used to have no region at all: PurpleCAD's region finder never divided an arc, so the hook's leg crossing the arc over its hole closed nothing. The region finder now divides circles and arcs wherever a curve crosses or ends on them, the hook comes in at its full height (36.31 mm against Fusion's 36.32, the difference being the mesh's facets), and four of Fillet3's six edges fillet. The other two are the rim's bottom edge, the long piece round the medal and the short piece showing inside the hook's hole. The long one fails even at 0.1 mm, so it isn't the radius; the short one takes 0.1 mm but not Fusion's 0.4 mm. Why isn't known yet.
 - **Two-sided, symmetric, thin, tapered and to-object extrudes** are reported and skipped, and so is anything that depends on them.
 - **Which bodies a join or cut works on** comes from `participantBodies`, which a version 2 probe couldn't read (Fusion returns it as a plain list, and only version 3 unpacks it). When it's empty, which in Fusion means "whatever the extrude meets", or the dump is version 2, the importer takes the bodies Fusion reports afterwards. Whether those ever differ from what Fusion actually cut isn't known yet.
 - **No revolve, chamfer, move, copy, combine, shell, pattern or hole** yet.
@@ -91,7 +91,7 @@ Changing `ItemWidth` from 21.1 to 31.1 mm now does what it does in Fusion. The s
 
 The order is set by the sample designs: what blocks the most real steps goes first.
 
-1. **Junctions where a curve ends on another**, in the region finder. This is what stops the medal.
+1. **The medal's rim fillet**, above. Nothing is known about it yet beyond what fails.
 2. **Chamfer, move, copy and combine**, which finish the coaster holder.
 3. **Splines the solver can move.** The stand's splines come across fine because they're only ever moved by the mirror, but a spline with a dimension on it stays put. A two-way symmetry constraint in the solver would also bring across the point pairs that aren't whole curves; nothing in the sample designs needs it yet.
 4. **Revolve**, for the chess pieces that aren't meshes.

@@ -11,6 +11,95 @@ export function normalizeAngle(a) {
   return a < 0 ? a + 2 * Math.PI : a;
 }
 
+// Where an angle falls along an arc's sweep: 0 at its start, 1 at its end,
+// or null off the arc.  `eps` (radians) lets a point a hair past either end
+// count as on it.  A PurpleCAD arc sweeps from startAngle to endAngle in
+// either direction.
+export function arcSweepParam(arc, angle, eps) {
+  const d = arc.endAngle - arc.startAngle;
+  const span = Math.abs(d);
+  if (span < 1e-12) return null;
+  let off = normalizeAngle(
+    d > 0 ? angle - arc.startAngle : arc.startAngle - angle,
+  );
+  if (off > 2 * Math.PI - eps) off -= 2 * Math.PI; // just before the start
+  const u = off / span;
+  return u >= -eps / span && u <= 1 + eps / span ? u : null;
+}
+
+// The angle of a point on a circle or arc, or null when an arc doesn't
+// reach it.
+function angleOn(s, x, y, eps) {
+  const angle = normalizeAngle(Math.atan2(y - s.cy, x - s.cx));
+  if (s.type === "circle") return angle;
+  return arcSweepParam(s, angle, eps / Math.max(s.r, 0.01)) == null
+    ? null
+    : angle;
+}
+
+const onCurve = (s, x, y, eps) =>
+  Math.abs(Math.hypot(x - s.cx, y - s.cy) - s.r) <= eps &&
+  angleOn(s, x, y, eps) != null;
+
+const arcEnds = (s) =>
+  s.type !== "arc"
+    ? []
+    : [s.startAngle, s.endAngle].map((a) => ({
+        x: s.cx + Math.cos(a) * s.r,
+        y: s.cy + Math.sin(a) * s.r,
+      }));
+
+// Where a line and a circle or arc divide each other: crossings divide both,
+// a line ending on the round divides the round, and an arc ending partway
+// along the line divides the line as a T (`tees`, like lineEndsOnLine).
+// Without the ends, a hook whose legs stand on a rim, or an arch on a base
+// line, had no region.  Angles on an arc include its own ends; the split
+// drops those.
+export function lineRoundContacts(line, round, eps) {
+  const out = { line: [], round: [], tees: [] };
+  for (const pt of lineCircleIntersect(line, round)) {
+    const angle = angleOn(round, pt.x, pt.y, eps);
+    if (angle == null) continue;
+    out.line.push(pt);
+    out.round.push({ angle, x: pt.x, y: pt.y });
+  }
+  for (const [x, y] of [
+    [line.x1, line.y1],
+    [line.x2, line.y2],
+  ])
+    if (onCurve(round, x, y, eps))
+      out.round.push({ angle: angleOn(round, x, y, eps), x, y });
+  const dx = line.x2 - line.x1,
+    dy = line.y2 - line.y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-12) return out;
+  for (const q of arcEnds(round)) {
+    const t = ((q.x - line.x1) * dx + (q.y - line.y1) * dy) / (len * len);
+    if (t * len <= eps || (1 - t) * len <= eps) continue;
+    if (Math.abs((q.x - line.x1) * dy - (q.y - line.y1) * dx) / len > eps)
+      continue;
+    const p = { t, x: line.x1 + t * dx, y: line.y1 + t * dy };
+    out.line.push(p);
+    out.tees.push(p);
+  }
+  return out;
+}
+
+// Where circle or arc `a` divides circle or arc `b`: where they cross, and
+// where `a` ends on `b`.  Called both ways round for a pair.
+export function roundOnRound(a, b, eps) {
+  const out = [];
+  for (const pt of circleCircleIntersect(a, b)) {
+    if (angleOn(a, pt.x, pt.y, eps) == null) continue;
+    const angle = angleOn(b, pt.x, pt.y, eps);
+    if (angle != null) out.push({ angle, x: pt.x, y: pt.y });
+  }
+  for (const q of arcEnds(a))
+    if (onCurve(b, q.x, q.y, eps))
+      out.push({ angle: angleOn(b, q.x, q.y, eps), x: q.x, y: q.y });
+  return out;
+}
+
 export function uniqueSortedNums(arr, eps) {
   const s = [...arr].sort((a, b) => a - b);
   return s.filter((v, i) => i === 0 || v - s[i - 1] > eps);

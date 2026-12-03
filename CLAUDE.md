@@ -1403,7 +1403,12 @@ sources are picked) that reuses the creation UI.
   (`lineEndsOnLine`, a T-junction). Crossings alone used to be the rule, so a
   line drawn from one side of a rectangle to the other, ending on both, made
   no region: a cabinet panel's 0.2-wide strip couldn't be picked to extrude.
-  A line ending on a circle or arc still doesn't split it. And a loop inside
+  Circles and ARCS are divided the same way: where a line, circle or arc
+  crosses them and where one ENDS on them, and an arc ending partway along a
+  line divides the line as a T. Until then arcs were never divided at all and
+  a line ending exactly on a circle didn't divide it, so a Fusion medal's hook
+  (a leg crossing an arc over a hole) had no region; the import's area-only
+  match then extruded the hole as a disc instead. And a loop inside
   another is its HOLE only when strictly inside: the parts either side of
   such a line touch the outline they tile, and as holes they left the outer
   loop a region of no area that OCC built into a broken prism -- fused with

@@ -7,6 +7,7 @@ import {
   polyArea,
   groupLoopsWithHoles,
 } from "../sceneObjects.js";
+import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
 import { buildChamferEdit } from "../sketchGeometry.js";
 
 // ── Stub out THREE.js and other heavy dependencies ────────────────────────────
@@ -1579,5 +1580,100 @@ describe("a very long plain loop is found within the search budget", () => {
       .map((l) => l.shapeIndices.length)
       .sort((a, b) => a - b);
     expect(sizes).toEqual([4, n]);
+  });
+});
+
+// A curve that ENDS on another, or crosses an arc, divides it there.  Lines
+// crossing lines and circles always did; a line ending on a circle, an arc
+// ending partway along a line, and anything meeting an arc did not, so a
+// region bounded that way didn't exist.  A Fusion medal's hook (an arc over
+// a hole, its two legs ending on the medal's rim, one leg crossing the arc)
+// had no region at all.  Areas are worked out by hand and measured on
+// finely sampled regions.
+describe("curves that end on or cross other curves", () => {
+  const areas = (shapes) =>
+    regionsWithShapes(shapes, 32, 0.0001).map(
+      (r) =>
+        Math.abs(polyArea(r.polygon)) -
+        r.holes.reduce((s, h) => s + Math.abs(polyArea(h)), 0),
+    );
+  const expectRegion = (shapes, area) => {
+    const found = areas(shapes);
+    expect(
+      found.some((a) => Math.abs(a - area) < area * 1e-4),
+      `no region of area ${area.toFixed(5)}; found ${found.map((a) => a.toFixed(5))}`,
+    ).toBe(true);
+  };
+
+  it("a line ending on a circle divides the circle", () => {
+    // A 1.2-wide post standing on a unit circle: legs at x = +-0.6 end on the
+    // circle at y = 0.8.  The region is the post minus the cap of the circle
+    // poking into it: a 1.2 x 1.2 square less the segment above y = 0.8.
+    const shapes = [
+      { type: "circle", cx: 0, cy: 0, r: 1 },
+      { type: "line", x1: -0.6, y1: 0.8, x2: -0.6, y2: 2 },
+      { type: "line", x1: -0.6, y1: 2, x2: 0.6, y2: 2 },
+      { type: "line", x1: 0.6, y1: 2, x2: 0.6, y2: 0.8 },
+    ];
+    const t = 2 * Math.asin(0.6);
+    expectRegion(shapes, 1.44 - (t - Math.sin(t)) / 2);
+  });
+
+  it("an end a fraction of a micron past the circle still divides it", () => {
+    // Fusion's medal: the hook's legs end 0.24 um past the rim, inside it.
+    // That divided the circle even before, as a crossing; this checks the
+    // end-on-curve rule, which also fires there, doesn't spoil it.
+    const shapes = [
+      { type: "circle", cx: 0, cy: 0, r: 1 },
+      { type: "line", x1: -0.6, y1: 0.79998, x2: -0.6, y2: 2 },
+      { type: "line", x1: -0.6, y1: 2, x2: 0.6, y2: 2 },
+      { type: "line", x1: 0.6, y1: 2, x2: 0.6, y2: 0.79998 },
+    ];
+    const t = 2 * Math.asin(0.6);
+    // The legs are 0.2 um longer, so the region grows by that much.
+    expectRegion(shapes, 1.44 - (t - Math.sin(t)) / 2 + 2 * 0.6 * 2e-5);
+  });
+
+  it("an arc ending partway along a line divides the line", () => {
+    // A semicircle standing on a longer base line: a half disc.
+    const shapes = [
+      { type: "line", x1: -2, y1: 0, x2: 2, y2: 0 },
+      { type: "arc", cx: 0, cy: 0, r: 1, startAngle: 0, endAngle: Math.PI },
+    ];
+    expectRegion(shapes, Math.PI / 2);
+  });
+
+  it("a line crossing an arc divides both", () => {
+    // A D shape (the right half of a unit disc) cut by x = 0.5.  The left
+    // part is the disc between x = 0 and 0.5:  x sqrt(1 - x^2) + asin x.
+    const shapes = [
+      {
+        type: "arc",
+        cx: 0,
+        cy: 0,
+        r: 1,
+        startAngle: -Math.PI / 2,
+        endAngle: Math.PI / 2,
+      },
+      { type: "line", x1: 0, y1: 1, x2: 0, y2: -1 },
+      { type: "line", x1: 0.5, y1: -2, x2: 0.5, y2: 2 },
+    ];
+    const left = 0.5 * Math.sqrt(0.75) + Math.asin(0.5);
+    expectRegion(shapes, left);
+    expectRegion(shapes, Math.PI / 2 - left);
+  });
+
+  it("an arc ending on a circle divides the circle", () => {
+    // A unit semicircle above the x axis, from (1, 0) to (-1, 0), sitting on
+    // a circle of radius 1 centred at (0, -1)... both ends on it?  Its ends
+    // (+-1, 0) are at distance sqrt(2) from (0, -1), so use radius sqrt(2).
+    // The region is the half disc above y = 0 less the circle's cap there.
+    const R = Math.SQRT2;
+    const shapes = [
+      { type: "circle", cx: 0, cy: -1, r: R },
+      { type: "arc", cx: 0, cy: 0, r: 1, startAngle: 0, endAngle: Math.PI },
+    ];
+    const t = Math.PI / 2; // the cap's angle at (0, -1): chord of length 2
+    expectRegion(shapes, Math.PI / 2 - (R * R * (t - Math.sin(t))) / 2);
   });
 });

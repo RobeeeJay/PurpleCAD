@@ -8,11 +8,12 @@
 import {
   normalizeAngle,
   uniqueSortedNums,
-  lineCircleIntersect,
-  circleCircleIntersect,
   lineCrossIntersect,
   lineEndsOnLine,
+  lineRoundContacts,
+  roundOnRound,
   arcSegsN,
+  arcSweepParam,
 } from "./loopIntersect.js";
 import {
   polyContainsPoint,
@@ -149,6 +150,29 @@ export function findClosedLoopsWithShapes(
   // Where a line ends on another without crossing it (see mergeThroughT).
   const tPts = [];
 
+  // Circles and arcs divide where a curve crosses them or ends on them, and
+  // an arc ending partway along a line divides the line (loopIntersect.js).
+  const isRound = (s) => s.type === "circle" || s.type === "arc";
+  const lineMeetsRound = (li, ri) => {
+    const c = lineRoundContacts(
+      expandedEntries[li].shape,
+      expandedEntries[ri].shape,
+      EPS,
+    );
+    for (const p of c.line) splitPts[li].push({ value: p.t, x: p.x, y: p.y });
+    for (const p of c.round)
+      splitPts[ri].push({ value: p.angle, x: p.x, y: p.y, isAngle: true });
+    tPts.push(...c.tees);
+  };
+  const roundMeetsRound = (ai, bi) => {
+    for (const p of roundOnRound(
+      expandedEntries[ai].shape,
+      expandedEntries[bi].shape,
+      EPS,
+    ))
+      splitPts[bi].push({ value: p.angle, x: p.x, y: p.y, isAngle: true });
+  };
+
   for (let i = 0; i < expandedEntries.length; i++) {
     for (let j = i + 1; j < expandedEntries.length; j++) {
       if (expandedEntries[i].origIdx === expandedEntries[j].origIdx) continue; // same source shape
@@ -170,41 +194,13 @@ export function findClosedLoopsWithShapes(
             tPts.push(q);
           }
         }
-      } else if (si.type === "line" && sj.type === "circle") {
-        for (const pt of lineCircleIntersect(si, sj)) {
-          splitPts[i].push({ value: pt.t, x: pt.x, y: pt.y });
-          splitPts[j].push({
-            value: pt.angle,
-            x: pt.x,
-            y: pt.y,
-            isAngle: true,
-          });
-        }
-      } else if (si.type === "circle" && sj.type === "line") {
-        for (const pt of lineCircleIntersect(sj, si)) {
-          splitPts[j].push({ value: pt.t, x: pt.x, y: pt.y });
-          splitPts[i].push({
-            value: pt.angle,
-            x: pt.x,
-            y: pt.y,
-            isAngle: true,
-          });
-        }
-      } else if (si.type === "circle" && sj.type === "circle") {
-        for (const pt of circleCircleIntersect(si, sj)) {
-          splitPts[i].push({
-            value: pt.angle1,
-            x: pt.x,
-            y: pt.y,
-            isAngle: true,
-          });
-          splitPts[j].push({
-            value: pt.angle2,
-            x: pt.x,
-            y: pt.y,
-            isAngle: true,
-          });
-        }
+      } else if (si.type === "line" && isRound(sj)) {
+        lineMeetsRound(i, j);
+      } else if (isRound(si) && sj.type === "line") {
+        lineMeetsRound(j, i);
+      } else if (isRound(si) && isRound(sj)) {
+        roundMeetsRound(i, j);
+        roundMeetsRound(j, i);
       }
     }
   }
@@ -274,6 +270,30 @@ export function findClosedLoopsWithShapes(
           origIdx,
         });
       }
+    } else if (shape.type === "arc") {
+      const span = Math.abs(shape.endAngle - shape.startAngle);
+      const angEps = EPS / Math.max(shape.r, 0.01);
+      const us = uniqueSortedNums(
+        pts
+          .map((p) => arcSweepParam(shape, normalizeAngle(p.value), angEps))
+          .filter((u) => u != null),
+        angEps / span,
+      ).filter((u) => u * span > angEps && (1 - u) * span > angEps);
+      if (us.length === 0) {
+        subEntries.push({ shape, origIdx });
+        continue;
+      }
+      const d = shape.endAngle - shape.startAngle;
+      const bounds = [0, ...us, 1];
+      for (let k = 0; k < bounds.length - 1; k++)
+        subEntries.push({
+          shape: {
+            ...shape,
+            startAngle: shape.startAngle + bounds[k] * d,
+            endAngle: shape.startAngle + bounds[k + 1] * d,
+          },
+          origIdx,
+        });
     } else {
       subEntries.push({ shape, origIdx });
     }
