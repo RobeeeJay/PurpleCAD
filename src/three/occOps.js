@@ -723,7 +723,9 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
         resultId =
           r.segments === 1
             ? occ.chamferShape(sourceId, subGeo, amount, r.angleRad ?? null)
-            : occ.filletShape(sourceId, subGeo, amount);
+            : r.fullRound
+              ? occ.fullRoundFaces(sourceId, subGeo, amount)
+              : occ.filletShape(sourceId, subGeo, amount);
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -1235,6 +1237,7 @@ async function chamferOrFilletItem({
   amount,
   angleRad,
   segments,
+  fullRound,
   allItems,
   printPrecision,
 }) {
@@ -1269,7 +1272,9 @@ async function chamferOrFilletItem({
     resultId =
       segments === 1
         ? occ.chamferShape(sourceId, resolvedSubGeo, amount, angleRad ?? null)
-        : occ.filletShape(sourceId, resolvedSubGeo, amount);
+        : fullRound
+          ? occ.fullRoundFaces(sourceId, resolvedSubGeo, amount)
+          : occ.filletShape(sourceId, resolvedSubGeo, amount);
   } finally {
     if (ownsSource) occ.releaseShape(sourceId);
   }

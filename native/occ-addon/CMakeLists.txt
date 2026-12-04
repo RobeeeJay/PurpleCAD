@@ -70,6 +70,7 @@ add_library(occ_core OBJECT
   src/occ_select.cc
   src/occ_build.cc
   src/occ_modify.cc
+  src/occ_bevel.cc
   src/occ_io.cc
   src/mesh_tools.cpp
   src/mesh_recognize.cpp

@@ -821,6 +821,77 @@ describe("executeFusionPlan", () => {
     expect(Math.max(...ys)).toBeCloseTo(15, 3);
   }, 60000);
 
+  // A ring wall 2 mm thick whose top Fusion fillets 1 mm: a full round,
+  // which OCC's fillet refuses.  The import retries it as one, and the wall
+  // loses exactly r^2 (2 - pi/2) per mm of its middle line.
+  it("rounds a wall's top off when Fusion's fillet of it is a full round", async () => {
+    useStore.getState().newDocument();
+    const probe = ringsProbe();
+    const sketch = probe.timeline[0].entity;
+    sketch.name = probe.timeline[0].name = "Outline";
+    sketch.curves = [0.7, 0.9].map((r) => ({
+      type: "adsk::fusion::SketchCircle",
+      token: `c${r}`,
+      construction: false,
+      center: { token: "p0,0", xyz: [0, 0, 0] },
+      radius: r,
+    }));
+    const extrude = probe.timeline[1].entity;
+    extrude.extentOne.distance = { expression: "10 mm", value: 1 };
+    extrude.profile.items = [
+      {
+        type: "adsk::fusion::Profile",
+        sketch: "Outline",
+        area: Math.PI * (0.81 - 0.49),
+        centroid: [0, 0, 0],
+      },
+    ];
+    extrude.bodies.items = [{ type: "adsk::fusion::BRepBody", name: "Wall" }];
+    probe.timeline[2] = {
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Wall" }] },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+              radius: { expression: "1 mm", value: 0.1 },
+              edges: {
+                items: [
+                  {
+                    type: "adsk::fusion::BRepFace",
+                    point: [0.8, 0, 1],
+                    normal: [0, 0, 1],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    };
+    probe.bodies = [];
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.built.map((b) => b.step)).toContain("Fillet1");
+    const items = useStore.getState().items;
+    const wall = items.find((i) => i.name === "Wall" && i.visible !== false);
+    expect(wall.regenerator?.fullRound, "a full-round step").toBe(true);
+    const mm3 =
+      occAddon.shapeVolume(
+        buildItemShapeLocal(wall, items, activePrecision()),
+      ) * 1000;
+    const want =
+      (Math.PI * (0.81 - 0.49) - 0.01 * (2 - Math.PI / 2) * 2 * Math.PI * 0.8) *
+      1000;
+    expect(Math.abs(mm3 - want), `${mm3} mm3 against ${want}`).toBeLessThan(
+      0.001,
+    );
+  }, 60000);
+
   // One extrude makes a disc and the ring round it as two bodies, and a later
   // join makes the disc taller -- the shape of the medal's spindle and ring.
   // Fusion doesn't say which prism is which body.  Both prisms are centred

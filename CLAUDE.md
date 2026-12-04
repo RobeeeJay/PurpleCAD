@@ -731,6 +731,18 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   too-big distance on the cog meant 30 s of nothing and a 4 s toast. The status
   line hides while a tool error shows -- it sits in the same place and covered
   the error's second line.
+- **A full round (`FullRoundFaces`, occ_bevel.cc) is a cut and a fuse, never
+  one cut -- and never offset a placed edge as it is.** One sweep of a box
+  with the round bitten out leaves the round tangent to both side walls; on a
+  ring OCC's cut then left the inner (concave) wall's corner standing -- 11.8
+  of 21.6 mm3 removed, a VALID solid, no warning. A box down to the axis cut
+  away and the half-round fused back touch only along edges, and come out
+  exact. And `BRepOffsetAPI_MakeOffset` reads an edge's curve without the
+  edge's location: on an extrude's top it offset the right circle a whole
+  wall height away, so the rail is rebuilt with its placement baked in first.
+  Flat, closed wall tops only so far: the coaster holder's U-shaped top
+  twisted a plain sweep (an invalid cutter 58% too big, and a cut that never
+  finished) and broke the auxiliary-spine sweep ("No geometry").
 - **A hook placed after a component's early `return null` blanks the whole
   app.** The chamfer dialog's bevel-limit `useMemo` went below its "tool
   closed" return; opening the tool added a hook, React threw, and six e2e

@@ -327,17 +327,36 @@ async function addBevel(step, itemId) {
     printPrecision,
     editing: false,
   });
-  const result = await withCommitGuard(() =>
-    chamferOrFilletItem({
-      source,
-      subGeo,
-      amount,
-      angleRad: null,
-      segments,
-      allItems: state.items,
-      printPrecision,
-    }),
-  );
+  const run = (fullRound) =>
+    withCommitGuard(() =>
+      chamferOrFilletItem({
+        source,
+        subGeo,
+        amount,
+        angleRad: null,
+        segments,
+        fullRound,
+        allItems: state.items,
+        printPrecision,
+      }),
+    );
+  let result;
+  let fullRound = false;
+  try {
+    result = await run(false);
+  } catch (err) {
+    // Fusion fillets the faces it was given; when their width is twice the
+    // radius that rounds them off completely (the coaster holder's wall top),
+    // which OCC's fillet can't build.  The full round only accepts a radius
+    // of half the faces' width, so it can't stand in for any other fillet.
+    if (chamfer || step.edges.length || !step.faces.length) throw err;
+    try {
+      result = await run(true);
+      fullRound = true;
+    } catch (round) {
+      throw new Error(`${err.message} As a full round: ${round.message}`);
+    }
+  }
   if (!result)
     throw new Error(
       `${step.name}: the ${chamfer ? "chamfer" : "fillet"} was refused`,
@@ -352,9 +371,10 @@ async function addBevel(step, itemId) {
       amount,
       segments,
       angleRad: null,
+      ...(fullRound && { fullRound: true }),
       regeneratedAt: printPrecision,
     },
-    chamfer ? "Chamfered" : "Filleted",
+    chamfer ? "Chamfered" : fullRound ? "Rounded off" : "Filleted",
   );
   await waitForSettled();
 }

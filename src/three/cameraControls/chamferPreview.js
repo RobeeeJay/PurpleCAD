@@ -56,6 +56,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
     amount,
     angleRad,
     segments,
+    fullRound,
     items,
     printPrecision,
     ghostItemId,
@@ -70,6 +71,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
         amount,
         angleRad,
         segments,
+        fullRound,
         allItems: items,
         printPrecision,
       });
@@ -86,6 +88,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
       amount,
       angleRad,
       segments,
+      fullRound,
       printPrecision,
     });
     if (failure) {
@@ -175,7 +178,8 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
   // Recompute and swap in the preview outline for the current selection +
   // distance/angle.  Safe to call on every keystroke / selection toggle —
   // stale async results (superseded by a newer call) are discarded.
-  const updateChamferPreview = async (distanceMm, angleDeg) => {
+  // `fullRound`: the radius is half the faces' width, so distanceMm is unused.
+  const updateChamferPreview = async (distanceMm, angleDeg, fullRound) => {
     const myRequest = ++requestId;
     const { chamferSelectMode, selectedSubGeometry, chamferEditTarget } =
       useStore.getState();
@@ -196,7 +200,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
     if (!item) return;
 
     const segments = chamferSelectMode === "chamfer" ? 1 : 3;
-    const amount = distanceMm / MM_PER_UNIT;
+    const amount = fullRound ? 0 : distanceMm / MM_PER_UNIT;
     const angleRad =
       segments === 1 && Math.abs(angleDeg - 45) > 0.1
         ? (angleDeg * Math.PI) / 180
@@ -224,6 +228,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
       amount,
       angleRad,
       segments,
+      fullRound,
       items,
       printPrecision,
       ghostItemId: item.id,

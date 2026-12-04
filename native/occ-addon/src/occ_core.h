@@ -282,6 +282,7 @@ Val ScaleShapeXYZ(Js& js);
 Val BooleanOp(Js& js);
 Val ChamferShape(Js& js);
 Val FilletShape(Js& js);
+Val FullRoundFaces(Js& js);
 Val PushPullFaces(Js& js);
 Val DraftFaces(Js& js);
 Val MakeShell(Js& js);

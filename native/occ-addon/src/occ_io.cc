@@ -582,6 +582,7 @@ const std::vector<occjs::Op>& occjs::Ops() {
       // Chamfer / fillet and the other modify ops
       {"chamferShape", Guarded<ChamferShape>},
       {"filletShape", Guarded<FilletShape>},
+      {"fullRoundFaces", Guarded<FullRoundFaces>},
       {"pushPullFaces", Guarded<PushPullFaces>},
       {"draftFaces", Guarded<DraftFaces>},
       {"makeShell", Guarded<MakeShell>},

@@ -34,8 +34,8 @@ export function attachModifyPreviews({
     itemsRef,
     objectsRef,
   });
-  controls.updateChamferPreview = (distanceMm, angleDeg) =>
-    chamferPreview.updateChamferPreview(distanceMm, angleDeg);
+  controls.updateChamferPreview = (distanceMm, angleDeg, fullRound) =>
+    chamferPreview.updateChamferPreview(distanceMm, angleDeg, fullRound);
   controls.clearChamferPreview = () => chamferPreview.clearChamferPreview();
 
   // Component motion: the dialog's reference pick and axis, and playing a

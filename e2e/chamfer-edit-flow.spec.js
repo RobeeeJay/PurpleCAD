@@ -267,6 +267,86 @@ test.describe.serial("chamfer edit lifecycle", () => {
       window.__store.getState().setChamferSelectMode(null),
     );
   });
+
+  // A full round has no distance: the radius is half the picked faces'
+  // width, so the dialog hides the field, and the step it commits (and the
+  // Timeline Edit that reopens it) carries the choice.
+  test("Full round rounds a wall's top off, and Edit reopens it ticked", async () => {
+    const res = await page.evaluate(async () => {
+      const s = window.__store.getState();
+      // The next free id: the tests before this one have taken some.
+      const id = Math.max(0, ...s.items.map((i) => i.id)) + 1;
+      s.addItem({
+        id,
+        type: "sketch",
+        name: "Ring sketch",
+        children: [],
+        parentId: null,
+        position: { x: 3, y: 0, z: -3 },
+        rotation: { x: -Math.PI / 2, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+        shapes: [
+          { type: "circle", cx: 0, cy: 0, r: 0.9 },
+          { type: "circle", cx: 0, cy: 0, r: 0.7 },
+        ],
+        constraints: [],
+      });
+      const r = await window.__api.call("feature.extrude", {
+        sketchId: id,
+        depth: 10,
+      });
+      return { ...r, volume: r.result?.volumeMm3 };
+    });
+    expect(res.ok, JSON.stringify(res.error)).toBe(true);
+    const ringId = res.result.id;
+    await page.evaluate((id) => {
+      const s = window.__store.getState();
+      s.setSelectedSubGeometry({
+        itemId: id,
+        edges: [],
+        faces: [{ nx: 0, ny: 0, nz: 1 }],
+      });
+      s.setChamferSelectMode("fillet");
+    }, ringId);
+    const overlay = page.locator(".sketch-distance-input-overlay");
+    await overlay.getByLabel("Full round").check();
+    await expect(overlay.getByText("Distance (mm):")).toHaveCount(0);
+    await expect(page.locator(".sketch-placement-hint")).toContainText(
+      "half the faces' width",
+    );
+    await page.locator(tip("Confirm — apply the fillet")).click();
+
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (id) =>
+            window.__store.getState().items.find((i) => i.id === id)
+              ?.regenerator?.fullRound ?? null,
+          ringId,
+        ),
+      )
+      .toBe(true);
+    // A 2 mm wall 8 mm out loses r^2 (2 - pi/2) per mm round it: 21.57 mm3.
+    // Measured off the mesh, so loosely.
+    const after = await page.evaluate(async (id) => {
+      const r = await window.__api.call("body.list", {});
+      return r.result.bodies.find((b) => b.id === id)?.volumeMm3;
+    }, ringId);
+    const lost = res.volume - after;
+    expect(lost, `lost ${lost} mm3 of ${res.volume}`).toBeGreaterThan(18);
+    expect(lost, `lost ${lost} mm3 of ${res.volume}`).toBeLessThan(25);
+    const label = await page.evaluate(
+      () => window.__store.getState().history.at(-1).label,
+    );
+    expect(label).toBe("Rounded off");
+
+    await page
+      .locator(tip("Edit fillet — reopens the creation overlay", { exact: false }))
+      .last()
+      .click();
+    await expect(overlay.getByLabel("Full round")).toBeChecked();
+    await overlay.getByRole("button", { name: "Cancel" }).click();
+  });
 });
 
 // A body built by a union is rebuilt from its inputs as they were at its own
