@@ -745,7 +745,10 @@ function moveStep(entry, bodies, toScene, report) {
   return { kind: "move", name, bodyNames, matrix: scene.elements.slice() };
 }
 
-function filletSteps(entry, bodies, toScene, report) {
+// A Fusion fillet's or chamfer's edge sets, one step each: a PurpleCAD
+// bevel has one size.  A fillet set needs a constant radius; a chamfer set an
+// equal distance (two distances, or a distance and an angle, are skipped).
+function bevelSteps(entry, bodies, toScene, report, chamfer = false) {
   const cut = shortOf(entry.inputs?.edgeSets, "edge sets");
   if (cut) {
     report.push(`${entry.name}: not imported, because ${cut}`);
@@ -757,9 +760,12 @@ function filletSteps(entry, bodies, toScene, report) {
     report.push(`${entry.name}: its body "${bodyName}" was not imported`);
     return [];
   }
+  const want = chamfer
+    ? "EqualDistanceChamferEdgeSet"
+    : "ConstantRadiusFilletEdgeSet";
   const steps = [];
   sets.forEach((set, i) => {
-    if (kind(set.type) !== "ConstantRadiusFilletEdgeSet") {
+    if (kind(set.type) !== want) {
       report.push(`${entry.name}: a ${kind(set.type)} is not imported yet`);
       return;
     }
@@ -775,12 +781,11 @@ function filletSteps(entry, bodies, toScene, report) {
       report.push(`${entry.name}: edge set ${i + 1} gave no edges`);
       return;
     }
-    // One PurpleCAD fillet has one radius, so each Fusion edge set is a step.
     steps.push({
-      kind: "fillet",
+      kind: chamfer ? "chamfer" : "fillet",
       name: sets.length > 1 ? `${entry.name} (${i + 1})` : entry.name,
       bodyName,
-      radius: set.radius.value,
+      size: chamfer ? set.distance.value : set.radius.value,
       ...sel,
     });
   });
@@ -829,7 +834,9 @@ export function planFromProbe(probe, { up } = {}) {
       );
       if (s) steps.push(s);
     } else if (k === "FilletFeature")
-      steps.push(...filletSteps(entry, bodies, toScene, report));
+      steps.push(...bevelSteps(entry, bodies, toScene, report));
+    else if (k === "ChamferFeature")
+      steps.push(...bevelSteps(entry, bodies, toScene, report, true));
     else if (k === "MoveFeature") {
       const s = moveStep(entry, bodies, toScene, report);
       if (s) steps.push(s);
