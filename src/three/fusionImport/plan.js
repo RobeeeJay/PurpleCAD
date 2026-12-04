@@ -746,5 +746,12 @@ export function planFromProbe(probe, { up } = {}) {
           .toArray(),
       ]),
   );
-  return { variables, steps, report, bodyCentres };
+  // And how big they are: a body nothing changes after its extrude keeps
+  // the prism's volume, which tells it apart where the centres can't.
+  const bodyVolumes = Object.fromEntries(
+    (probe.bodies ?? [])
+      .filter((b) => b.volume > 0)
+      .map((b) => [b.name, b.volume]),
+  );
+  return { variables, steps, report, bodyCentres, bodyVolumes };
 }
