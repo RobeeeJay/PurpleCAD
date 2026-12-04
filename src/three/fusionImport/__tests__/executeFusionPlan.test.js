@@ -499,6 +499,82 @@ describe("executeFusionPlan", () => {
     expect(result.built.map((b) => b.step)).not.toContain("Raised");
   }, 60000);
 
+  // A Fusion chamfer by a face bevels all of that face's edges by its one
+  // distance -- the coaster's Chamfer1 picks its bottom face this way.  The
+  // block's bottom chamfered 1 mm loses (a + b) d^2 - 4 d^3 / 3, exactly:
+  // each height slice below d is the rectangle shrunk by (d - z) all round.
+  it("chamfers every edge of a face Fusion picked by its distance", async () => {
+    useStore.getState().newDocument();
+    const probe = blockProbe();
+    const fillet = probe.timeline.findIndex((e) => e.name === "Fillet1");
+    probe.timeline[fillet] = {
+      name: "Chamfer1",
+      entityType: "adsk::fusion::ChamferFeature",
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Block" }] },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::EqualDistanceChamferEdgeSet",
+              distance: { expression: "1 mm", value: 0.1 },
+              edges: {
+                items: [
+                  {
+                    type: "adsk::fusion::BRepFace",
+                    surface: "Plane",
+                    point: [1, 0.5, 0],
+                    normal: [0, 0, -1],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    };
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.built.map((b) => b.step)).toContain("Chamfer1");
+    const block = useStore
+      .getState()
+      .items.filter((i) => i.name === "Block" && i.visible !== false)
+      .at(-1);
+    expect(block.regenerator.segments, "a chamfer, not a fillet").toBe(1);
+    const { volume, lo, hi } = measure(block);
+    const expected = 20 * 10 * 5 - (30 * 1 - (4 / 3) * 1);
+    expect(volume, `volume ${volume}, expected ${expected}`).toBeCloseTo(
+      expected,
+      1,
+    );
+    expect(lo.map((v) => +v.toFixed(3) + 0)).toEqual([0, 0, 0]);
+    expect(hi.map((v) => +v.toFixed(3) + 0)).toEqual([20, 10, 5]);
+  }, 60000);
+
+  // Only equal-distance chamfers have a PurpleCAD match yet.
+  it("skips a chamfer of two distances, saying so", async () => {
+    const probe = blockProbe();
+    const fillet = probe.timeline.findIndex((e) => e.name === "Fillet1");
+    probe.timeline[fillet] = {
+      name: "Chamfer1",
+      entityType: "adsk::fusion::ChamferFeature",
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Block" }] },
+      },
+      inputs: {
+        edgeSets: {
+          items: [{ type: "adsk::fusion::TwoDistancesChamferEdgeSet" }],
+        },
+      },
+    };
+    const plan = planFromProbe(probe);
+    expect(plan.steps.some((s) => s.kind === "chamfer")).toBe(false);
+    expect(plan.report).toContain(
+      "Chamfer1: a TwoDistancesChamferEdgeSet is not imported yet",
+    );
+  });
+
   // Fusion's Move turns or shifts whole bodies.  The plate is turned a
   // quarter about an upright axis through (5, 0) mm, then lifted and shifted
   // by a free move; each becomes a transform step on the body, and a full

@@ -307,12 +307,15 @@ function localSelection(item, step) {
   return { itemId: item.id, edges, faces };
 }
 
-async function addFillet(step, itemId) {
+// A fillet or chamfer the way the bevel tool commits it.  A chamfer is the
+// same op with one segment.
+async function addBevel(step, itemId) {
   const state = useStore.getState();
   const item = state.items.find((i) => i.id === itemId);
   const printPrecision = activePrecision();
-  const amount = step.radius;
-  const segments = 3;
+  const amount = step.size;
+  const chamfer = step.kind === "chamfer";
+  const segments = chamfer ? 1 : 3;
   const { source, subGeo } = buildChamferSourceAndSubGeo({
     item,
     items: state.items,
@@ -333,7 +336,10 @@ async function addFillet(step, itemId) {
       printPrecision,
     }),
   );
-  if (!result) throw new Error(`${step.name}: the fillet was refused`);
+  if (!result)
+    throw new Error(
+      `${step.name}: the ${chamfer ? "chamfer" : "fillet"} was refused`,
+    );
   commitChamferResult(
     item,
     source,
@@ -346,7 +352,7 @@ async function addFillet(step, itemId) {
       angleRad: null,
       regeneratedAt: printPrecision,
     },
-    "Filleted",
+    chamfer ? "Chamfered" : "Filleted",
   );
   await waitForSettled();
 }
@@ -421,9 +427,9 @@ export async function executeFusionPlan(plan) {
           built.push({ step: step.name, id });
         }
         await waitForSettled();
-      } else if (step.kind === "fillet") {
+      } else if (step.kind === "fillet" || step.kind === "chamfer") {
         const id = bodies.get(step.bodyName);
-        await addFillet(step, id);
+        await addBevel(step, id);
         built.push({ step: step.name, id });
       }
     }
