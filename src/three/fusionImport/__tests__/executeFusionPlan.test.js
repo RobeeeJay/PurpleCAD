@@ -9,6 +9,8 @@ import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
 import { recalculateTimeline } from "../../regenerateOrchestrator.js";
+import { textRegions } from "../texts.js";
+import { polyArea } from "../../sceneObjects/polygonUtil.js";
 import * as THREE from "three";
 import { buildBrushTransform } from "../../csgUtils.js";
 import { polyAreaCentroid } from "../../sceneObjects/polygonUtil.js";
@@ -311,6 +313,190 @@ describe("executeFusionPlan", () => {
     expect(hi[2] - lo[2], "height").toBeCloseTo(5, 2);
     const expected = Math.PI * 0.25 * 500 + Math.PI * 0.75 * 360;
     expect(Math.abs(volume - expected) / expected).toBeLessThan(0.01);
+  }, 60000);
+
+  // Fusion text is a box: a corner, an angle and a size.  It comes across as
+  // text laid on a dashed line, its ink centred in Fusion's box, and an
+  // extrude of the text object takes every letter, counters left open.  The
+  // medal's spindle lettering is two such texts, turned half a turn.
+  const textProbe = (fontName) => {
+    const box = { w: 2.0, h: 0.7 };
+    const position = [1.5, 1.0, 0];
+    // Turned half a turn: the box runs back along -x and down -y.
+    const bbox = {
+      minPoint: { array: [position[0] - box.w, position[1] - box.h, 0] },
+      maxPoint: { array: [position[0], position[1], 0] },
+    };
+    const text = {
+      type: "adsk::fusion::SketchText",
+      text: "OK",
+      fontName,
+      height: 0.6,
+      angle: Math.PI,
+      position: { array: position },
+      boundingBox: bbox,
+      isHorizontalFlip: false,
+      isVerticalFlip: false,
+    };
+    return {
+      box,
+      position,
+      probe: {
+        format: "purplecad-fusion-probe",
+        version: 5,
+        userParameters: [],
+        timeline: [
+          {
+            name: "Words",
+            entityType: "adsk::fusion::Sketch",
+            entity: {
+              name: "Words",
+              transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+              // A disc round the text, as the medal's boss is round its
+              // lettering.
+              curves: [
+                {
+                  type: "adsk::fusion::SketchCircle",
+                  token: "disc",
+                  construction: false,
+                  center: { token: "c", xyz: [0.5, 0.65, 0] },
+                  radius: 1.2,
+                },
+              ],
+              constraints: [],
+              dimensions: [],
+              // As the probe writes a sketch's texts: no box corners.  The
+              // extrude's item below carries them.
+              texts: [
+                { ...text, boundingBox: { type: "adsk::core::BoundingBox3D" } },
+              ],
+            },
+          },
+          {
+            // Fusion's profile of the disc is the whole disc: its text
+            // doesn't divide it.
+            name: "Boss",
+            entityType: "adsk::fusion::ExtrudeFeature",
+            entity: {
+              operation: 3,
+              hasTwoExtents: false,
+              isThinExtrude: false,
+              extentOne: {
+                type: "adsk::fusion::DistanceExtentDefinition",
+                distance: { expression: "1 mm", value: 0.1 },
+              },
+              taperAngleOne: { value: 0 },
+              profile: {
+                items: [
+                  {
+                    type: "adsk::fusion::Profile",
+                    sketch: "Words",
+                    area: Math.PI * 1.44,
+                    centroid: [0.5, 0.65, 0],
+                  },
+                ],
+              },
+              bodies: {
+                items: [{ type: "adsk::fusion::BRepBody", name: "Boss" }],
+              },
+              startExtent: {
+                type: "adsk::fusion::ProfilePlaneStartDefinition",
+              },
+            },
+          },
+          {
+            name: "Raised",
+            entityType: "adsk::fusion::ExtrudeFeature",
+            entity: {
+              operation: 3,
+              hasTwoExtents: false,
+              isThinExtrude: false,
+              extentOne: {
+                type: "adsk::fusion::DistanceExtentDefinition",
+                distance: { expression: "2 mm", value: 0.2 },
+              },
+              taperAngleOne: { value: 0 },
+              profile: { items: [text] },
+              bodies: {
+                items: [{ type: "adsk::fusion::BRepBody", name: "Letters" }],
+              },
+              startExtent: {
+                type: "adsk::fusion::ProfilePlaneStartDefinition",
+              },
+            },
+          },
+        ],
+        bodies: [],
+      },
+    };
+  };
+
+  it("brings Fusion text across on a line, centred in its box, and extrudes it", async () => {
+    useStore.getState().newDocument();
+    const { box, position, probe } = textProbe("Helvetiker");
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.built.map((b) => b.step)).toContain("Boss");
+    expect(result.built.map((b) => b.step)).toContain("Raised");
+    // The texts are in a sketch of their own, beside the one Fusion drew.
+    const sketch = useStore
+      .getState()
+      .items.find((i) => i.name === "Words text");
+    const textIdx = sketch.shapes.findIndex((s) => s.type === "text");
+    const text = sketch.shapes[textIdx];
+    expect(sketch.shapes[textIdx - 1].dashed, "its line").toBe(true);
+    expect(sketch.constraints).toContainEqual({
+      type: "textPath",
+      shapeIdx: textIdx,
+      pathIdx: textIdx - 1,
+    });
+    // Ink centred in Fusion's box: the box's middle is half its size back
+    // from the corner, along -x and -y.
+    const pts = text.contours.flat().map((p) => ({
+      x: p.x + text.x,
+      y: p.y + text.y,
+    }));
+    const mid = (vs) => (Math.min(...vs) + Math.max(...vs)) / 2;
+    expect(mid(pts.map((p) => p.x))).toBeCloseTo(position[0] - box.w / 2, 9);
+    expect(mid(pts.map((p) => p.y))).toBeCloseTo(position[1] - box.h / 2, 9);
+    // Upside down: the O comes first along the line, at the larger x.
+    expect(sketch.shapes[textIdx - 1].x2).toBeLessThan(
+      sketch.shapes[textIdx - 1].x1,
+    );
+    // Every letter extruded 2 mm, counters open.
+    const regions = textRegions(sketch, textIdx);
+    expect(regions).toHaveLength(2);
+    const area = regions.reduce(
+      (a, r) =>
+        a + polyArea(r.polygon) - r.holes.reduce((h, p) => h + polyArea(p), 0),
+      0,
+    );
+    const body = useStore
+      .getState()
+      .items.find((i) => i.name === "Letters" && i.visible !== false);
+    const expected = area * 100 * 2;
+    const { volume } = measure(body);
+    expect(
+      Math.abs(volume - expected) / expected,
+      `${volume} mm3, expected ${expected}`,
+    ).toBeLessThan(0.01);
+    expect(result.notes.join("\n")).toMatch(
+      /text "OK" in Helvetiker, centred in Fusion's 20\.00 x 7\.00 mm box/,
+    );
+  }, 60000);
+
+  it("leaves out text in a font that isn't installed, and the extrude of it", async () => {
+    useStore.getState().newDocument();
+    const { probe } = textProbe("No Such Font");
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.notes).toContain(
+      'Words: text "OK" left out, because the font No Such Font isn\'t installed here',
+    );
+    expect(result.notes).toContain(
+      "Raised: not built, because its text wasn't placed",
+    );
+    expect(result.built.map((b) => b.step)).not.toContain("Raised");
   }, 60000);
 
   // Fusion's Move turns or shifts whole bodies.  The plate is turned a

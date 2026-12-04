@@ -299,14 +299,23 @@ describe("planFromProbe", () => {
   // Fusion can extrude a sketch text object itself.  Its items name no
   // sketch, and the one-sketch check passed them as a single undefined
   // sketch -- the planner then threw on the missing sketch's placement.
-  it("skips an extrude of sketch text rather than throwing", () => {
+  // Text extrudes are imported now, found by their characters and place
+  // among the sketches' texts; one that matches no sketch text is skipped
+  // with that reason (this used to expect "it extrudes a SketchText").
+  it("skips an extrude of sketch text it can't find, rather than throwing", () => {
     const probe = read("fusion-plate-probe.json");
     const cut = probe.timeline.find((e) => e.name === "Extrude2");
-    cut.entity.profile.items = [{ type: "adsk::fusion::SketchText" }];
+    cut.entity.profile.items = [
+      {
+        type: "adsk::fusion::SketchText",
+        text: "Hi",
+        position: { array: [0, 0, 0] },
+      },
+    ];
     const plan = planFromProbe(probe);
     expect(plan.steps.find((s) => s.name === "Extrude2")).toBeUndefined();
     expect(plan.report).toContain(
-      "Extrude2: not imported yet, because it extrudes a SketchText rather than profiles",
+      "Extrude2: not imported yet, because its text isn't in any sketch the dump has",
     );
   });
 

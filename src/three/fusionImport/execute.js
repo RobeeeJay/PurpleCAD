@@ -2,6 +2,7 @@
 // sketches, extrudes and fillets, each through the same commit path its tool
 // uses, waiting for the model to settle after every step.
 
+import { placeTexts, textRegions } from "./texts.js";
 import * as THREE from "three";
 import { useStore } from "../../store";
 import { maxItemId } from "../../store/internals.js";
@@ -145,12 +146,28 @@ function prismCentre(sketch, def) {
 // An extrude the way the Extrude tool commits it: a lone prism is an item, a
 // join or a multi-area body is one extrudeUnion step with the prisms embedded,
 // a cut is one extrudeCut step per body it cuts.
-async function addExtrude(step, sketchId, bodies, finished, notes) {
+async function addExtrude(step, sketchId, texts, bodies, finished, notes) {
   const store = useStore.getState();
   const sketch = store.items.find((i) => i.id === sketchId);
-  const profiles = step.profiles.map((p) =>
-    extrudeProfile(sketch, matchRegion(sketch, p, step.name)),
-  );
+  // A text Fusion extruded whole is every letter of it.  One that couldn't be
+  // placed (its font isn't installed) leaves the extrude out, with the note
+  // placeTexts already wrote, rather than building it without the letters.
+  const textIdx = (step.texts ?? []).map((i) => texts?.textShapes[i]);
+  if (textIdx.some((i) => i == null)) {
+    notes.push(`${step.name}: not built, because its text wasn't placed`);
+    return false;
+  }
+  const textSketch = useStore
+    .getState()
+    .items.find((i) => i.id === texts?.sketchId);
+  const profiles = [
+    ...step.profiles.map((p) =>
+      extrudeProfile(sketch, matchRegion(sketch, p, step.name)),
+    ),
+    ...textIdx.flatMap((i) =>
+      textRegions(textSketch, i).map((r) => extrudeProfile(textSketch, r)),
+    ),
+  ];
   const isCut = step.op === "cut";
   const defsFrom = (firstId) =>
     profiles.map((profile, i) =>
@@ -353,12 +370,29 @@ export async function executeFusionPlan(plan) {
   await waitForSettled();
 
   const sketches = new Map();
+  // Per sketch id, the shape each of its planned texts became (or null).
+  const sketchTexts = new Map();
   const bodies = new Map();
   try {
     for (const step of plan.steps) {
       if (step.kind === "sketch") {
         const id = addSketch(step);
         sketches.set(step.name, id);
+        // Its texts go in a sketch of their own on the same plane: in Fusion
+        // a text doesn't divide the sketch's profiles, and in PurpleCAD its
+        // letters would be holes in whatever region they sit in -- the
+        // medal's boss under its lettering then matched no Fusion profile.
+        if (step.texts?.length) {
+          const placed = await placeTexts(
+            { ...step, shapes: [], constraints: [] },
+            notes,
+          );
+          const textSketch = placed.textShapes.some((i) => i != null)
+            ? addSketch({ ...step, name: `${step.name} text`, ...placed })
+            : null;
+          sketchTexts.set(id, { sketchId: textSketch, ...placed });
+          if (textSketch) built.push({ step: step.name, id: textSketch });
+        }
         built.push({ step: step.name, id });
         if (step.splineDeviationMm > 0)
           notes.push(
@@ -366,9 +400,10 @@ export async function executeFusionPlan(plan) {
           );
         await waitForSettled();
       } else if (step.kind === "extrude") {
-        await addExtrude(
+        const done = await addExtrude(
           step,
           sketches.get(step.sketch),
+          sketchTexts.get(sketches.get(step.sketch)),
           bodies,
           {
             centres: plan.bodyCentres ?? {},
@@ -376,8 +411,9 @@ export async function executeFusionPlan(plan) {
           },
           notes,
         );
-        for (const name of step.bodyNames)
-          built.push({ step: step.name, id: bodies.get(name) });
+        if (done !== false)
+          for (const name of step.bodyNames)
+            built.push({ step: step.name, id: bodies.get(name) });
       } else if (step.kind === "move") {
         for (const name of step.bodyNames) {
           const id = bodies.get(name);

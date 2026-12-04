@@ -8,6 +8,7 @@
 // design's world IS the scene frame (Y up); a Z-up one is the user frame,
 // internal (x, z, -y).
 
+import { fillTextBox, findText, planTexts } from "./texts.js";
 import * as THREE from "three";
 import { lengthFormula } from "./expressions.js";
 import { nurbsPoint, nurbsToCubics } from "./nurbs.js";
@@ -383,6 +384,7 @@ function sketchStep(entry, toScene, variables, report) {
     shapes,
     constraints: m.constraints,
     splineDeviationMm,
+    texts: planTexts(sk),
   };
 }
 
@@ -590,7 +592,7 @@ function extrudeDepth(f, sketchTransform, start) {
   return { reason: `it extends to a ${k}, not a distance or a face` };
 }
 
-function extrudeStep(entry, bodies, sketchTransforms, report) {
+function extrudeStep(entry, bodies, sketchTransforms, sketchTexts, report) {
   const f = { ...entry.entity, ...entry.inputs };
   const name = entry.name;
   const op = OPERATIONS[f.operation];
@@ -606,17 +608,31 @@ function extrudeStep(entry, bodies, sketchTransforms, report) {
   const cut =
     shortOf(f.profile, "profiles") ?? shortOf(entry.entity.bodies, "bodies");
   if (cut) return skip(cut);
-  const profiles = items(f.profile);
-  // Fusion can extrude a sketch text object itself rather than profiles of
-  // it.  Its items then name no sketch, which used to pass the one-sketch
-  // check below as a single `undefined` sketch.
-  const other = profiles.find((p) => kind(p.type) !== "Profile");
+  const all = items(f.profile);
+  // Fusion can also extrude a sketch text object itself.  Its items name no
+  // sketch; they're found by their characters and place among the sketches'
+  // texts.  (Unchecked, a text's missing sketch passed the one-sketch check
+  // below as a single `undefined` sketch, and the planner threw.)
+  const profiles = all.filter((p) => kind(p.type) === "Profile");
+  const textItems = all.filter((p) => kind(p.type) === "SketchText");
+  const other = all.find(
+    (p) => !["Profile", "SketchText"].includes(kind(p.type)),
+  );
   if (other)
     return skip(`it extrudes a ${kind(other.type)} rather than profiles`);
-  const sketches = new Set(profiles.map((p) => p.sketch));
-  if (!profiles.length || sketches.size !== 1)
+  const texts = textItems.map((t) => findText(t, sketchTexts));
+  if (texts.includes(null))
+    return skip("its text isn't in any sketch the dump has");
+  texts.forEach((t, i) =>
+    fillTextBox(sketchTexts.get(t.sketch), t.index, textItems[i]),
+  );
+  const sketches = new Set([
+    ...profiles.map((p) => p.sketch),
+    ...texts.map((t) => t.sketch),
+  ]);
+  if (!all.length || sketches.size !== 1)
     return skip("its profiles are not all from one sketch");
-  const sketch = profiles[0].sketch;
+  const [sketch] = sketches;
   const start = startOffset(f, sketchTransforms.get(sketch));
   if (start.reason) return skip(start.reason);
   const depth = extrudeDepth(f, sketchTransforms.get(sketch), start.value);
@@ -635,6 +651,8 @@ function extrudeStep(entry, bodies, sketchTransforms, report) {
     if (!targets.length || missing.length)
       return skip(`its body ${missing.join(", ")} was not imported`);
   }
+  if (op === "new" && texts.length && bodyNames.length !== 1)
+    return skip(`it makes ${bodyNames.length} bodies from text`);
   if (
     op === "new" &&
     bodyNames.length !== 1 &&
@@ -656,6 +674,8 @@ function extrudeStep(entry, bodies, sketchTransforms, report) {
       centroid: p.centroid.slice(0, 2),
       area: p.area,
     })),
+    // Indices into the sketch step's `texts`: each extruded whole.
+    texts: texts.map((t) => t.index),
     // A negative depth extrudes the other way in both programs.
     depth: depth.formula,
     startOffset: start.value,
@@ -788,15 +808,25 @@ export function planFromProbe(probe, { up } = {}) {
   const steps = [];
   const bodies = new Set();
   const sketchTransforms = new Map();
+  // Each sketch's texts as planned, for the extrudes of text to find.
+  const sketchTexts = new Map();
   const canvases = [];
   for (const entry of probe.timeline ?? []) {
     if (entry.isSuppressed || entry.isGroup) continue;
     const k = kind(entry.entityType);
     if (k === "Sketch") {
       sketchTransforms.set(entry.entity.name, entry.entity.transform);
-      steps.push(sketchStep(entry, toScene, variables, report));
+      const step = sketchStep(entry, toScene, variables, report);
+      sketchTexts.set(step.name, step.texts);
+      steps.push(step);
     } else if (k === "ExtrudeFeature") {
-      const s = extrudeStep(entry, bodies, sketchTransforms, report);
+      const s = extrudeStep(
+        entry,
+        bodies,
+        sketchTransforms,
+        sketchTexts,
+        report,
+      );
       if (s) steps.push(s);
     } else if (k === "FilletFeature")
       steps.push(...filletSteps(entry, bodies, toScene, report));
