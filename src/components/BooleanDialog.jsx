@@ -2,10 +2,10 @@ import { useState, useEffect } from "react";
 import { useStore } from "../store";
 import { useEscapeKey, useDebouncedPreview } from "./inputs.jsx";
 import { BAR_STYLE, barBtn, pickBtn } from "./viewport/overlayBar.js";
-import { performCsg, withCommitGuard } from "../three/occClient.js";
+import { performCsg } from "../three/occClient.js";
+import { commitBoolean } from "../three/booleanCommit.js";
 import { openMeshNotice } from "../three/importWeld.js";
 import { activePrecision } from "../three/resolution.js";
-import { maxItemId } from "../store/internals.js";
 
 const SOLID_TYPES = [
   "cube",
@@ -46,8 +46,6 @@ const BooleanDialog = () => {
   const setAdditiveObjectPick = useStore((s) => s.setAdditiveObjectPick);
   const setBooleanCutIds = useStore((s) => s.setBooleanCutIds);
   const items = useStore((s) => s.items);
-  const addItem = useStore((s) => s.addItem);
-  const consumeItems = useStore((s) => s.consumeItems);
   const printPrecision = useStore(activePrecision);
 
   const operation = booleanTool?.operation ?? "union";
@@ -194,9 +192,6 @@ const BooleanDialog = () => {
   const confirm = async () => {
     if (!valid) return;
     const ordered = orderedItems();
-    // The result inherits the primary object's material (for a difference that's
-    // the object being cut from).  Omitted when it uses the default material.
-    const primaryMaterial = ordered[0]?.material;
     const opLabel = OP_NAME[operation];
     // Checked before the boolean, shown once its result is committed.
     const notice = await openMeshNotice(ordered);
@@ -207,48 +202,15 @@ const BooleanDialog = () => {
       // spheres came back with 700-3,200 open edges along the intersection
       // curve, where OCC's result had none -- and with no recipe, so it never
       // rebuilt.  A mesh too dense for OCC is refused with an offer to
-      // simplify it (the notification below).
-      // Guarded: this dialog previews on a debounce, and a preview that
-      // supersedes mid-commit calls cancelOcc, which aborts the REAL op and
-      // hands back an empty mesh.  A slow fuse (a swept handle onto a spun cup)
-      // landed a 0-triangle body that way, with no error anywhere -- the same
-      // failure the hole/shell/emboss commits are guarded against.
-      const result = await withCommitGuard(() =>
-        performCsg({
-          selectedItems: ordered,
-          operation,
-          printPrecision,
-          allItems: items,
-        }),
-      );
-      if (!result) {
+      // simplify it (the notification below).  commitBoolean guards the op
+      // against this dialog's own debounced preview cancelling it: a slow
+      // fuse (a swept handle onto a spun cup) once landed a 0-triangle body
+      // that way, with no error anywhere.
+      const id = await commitBoolean(ordered, operation);
+      if (id == null) {
         useStore.getState().showNotification(`${opLabel} produced nothing.`);
         return;
       }
-      const id = maxItemId(useStore.getState().history) + 1;
-      addItem({
-        id,
-        // Named after the body it was made from (the one cut, or the first
-        // picked): the result replaces it, and "Cut 12" says nothing about
-        // which part it is.
-        name: ordered[0].name,
-        type: "csg",
-        children: [],
-        position: result.position,
-        scale: { x: 1, y: 1, z: 1 },
-        rotation: { x: 0, y: 0, z: 0 },
-        geometryData: result.geometryData,
-        ...(primaryMaterial && { material: primaryMaterial }),
-        // Recipe for re-running this boolean at a different resolution.
-        regenerator: {
-          kind: "boolean",
-          op: operation,
-          inputIds: ordered.map((i) => i.id),
-          originalCenter: result.position,
-          regeneratedAt: printPrecision,
-        },
-      });
-      consumeItems(ordered.map((i) => i.id));
       finish(id);
       warn();
     } catch (err) {

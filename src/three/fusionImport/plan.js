@@ -745,6 +745,46 @@ function moveStep(entry, bodies, toScene, report) {
   return { kind: "move", name, bodyNames, matrix: scene.elements.slice() };
 }
 
+// Fusion's Combine as a PurpleCAD Boolean.  Its target and tools can only be
+// read with the timeline rolled back to before it, so they are in the probe's
+// `inputs`; read after the feature, Fusion refuses them ("Didn't roll editing
+// feature back").
+const COMBINE_OPERATIONS = { 0: "union", 1: "difference", 2: "intersection" };
+
+function combineStep(entry, bodies, report) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const cut = shortOf(f.toolBodies, "tool bodies");
+  if (cut) return skip(cut);
+  if (f.isNewComponent) return skip("it puts its result in a new component");
+  const op = COMBINE_OPERATIONS[f.operation];
+  if (!op)
+    return skip(
+      `its operation (${f.operation}) isn't a join, cut or intersect`,
+    );
+  const target = f.targetBody?.name;
+  const tools = items(f.toolBodies).map((b) => b.name);
+  if (!target || !tools.length)
+    return skip("the dump doesn't name its target and tool bodies");
+  const missing = [target, ...tools].filter((b) => !bodies.has(b));
+  if (missing.length)
+    return skip(`its body ${missing.join(", ")} was not imported`);
+  // Tools that aren't kept are gone in Fusion from here on.
+  if (!f.isKeepToolBodies) for (const t of tools) bodies.delete(t);
+  return {
+    kind: "combine",
+    name,
+    op,
+    target,
+    tools,
+    keepTools: !!f.isKeepToolBodies,
+  };
+}
+
 // A copied body: Fusion's CopyPasteBody names its source (sourceBody) and
 // the copy it made (bodies).  One body per copy: with several, nothing in the
 // dump says which copy is which source's.
@@ -878,7 +918,10 @@ export function planFromProbe(probe, { up } = {}) {
       steps.push(...bevelSteps(entry, bodies, toScene, report));
     else if (k === "ChamferFeature")
       steps.push(...bevelSteps(entry, bodies, toScene, report, true));
-    else if (k === "CopyPasteBody") {
+    else if (k === "CombineFeature") {
+      const s = combineStep(entry, bodies, report);
+      if (s) steps.push(s);
+    } else if (k === "CopyPasteBody") {
       const s = copyStep(entry, bodies, report);
       if (s) steps.push(s);
     } else if (k === "MoveFeature") {

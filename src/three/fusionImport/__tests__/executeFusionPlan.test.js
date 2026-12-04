@@ -694,6 +694,79 @@ describe("executeFusionPlan", () => {
     check("after a full recalculation");
   }, 60000);
 
+  // The coaster's Combine1: cut a copy out of a body and keep the copy.  The
+  // cut body keeps its name, and the tool is still there, unchanged.
+  it("cuts with a Combine and keeps its tool body", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    probe.timeline = probe.timeline.slice(0, 2);
+    const body = (name) => ({
+      items: [{ type: "adsk::fusion::BRepBody", name }],
+    });
+    probe.timeline.push(
+      {
+        name: "CopyPasteBodies1",
+        entityType: "adsk::fusion::CopyPasteBody",
+        entity: { sourceBody: body("Plate"), bodies: body("Plate (1)") },
+      },
+      {
+        name: "Shift",
+        entityType: "adsk::fusion::MoveFeature",
+        entity: { bodies: body("Plate (1)") },
+        inputs: {
+          inputEntities: body("Plate (1)"),
+          // 10 mm along X; Fusion's matrices are in centimetres.
+          definition: {
+            type: "adsk::fusion::MoveFeatureFreeMoveDefinition",
+            transform: {
+              array: [1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            },
+          },
+        },
+      },
+      {
+        name: "Combine1",
+        entityType: "adsk::fusion::CombineFeature",
+        entity: { operation: 1, isKeepToolBodies: true, isNewComponent: false },
+        inputs: {
+          targetBody: body("Plate").items[0],
+          toolBodies: body("Plate (1)"),
+        },
+      },
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const visible = (name) =>
+      useStore
+        .getState()
+        .items.filter((i) => i.name === name && i.visible !== false);
+    const check = (when) => {
+      const [plate] = visible("Plate");
+      const [tool] = visible("Plate (1)");
+      expect(visible("Plate").length, `visible Plates ${when}`).toBe(1);
+      expect(tool, `the kept tool ${when}`).toBeDefined();
+      const cut = measure(plate);
+      const kept = measure(tool);
+      const box = (m) => [...m.lo, ...m.hi].map((v) => +v.toFixed(3) + 0);
+      // The 20 x 10 x 5 mm plate less the half the copy overlaps.
+      expect(box(cut), `Plate ${when}`).toEqual([0, 0, 0, 10, 10, 5]);
+      expect(cut.volume, `Plate ${when}`).toBeCloseTo(500, 3);
+      expect(box(kept), `Plate (1) ${when}`).toEqual([10, 0, 0, 30, 10, 5]);
+      // The tool is the whole plate, its one 2 mm rounded corner included:
+      // 20 x 10 x 5 less 5 (4 - pi).  The mesh's chords read a little under.
+      const plateVolume = 1000 - 5 * (4 - Math.PI);
+      expect(
+        Math.abs(kept.volume - plateVolume),
+        `Plate (1) ${when}: ${kept.volume} against ${plateVolume}`,
+      ).toBeLessThan(0.1);
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
   // A plain extrude places its profile centroid inside its transform, so a
   // turn about an axis away from it must still land the whole outline: the
   // same moves on the plate before its hole and boss.
