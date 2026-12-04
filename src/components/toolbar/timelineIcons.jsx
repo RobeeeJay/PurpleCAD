@@ -58,6 +58,8 @@ export const LoftIcon = () => <SvgIcon name="step-loft" size={14} />;
 
 export const MirrorIcon = () => <SvgIcon name="step-mirror" size={14} />;
 
+export const DuplicateIcon = () => <SvgIcon name="duplicate" size={14} />;
+
 export const CircularPatternIcon = () => (
   <SvgIcon name="step-pattern-circular" size={14} />
 );

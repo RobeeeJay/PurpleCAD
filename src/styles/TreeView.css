@@ -59,6 +59,12 @@
   color: var(--text-primary);
 }
 
+.tree-header-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+  background: none;
+}
+
 .tree-header-btn.active {
   color: rgb(var(--accent-rgb));
 }

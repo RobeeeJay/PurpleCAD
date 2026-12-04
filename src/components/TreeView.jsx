@@ -5,6 +5,7 @@ import { ComponentIcon, NewComponentIcon } from "./icons/componentIcons.jsx";
 import ComponentMotionButtons from "./ComponentMotionButtons.jsx";
 import "../styles/TreeView.css";
 import SvgIcon from "./icons/SvgIcon.jsx";
+import { canDuplicate, duplicateBody } from "../three/duplicateBody.js";
 
 const SketchObjectIcon = () => <SvgIcon name="tree-sketch" size={16} />;
 
@@ -18,6 +19,8 @@ const PlaneObjectIcon = () => <SvgIcon name="tree-plane" size={16} />;
 const SoloIcon = () => <SvgIcon name="tree-solo" size={14} />;
 
 const InspectorIcon = () => <SvgIcon name="tree-inspector" size={16} />;
+
+const DuplicateIcon = () => <SvgIcon name="duplicate" size={16} />;
 
 const VisibleIcon = () => <SvgIcon name="visible" size={12} />;
 
@@ -330,6 +333,27 @@ const TreeView = ({ items }) => {
   const hideHiddenItems = useStore((s) => s.hideHiddenItems);
   const toggleHideHiddenItems = useStore((s) => s.toggleHideHiddenItems);
   const setSceneInspectorOpen = useStore((s) => s.setSceneInspectorOpen);
+  const selectedIds = useStore((s) => s.selectedIds);
+  // The selected bodies a Duplicate would copy; sketches and planes aren't.
+  const toDuplicate = selectedIds.filter((id) =>
+    canDuplicate(items.find((i) => i.id === id)),
+  );
+  // One duplicate at a time: a second click mid-op would copy twice.
+  const [duplicating, setDuplicating] = useState(false);
+  const handleDuplicate = async () => {
+    setDuplicating(true);
+    try {
+      let last = null;
+      for (const id of toDuplicate) last = await duplicateBody(id);
+      if (last != null) useStore.getState().selectItem(last);
+    } catch (err) {
+      useStore
+        .getState()
+        .showNotification(`The duplicate couldn't be made: ${err.message}`);
+    } finally {
+      setDuplicating(false);
+    }
+  };
   const [dragState, setDragState] = useState({
     draggingId: null,
     draggingKind: null,
@@ -448,6 +472,18 @@ const TreeView = ({ items }) => {
             onClick={() => setSceneInspectorOpen(true)}
           >
             <InspectorIcon />
+          </button>
+          <button
+            className="tree-header-btn"
+            data-tooltip={
+              toDuplicate.length
+                ? "Duplicate — a copy of the selected body, in the same place"
+                : "Duplicate — select a body to copy"
+            }
+            disabled={!toDuplicate.length || duplicating}
+            onClick={handleDuplicate}
+          >
+            <DuplicateIcon />
           </button>
           <button
             className="tree-header-btn"

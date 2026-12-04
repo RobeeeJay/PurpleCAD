@@ -11,13 +11,17 @@ import { applyMaterialToMesh } from "../objectMaterials.js";
 // preview of the source must also re-skin the clone.
 const tracksSource = (item, sourceId) =>
   item.regenerator?.kind === "pattern3d" &&
+  item.regenerator.patternType !== "copy" &&
   item.regenerator.sourceId === sourceId;
 
 // Does this item render with the DEFAULT material? (no own material, and — for a
 // clone — its source has no own material either, so it falls through to default).
 const usesDefault = (item, items) => {
   if (item.material) return false;
-  if (item.regenerator?.kind === "pattern3d") {
+  if (
+    item.regenerator?.kind === "pattern3d" &&
+    item.regenerator.patternType !== "copy"
+  ) {
     const src = items.find((i) => i.id === item.regenerator.sourceId);
     if (src?.material) return false;
   }
