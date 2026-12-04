@@ -108,6 +108,16 @@ function getFont(fontId) {
   );
 }
 
+// How far the pen moves after `ch`, in sketch units at `size` -- the same
+// advance generateShapes lays a line out with (three's fonts carry no kerning).
+export function glyphAdvance(ch, size, fontId) {
+  const font = getFont(fontId);
+  const data = font?.data;
+  if (!data) return 0;
+  const g = data.glyphs[ch] || data.glyphs["?"];
+  return g ? (g.ha * size) / data.resolution : 0;
+}
+
 // True only when the EXACT requested font is available (a loaded system font or
 // a built-in) — NOT the silent default fallback.  Callers that regenerate cached
 // glyph contours (eg the resolution-change re-tessellation) check this so a

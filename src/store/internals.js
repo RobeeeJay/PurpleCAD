@@ -724,6 +724,7 @@ export const SHAPE_INDEX_FIELDS = [
   "lineShapeIdx",
   "lineIdx",
   "centerShapeIdx",
+  "pathIdx",
 ];
 
 // Fields holding a LIST of shape indices: a centre constraint names each of

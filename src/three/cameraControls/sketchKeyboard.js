@@ -16,8 +16,14 @@ import {
 
 // What a copy carries besides the shapes: the joins between them, and the lock
 // that keeps a cog or a text a single editable shape -- without it a pasted
-// cog was plain outline that its editor would no longer open on.
-const CLIPBOARD_CONSTRAINTS = new Set(["coincident", "cog", "text"]);
+// cog was plain outline that its editor would no longer open on.  Text on a
+// path keeps following its path when the path is copied with it.
+const CLIPBOARD_CONSTRAINTS = new Set([
+  "coincident",
+  "cog",
+  "text",
+  "textPath",
+]);
 import {
   selectedSketchLineIndices,
   offsetSelectedSketchGeometry,

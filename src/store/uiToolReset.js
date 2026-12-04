@@ -6,6 +6,8 @@
 
 // The timeline label of a face-to-ground step, which records rotation too.
 export const LAID_ON_FACE = "Laid on face";
+// A move that both turns and shifts a body, as an imported Fusion Move does.
+export const MOVED_AND_TURNED = "Moved and turned";
 
 export const TOOL_RESET_PATCH = {
   sketchPlacementMode: false,

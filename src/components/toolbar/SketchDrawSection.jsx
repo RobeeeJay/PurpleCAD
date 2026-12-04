@@ -46,6 +46,12 @@ const SKETCH_TOOLS = [
     icon: <SvgIcon name="text" size={20} />,
   },
   {
+    id: "textPath",
+    label:
+      "Text on Path — click a line, arc, circle or curve to lay text along it",
+    icon: <SvgIcon name="text-path" size={20} />,
+  },
+  {
     id: "cog",
     label: "Cog — pick a centre point, then set the gear in the dialog",
     icon: <CogArt />,
@@ -69,7 +75,10 @@ const SketchDrawSection = () => {
             // Kick off system-font enumeration on the text tool's click — a real
             // user gesture, so the Local Font Access permission prompt can fire
             // and the (slow) first query is likely done before the dialog opens.
-            if (tool.id === "text" && activeSketchTool !== "text")
+            if (
+              (tool.id === "text" || tool.id === "textPath") &&
+              activeSketchTool !== tool.id
+            )
               enumerateSystemFonts();
             // The cog opens its dialog straight away, Centre button live.
             if (tool.id === "cog") {

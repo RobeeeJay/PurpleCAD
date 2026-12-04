@@ -9,6 +9,7 @@
 // snap helpers, and hover/constraint-selection visuals live in cameraControls
 // and are passed in — they are shared with the extrude and 3D-view paths.
 
+import { TEXT_PATH_TYPES } from "../textOnPath.js";
 import * as THREE from "three";
 import { useStore } from "../../store";
 import { effectiveSketchSelTypes } from "../../store/selectionMode.js";
@@ -1314,6 +1315,38 @@ export function createSketchInteraction(
           store.setTextDraft({
             x: local.x,
             y: local.y,
+            text: "Text",
+            heightMm: 10,
+            font: TEXT_DEFAULT_FONT_ID,
+            editIdx: null,
+          });
+        }
+      }
+      return true;
+    }
+    // Text on Path: a click on a line or curve opens the Text dialog laying
+    // the text along it.
+    if (activeSketchToolRef.current === "textPath") {
+      const dx = e.clientX - (controls.mouseDownX ?? e.clientX);
+      const dy = e.clientY - (controls.mouseDownY ?? e.clientY);
+      const g = sketchShapesGroupRef?.current;
+      if (Math.hypot(dx, dy) < 5 && g) {
+        const hits = hitTestSketchLines(
+          makeRay(e.clientX, e.clientY),
+          g.children.filter((c) => c.userData.shapeIdx != null),
+        );
+        const idx = hits[0]?.object.userData.shapeIdx;
+        const sketch = itemsRef.current.find(
+          (i) => i.id === selectedIdRef.current,
+        );
+        if (TEXT_PATH_TYPES.includes(sketch?.shapes?.[idx]?.type)) {
+          const store = useStore.getState();
+          store.setActiveSketchTool(null);
+          store.setTextDraft({
+            pathIdx: idx,
+            offsetMm: 0,
+            align: "start",
+            flip: false,
             text: "Text",
             heightMm: 10,
             font: TEXT_DEFAULT_FONT_ID,

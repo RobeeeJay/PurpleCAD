@@ -8,6 +8,7 @@
 // design's world IS the scene frame (Y up); a Z-up one is the user frame,
 // internal (x, z, -y).
 
+import { fillTextBox, findText, planTexts } from "./texts.js";
 import * as THREE from "three";
 import { lengthFormula } from "./expressions.js";
 import { nurbsPoint, nurbsToCubics } from "./nurbs.js";
@@ -383,6 +384,7 @@ function sketchStep(entry, toScene, variables, report) {
     shapes,
     constraints: m.constraints,
     splineDeviationMm,
+    texts: planTexts(sk),
   };
 }
 
@@ -529,6 +531,26 @@ export function fusionDesignName(probe, fileName = "") {
 // adsk.fusion.FeatureOperations
 const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
 
+// How far a flat face parallel to a sketch lies along the sketch's normal
+// (scene units), or null with a reason.
+function faceAlong(face, sketchTransform, what) {
+  const t = sketchTransform;
+  const normal = [t[2], t[6], t[10]];
+  const origin = [t[3], t[7], t[11]];
+  const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  if (
+    face.surface !== "Plane" ||
+    Math.abs(Math.abs(dot(face.normal, normal)) - 1) > 1e-9
+  )
+    return { reason: `it ${what} a face that isn't parallel to its sketch` };
+  return {
+    value: dot(
+      face.point.map((v, i) => v - origin[i]),
+      normal,
+    ),
+  };
+}
+
 // Where an extrude starts, as a distance along its sketch's normal (scene
 // units), or null with a reason.  A start from a face is supported when the
 // face is flat and parallel to the sketch: then it is PurpleCAD's startOffset.
@@ -542,28 +564,35 @@ function startOffset(f, sketchTransform) {
     k === "FromEntityStartDefinition" &&
     kind(start.entity?.type) === "BRepFace"
   ) {
-    const face = start.entity;
-    const t = sketchTransform;
-    const normal = [t[2], t[6], t[10]];
-    const origin = [t[3], t[7], t[11]];
-    const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-    if (
-      face.surface !== "Plane" ||
-      Math.abs(Math.abs(dot(face.normal, normal)) - 1) > 1e-9
-    )
-      return {
-        reason: "it starts from a face that isn't parallel to its sketch",
-      };
-    const along = dot(
-      face.point.map((v, i) => v - origin[i]),
-      normal,
-    );
-    return { value: along + offset };
+    const at = faceAlong(start.entity, sketchTransform, "starts from");
+    return at.reason ? at : { value: at.value + offset };
   }
   return { reason: `it starts from a ${k}` };
 }
 
-function extrudeStep(entry, bodies, sketchTransforms, report) {
+// An extrude's depth as a formula in mm, or a reason it can't be had.  One
+// that runs up to a flat face parallel to its sketch is the distance from its
+// start to that face -- a number, fixed at the import: Fusion's follows the
+// face if the face later moves, PurpleCAD's stays put.
+function extrudeDepth(f, sketchTransform, start) {
+  const k = kind(f.extentOne?.type);
+  if (k === "DistanceExtentDefinition") return length(f.extentOne.distance);
+  if (
+    k === "ToEntityExtentDefinition" &&
+    kind(f.extentOne.entity?.type) === "BRepFace"
+  ) {
+    const at = faceAlong(f.extentOne.entity, sketchTransform, "runs up to");
+    if (at.reason) return at;
+    const cm = at.value + (f.extentOne.offset?.value ?? 0) - start;
+    return {
+      formula: String(Number((cm * 10).toPrecision(12))),
+      note: `runs up to a face, so its depth is fixed at ${Number((cm * 10).toPrecision(6))} mm`,
+    };
+  }
+  return { reason: `it extends to a ${k}, not a distance or a face` };
+}
+
+function extrudeStep(entry, bodies, sketchTransforms, sketchTexts, report) {
   const f = { ...entry.entity, ...entry.inputs };
   const name = entry.name;
   const op = OPERATIONS[f.operation];
@@ -574,20 +603,40 @@ function extrudeStep(entry, bodies, sketchTransforms, report) {
   if (!op) return skip("only new-body, join and cut extrudes are imported");
   if (f.hasTwoExtents || f.symmetricExtent || f.isThinExtrude)
     return skip("it is two-sided, symmetric or thin");
-  if (kind(f.extentOne?.type) !== "DistanceExtentDefinition")
-    return skip(`it extends to a ${kind(f.extentOne?.type)}, not a distance`);
   if (Math.abs(f.taperAngleOne?.value ?? 0) > 1e-12)
     return skip("it is tapered");
   const cut =
     shortOf(f.profile, "profiles") ?? shortOf(entry.entity.bodies, "bodies");
   if (cut) return skip(cut);
-  const profiles = items(f.profile);
-  const sketches = new Set(profiles.map((p) => p.sketch));
-  if (!profiles.length || sketches.size !== 1)
+  const all = items(f.profile);
+  // Fusion can also extrude a sketch text object itself.  Its items name no
+  // sketch; they're found by their characters and place among the sketches'
+  // texts.  (Unchecked, a text's missing sketch passed the one-sketch check
+  // below as a single `undefined` sketch, and the planner threw.)
+  const profiles = all.filter((p) => kind(p.type) === "Profile");
+  const textItems = all.filter((p) => kind(p.type) === "SketchText");
+  const other = all.find(
+    (p) => !["Profile", "SketchText"].includes(kind(p.type)),
+  );
+  if (other)
+    return skip(`it extrudes a ${kind(other.type)} rather than profiles`);
+  const texts = textItems.map((t) => findText(t, sketchTexts));
+  if (texts.includes(null))
+    return skip("its text isn't in any sketch the dump has");
+  texts.forEach((t, i) =>
+    fillTextBox(sketchTexts.get(t.sketch), t.index, textItems[i]),
+  );
+  const sketches = new Set([
+    ...profiles.map((p) => p.sketch),
+    ...texts.map((t) => t.sketch),
+  ]);
+  if (!all.length || sketches.size !== 1)
     return skip("its profiles are not all from one sketch");
-  const sketch = profiles[0].sketch;
+  const [sketch] = sketches;
   const start = startOffset(f, sketchTransforms.get(sketch));
   if (start.reason) return skip(start.reason);
+  const depth = extrudeDepth(f, sketchTransforms.get(sketch), start.value);
+  if (depth.reason) return skip(depth.reason);
   const bodyNames = items(entry.entity.bodies).map((b) => b.name);
   // A join or cut works on bodies that exist already: the ones Fusion was
   // told to (participantBodies, readable from probe version 3), or, when
@@ -602,6 +651,8 @@ function extrudeStep(entry, bodies, sketchTransforms, report) {
     if (!targets.length || missing.length)
       return skip(`its body ${missing.join(", ")} was not imported`);
   }
+  if (op === "new" && texts.length && bodyNames.length !== 1)
+    return skip(`it makes ${bodyNames.length} bodies from text`);
   if (
     op === "new" &&
     bodyNames.length !== 1 &&
@@ -610,7 +661,6 @@ function extrudeStep(entry, bodies, sketchTransforms, report) {
     return skip(
       `it makes ${bodyNames.length} bodies from ${profiles.length} profiles`,
     );
-  const depth = length(f.extentOne.distance);
   if (depth.note) report.push(`${name}: ${depth.note}`);
   for (const b of bodyNames) bodies.add(b);
   return {
@@ -624,6 +674,8 @@ function extrudeStep(entry, bodies, sketchTransforms, report) {
       centroid: p.centroid.slice(0, 2),
       area: p.area,
     })),
+    // Indices into the sketch step's `texts`: each extruded whole.
+    texts: texts.map((t) => t.index),
     // A negative depth extrudes the other way in both programs.
     depth: depth.formula,
     startOffset: start.value,
@@ -647,6 +699,50 @@ function selection(edgeSet, toScene) {
       faces.push({ point: point(e.point), normal: dir(e.normal) });
   }
   return { edges, faces };
+}
+
+// A Move of whole bodies, as the rigid motion it applies in the scene frame
+// (a Matrix4's elements).  A free move is Fusion's own matrix; a rotation is
+// built about its axis's line.  Anything else -- moving faces, a point-to-
+// point move -- is skipped with its kind.
+function moveStep(entry, bodies, toScene, report) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const moved = items(f.inputEntities ?? entry.entity.bodies);
+  const other = moved.find((m) => kind(m.type) !== "BRepBody");
+  if (!moved.length || other)
+    return skip(`it moves a ${kind(other?.type) || "selection"}, not bodies`);
+  const bodyNames = moved.map((b) => b.name);
+  const missing = bodyNames.filter((b) => !bodies.has(b));
+  if (missing.length)
+    return skip(`its body ${missing.join(", ")} was not imported`);
+  const def = f.definition ?? {};
+  const k = kind(def.type);
+  let motion;
+  if (k === "MoveFeatureFreeMoveDefinition" && def.transform?.array)
+    motion = new THREE.Matrix4().set(...def.transform.array);
+  else if (k === "MoveFeatureRotateDefinition" && def.axisEntity?.geometry) {
+    const line = def.axisEntity.geometry;
+    const o = new THREE.Vector3(...line.origin.array);
+    const axis = new THREE.Vector3(...line.direction.array).normalize();
+    motion = new THREE.Matrix4()
+      .makeTranslation(o.x, o.y, o.z)
+      .multiply(new THREE.Matrix4().makeRotationAxis(axis, def.angle.value))
+      .multiply(new THREE.Matrix4().makeTranslation(-o.x, -o.y, -o.z));
+  } else return skip(`it is a ${k || "move"} PurpleCAD can't read`);
+  const scene = toScene
+    .clone()
+    .multiply(motion)
+    .multiply(toScene.clone().invert());
+  const scale = new THREE.Vector3();
+  scene.decompose(new THREE.Vector3(), new THREE.Quaternion(), scale);
+  if (scale.toArray().some((v) => Math.abs(Math.abs(v) - 1) > 1e-9))
+    return skip("it scales as well as moving");
+  return { kind: "move", name, bodyNames, matrix: scene.elements.slice() };
 }
 
 function filletSteps(entry, bodies, toScene, report) {
@@ -712,19 +808,32 @@ export function planFromProbe(probe, { up } = {}) {
   const steps = [];
   const bodies = new Set();
   const sketchTransforms = new Map();
+  // Each sketch's texts as planned, for the extrudes of text to find.
+  const sketchTexts = new Map();
   const canvases = [];
   for (const entry of probe.timeline ?? []) {
     if (entry.isSuppressed || entry.isGroup) continue;
     const k = kind(entry.entityType);
     if (k === "Sketch") {
       sketchTransforms.set(entry.entity.name, entry.entity.transform);
-      steps.push(sketchStep(entry, toScene, variables, report));
+      const step = sketchStep(entry, toScene, variables, report);
+      sketchTexts.set(step.name, step.texts);
+      steps.push(step);
     } else if (k === "ExtrudeFeature") {
-      const s = extrudeStep(entry, bodies, sketchTransforms, report);
+      const s = extrudeStep(
+        entry,
+        bodies,
+        sketchTransforms,
+        sketchTexts,
+        report,
+      );
       if (s) steps.push(s);
     } else if (k === "FilletFeature")
       steps.push(...filletSteps(entry, bodies, toScene, report));
-    else if (k === "Canvas") {
+    else if (k === "MoveFeature") {
+      const s = moveStep(entry, bodies, toScene, report);
+      if (s) steps.push(s);
+    } else if (k === "Canvas") {
       const c = canvasImage(entry, report);
       if (c) canvases.push({ ...c, at: steps.length });
     } else

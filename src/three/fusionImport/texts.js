@@ -1,0 +1,199 @@
+// Fusion sketch text, brought across as PurpleCAD text laid along a
+// construction line.  Fusion places a text as a box: a corner (`position`),
+// an angle, and the box's size, which the probe has as its axis-aligned
+// bounding box.  PurpleCAD lays the same characters, in the same installed
+// font at the same size, on a dashed line along the box's baseline
+// direction, placed so its letters' ink is centred in Fusion's box.  Fusion's
+// own layout inside the box can't be read (the probe gets an internal error
+// asking for it), so centring is the guess, and the import notes how the ink
+// compares with the box.
+
+import {
+  TEXT_FONTS,
+  enumerateSystemFonts,
+  ensureFontLoaded,
+  glyphAdvance,
+  textToLoops,
+} from "../sketchText.js";
+import { makePathTextShape } from "../textOnPath.js";
+import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
+import { activePrecision } from "../resolution.js";
+
+// PurpleCAD's text height isn't the font's em.  three.js's font converters
+// (TTFLoader, and facetype.js for the bundled typefaces) scale glyphs by
+// 100000 / (72 * unitsPerEm) against a resolution of 1000, so a text of
+// height h draws an em of h / 0.72.  Fusion's height is the em: measured on
+// the medal, Impact at Fusion's 8 mm came out 1.389 times Fusion's box both
+// ways (22.46 x 8.91 mm against 16.17 x 6.42) until scaled by this.
+const EM_PER_HEIGHT = 0.72;
+
+// Below this |cos^2 - sin^2| a turned box's size can't be told from its
+// bounding box (at 45 degrees every box of the same perimeter fits it).
+const BOX_SOLVABLE = 0.05;
+
+// Fusion's texts in a sketch, in its order -- the order an extrude's text
+// items are matched against.  Each is what placing it needs, or a reason it
+// can't be placed; either way with its characters and corner, to be found by.
+export function planTexts(sk) {
+  return (sk.texts ?? []).map(planText);
+}
+
+// One Fusion text.  A sketch's own list of texts comes without the box's
+// corners (the probe writes them one level too shallow); an extrude of the
+// text has them on its item, and fillTextBox takes them from there.
+export function planText(t) {
+  const pos = t.position?.array;
+  const at = { text: t.text, position: pos && [pos[0], pos[1]] };
+  if (t.isHorizontalFlip || t.isVerticalFlip)
+    return { ...at, reason: "it is mirrored" };
+  const min = t.boundingBox?.minPoint?.array;
+  const max = t.boundingBox?.maxPoint?.array;
+  if (!min || !max || !pos || !t.fontName || !(t.height > 0))
+    return { ...at, reason: "the dump has no box, font or height for it" };
+  const W = max[0] - min[0];
+  const H = max[1] - min[1];
+  const c = Math.abs(Math.cos(t.angle ?? 0));
+  const s = Math.abs(Math.sin(t.angle ?? 0));
+  const det = c * c - s * s;
+  if (Math.abs(det) < BOX_SOLVABLE)
+    return { ...at, reason: "it is turned too near 45 degrees to size" };
+  return {
+    ...at,
+    fontName: t.fontName,
+    height: t.height,
+    angle: t.angle ?? 0,
+    w: (W * c - H * s) / det,
+    h: (H * c - W * s) / det,
+  };
+}
+
+// An extrude's text item read in full, in place of the sketch's planned text
+// when that one lacked its box.
+export function fillTextBox(texts, index, item) {
+  if (!texts[index].reason) return;
+  const full = planText(item);
+  if (!full.reason) texts[index] = full;
+}
+
+// Which planned text an extrude's SketchText item is: the same characters at
+// the same place, in any sketch.  { sketch, index } or null.
+export function findText(item, sketchTexts) {
+  const pos = item.position?.array;
+  if (!pos) return null;
+  for (const [sketch, texts] of sketchTexts) {
+    const index = texts.findIndex(
+      (t) =>
+        t.text === item.text &&
+        t.position &&
+        Math.hypot(t.position[0] - pos[0], t.position[1] - pos[1]) < 1e-9,
+    );
+    if (index !== -1) return { sketch, index };
+  }
+  return null;
+}
+
+// The PurpleCAD font for a Fusion font name: a bundled one of that name, else
+// the installed family, loaded.  Null when neither exists.
+async function fontFor(name) {
+  const bundled = TEXT_FONTS.find(
+    (f) => f.label.toLowerCase() === name.toLowerCase(),
+  );
+  if (bundled) return bundled.id;
+  const installed = (await enumerateSystemFonts()).find(
+    (f) => f.label.toLowerCase() === name.toLowerCase(),
+  );
+  return installed && (await ensureFontLoaded(installed.id))
+    ? installed.id
+    : null;
+}
+
+// Add a sketch step's texts to its shapes before the sketch is made: for each,
+// a dashed line and text laid on it, linked by the text and textPath
+// constraints.  Returns the shapes, the constraints, and each planned text's
+// shape index (null where it was left out, with a note saying why).
+export async function placeTexts(step, notes) {
+  const shapes = [...step.shapes];
+  const constraints = [...(step.constraints ?? [])];
+  const textShapes = [];
+  for (const t of step.texts ?? []) {
+    const left = (why) => {
+      notes.push(`${step.name}: text "${t.text}" left out, because ${why}`);
+      textShapes.push(null);
+    };
+    if (t.reason) {
+      left(t.reason);
+      continue;
+    }
+    const font = await fontFor(t.fontName);
+    const height = t.height * EM_PER_HEIGHT;
+    if (!font) {
+      left(`the font ${t.fontName} isn't installed here`);
+      continue;
+    }
+    // Ink extents of the straight text, baseline at y = 0, pen from x = 0.
+    const pts = textToLoops(t.text, height, font).flatMap((l) => l.pts);
+    if (!pts.length) {
+      left(`${t.fontName} has no outlines for it`);
+      continue;
+    }
+    const xs = pts.map((p) => p.x);
+    const ys = pts.map((p) => p.y);
+    const ink = {
+      x0: Math.min(...xs),
+      x1: Math.max(...xs),
+      y0: Math.min(...ys),
+      y1: Math.max(...ys),
+    };
+    // Box frame: u along the text, v up it, from the box's corner.
+    const u = [Math.cos(t.angle), Math.sin(t.angle)];
+    const v = [-u[1], u[0]];
+    const at = (a, b) => ({
+      x: t.position[0] + u[0] * a + v[0] * b,
+      y: t.position[1] + u[1] * a + v[1] * b,
+    });
+    const bx = t.w / 2 - (ink.x0 + ink.x1) / 2;
+    const by = t.h / 2 - (ink.y0 + ink.y1) / 2;
+    const length = [...t.text].reduce(
+      (a, ch) => a + glyphAdvance(ch, height, font),
+      0,
+    );
+    const a = at(bx, by);
+    const b = at(bx + length, by);
+    const line = {
+      type: "line",
+      x1: a.x,
+      y1: a.y,
+      x2: b.x,
+      y2: b.y,
+      dashed: true,
+    };
+    const text = makePathTextShape({ text: t.text, height, font }, line, 0);
+    const lineIdx = shapes.length;
+    shapes.push(line, text);
+    constraints.push(
+      { type: "text", shapeIdx: lineIdx + 1 },
+      { type: "textPath", shapeIdx: lineIdx + 1, pathIdx: lineIdx },
+    );
+    textShapes.push(lineIdx + 1);
+    const mm = (n) => (n * 10).toFixed(2);
+    notes.push(
+      `${step.name}: text "${t.text}" in ${t.fontName}, centred in Fusion's ${mm(t.w)} x ${mm(t.h)} mm box; its letters are ${mm(ink.x1 - ink.x0)} x ${mm(ink.y1 - ink.y0)} mm`,
+    );
+  }
+  return { shapes, constraints, textShapes };
+}
+
+// The regions a text's glyphs make, as the document samples them: each
+// letter with its counters as holes.  A counter is also a region of its own,
+// and isn't one of the text's solid parts.
+export function textRegions(sketch, shapeIdx) {
+  const mine = regionsWithShapes(sketch.shapes, 32, activePrecision()).filter(
+    (r) =>
+      r.polygon.length >= 3 &&
+      r.loopShapes.outer.length === 1 &&
+      r.loopShapes.outer[0] === shapeIdx,
+  );
+  const key = (p) => JSON.stringify(p);
+  const counters = new Set(mine.flatMap((r) => r.holes.map(key)));
+  return mine.filter((r) => !counters.has(key(r.polygon)));
+}
