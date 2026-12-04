@@ -236,14 +236,14 @@ export async function runCutExtrusion(extrudeItemId, sourceItemId) {
       const id = maxItemId(useStore.getState().history) + 1;
       useStore.getState().addItem({
         id,
-        name: `Cut ${id}`,
+        name: target.name,
         type: "csg",
         children: [],
         position: result.position,
         scale: { x: 1, y: 1, z: 1 },
         rotation: { x: 0, y: 0, z: 0 },
         geometryData: result.geometryData,
-        // A cut replaces the target, so inherit the target's material.
+        // A cut replaces the target, so it keeps the target's name and material.
         ...(target.material && { material: target.material }),
         regenerator: {
           kind: "boolean",
@@ -314,14 +314,14 @@ export async function runCutExtrudes(extrudeDefs, sourceItemId, cutId) {
       if (!result) continue;
       useStore.getState().addItem({
         id,
-        name: `Cut ${id}`,
+        name: target.name,
         type: "csg",
         children: [],
         position: result.position,
         scale: { x: 1, y: 1, z: 1 },
         rotation: { x: 0, y: 0, z: 0 },
         geometryData: result.geometryData,
-        // A cut replaces the target, so inherit the target's material.
+        // A cut replaces the target, so it keeps the target's name and material.
         ...(target.material && { material: target.material }),
         regenerator: {
           kind: "extrudeCut",
@@ -404,7 +404,9 @@ export async function runExtrudeUnion(extrudeDefs, hostIds = [], unionId) {
     committed = true;
     useStore.getState().addItem({
       id: unionId,
-      name: `Extruded ${unionId}`,
+      // A boss joined onto a body keeps that body's name; a freestanding
+      // extrude has none to keep.
+      name: hosts[0]?.name ?? `Extruded ${unionId}`,
       type: "csg",
       children: [],
       position: result.position,
@@ -462,7 +464,7 @@ export async function runUnionExtrudes(extrudeIds, solidIds = [], unionId) {
     if (!result) return;
     useStore.getState().addItem({
       id: unionId,
-      name: `Union ${unionId}`,
+      name: solids[0]?.name ?? `Union ${unionId}`,
       type: "csg",
       children: [],
       position: result.position,

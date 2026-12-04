@@ -446,6 +446,10 @@ test.describe.serial("rook", () => {
     const seenBefore = await page.evaluate(() =>
       window.__store.getState().items.map((i) => i.id),
     );
+    const rookName = await page.evaluate(
+      (id) => window.__store.getState().items.find((i) => i.id === id).name,
+      rookId,
+    );
     await page.evaluate((id) => {
       const s = window.__store.getState();
       s.startBooleanTool("difference");
@@ -495,6 +499,13 @@ test.describe.serial("rook", () => {
       seenBefore,
     );
 
+    // The cut replaces the rook, so it keeps the rook's name.
+    expect(
+      await page.evaluate(
+        (id) => window.__store.getState().items.find((i) => i.id === id).name,
+        rookId,
+      ),
+    ).toBe(rookName);
     expect(await tris(rookId)).toBeGreaterThan(beforeTris);
     // FIVE gaps round the rim: at the top of the band there is material where a
     // merlon stands and none where a gap was cut.

@@ -72,8 +72,6 @@ defineCommand({
   },
 });
 
-const OP_LABEL = { union: "Union", difference: "Cut" };
-
 defineCommand({
   name: "feature.boolean",
   description:
@@ -144,7 +142,8 @@ defineCommand({
     const material = ordered[0].material;
     s.addItem({
       id,
-      name: `${OP_LABEL[operation]} ${id}`,
+      // Named after the target, as in the Boolean dialog: it replaces it.
+      name: ordered[0].name,
       type: "csg",
       children: [],
       position: result.position,
