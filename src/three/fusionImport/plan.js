@@ -681,6 +681,50 @@ function selection(edgeSet, toScene) {
   return { edges, faces };
 }
 
+// A Move of whole bodies, as the rigid motion it applies in the scene frame
+// (a Matrix4's elements).  A free move is Fusion's own matrix; a rotation is
+// built about its axis's line.  Anything else -- moving faces, a point-to-
+// point move -- is skipped with its kind.
+function moveStep(entry, bodies, toScene, report) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const moved = items(f.inputEntities ?? entry.entity.bodies);
+  const other = moved.find((m) => kind(m.type) !== "BRepBody");
+  if (!moved.length || other)
+    return skip(`it moves a ${kind(other?.type) || "selection"}, not bodies`);
+  const bodyNames = moved.map((b) => b.name);
+  const missing = bodyNames.filter((b) => !bodies.has(b));
+  if (missing.length)
+    return skip(`its body ${missing.join(", ")} was not imported`);
+  const def = f.definition ?? {};
+  const k = kind(def.type);
+  let motion;
+  if (k === "MoveFeatureFreeMoveDefinition" && def.transform?.array)
+    motion = new THREE.Matrix4().set(...def.transform.array);
+  else if (k === "MoveFeatureRotateDefinition" && def.axisEntity?.geometry) {
+    const line = def.axisEntity.geometry;
+    const o = new THREE.Vector3(...line.origin.array);
+    const axis = new THREE.Vector3(...line.direction.array).normalize();
+    motion = new THREE.Matrix4()
+      .makeTranslation(o.x, o.y, o.z)
+      .multiply(new THREE.Matrix4().makeRotationAxis(axis, def.angle.value))
+      .multiply(new THREE.Matrix4().makeTranslation(-o.x, -o.y, -o.z));
+  } else return skip(`it is a ${k || "move"} PurpleCAD can't read`);
+  const scene = toScene
+    .clone()
+    .multiply(motion)
+    .multiply(toScene.clone().invert());
+  const scale = new THREE.Vector3();
+  scene.decompose(new THREE.Vector3(), new THREE.Quaternion(), scale);
+  if (scale.toArray().some((v) => Math.abs(Math.abs(v) - 1) > 1e-9))
+    return skip("it scales as well as moving");
+  return { kind: "move", name, bodyNames, matrix: scene.elements.slice() };
+}
+
 function filletSteps(entry, bodies, toScene, report) {
   const cut = shortOf(entry.inputs?.edgeSets, "edge sets");
   if (cut) {
@@ -756,7 +800,10 @@ export function planFromProbe(probe, { up } = {}) {
       if (s) steps.push(s);
     } else if (k === "FilletFeature")
       steps.push(...filletSteps(entry, bodies, toScene, report));
-    else if (k === "Canvas") {
+    else if (k === "MoveFeature") {
+      const s = moveStep(entry, bodies, toScene, report);
+      if (s) steps.push(s);
+    } else if (k === "Canvas") {
       const c = canvasImage(entry, report);
       if (c) canvases.push({ ...c, at: steps.length });
     } else

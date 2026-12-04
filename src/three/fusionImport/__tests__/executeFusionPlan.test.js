@@ -9,6 +9,9 @@ import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
 import { recalculateTimeline } from "../../regenerateOrchestrator.js";
+import * as THREE from "three";
+import { buildBrushTransform } from "../../csgUtils.js";
+import { polyAreaCentroid } from "../../sceneObjects/polygonUtil.js";
 import { createRequire } from "module";
 import { buildItemShapeLocal } from "../../occOps.js";
 import { activePrecision } from "../../resolution.js";
@@ -199,6 +202,116 @@ describe("executeFusionPlan", () => {
       /^Stopped: Extrude2: no sketch region matches Fusion's profile of 12\.6 mm2; the nearest in area is 12\.6 mm2 with its centre 1\.00 mm away$/,
     );
     expect(result.built.map((b) => b.step)).not.toContain("Extrude2");
+  }, 60000);
+
+  // Fusion's Move turns or shifts whole bodies.  The plate is turned a
+  // quarter about an upright axis through (5, 0) mm, then lifted and shifted
+  // by a free move; each becomes a transform step on the body, and a full
+  // recalculation replays them to the same place.
+  it("moves a body by a rotation and by a free move", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const plate = [{ type: "adsk::fusion::BRepBody", name: "Plate" }];
+    const move = (name, definition) => ({
+      name,
+      entityType: "adsk::fusion::MoveFeature",
+      entity: { bodies: { items: plate } },
+      inputs: { inputEntities: { items: plate }, definition },
+    });
+    probe.timeline.push(
+      move("Turn", {
+        type: "adsk::fusion::MoveFeatureRotateDefinition",
+        angle: { value: Math.PI / 2 },
+        axisEntity: {
+          geometry: {
+            origin: { array: [0.5, 0, 0] },
+            direction: { array: [0, 0, 1] },
+          },
+        },
+      }),
+      move("Shift", {
+        type: "adsk::fusion::MoveFeatureFreeMoveDefinition",
+        transform: {
+          array: [1, 0, 0, 0.3, 0, 1, 0, 0, 0, 0, 1, 0.1, 0, 0, 0, 1],
+        },
+      }),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const box = () => {
+      const p = useStore
+        .getState()
+        .items.filter((i) => i.name === "Plate" && i.visible !== false)
+        .at(-1);
+      const { lo, hi } = measure(p);
+      return [...lo, ...hi].map((v) => +v.toFixed(3) + 0);
+    };
+    // 20 x 10 x 8 mm from the origin; turned about (5, 0): x from 5 - 10 to
+    // 5, y from -5 to 15; then +3 mm in x and +1 mm up.
+    const expected = [-2, -5, 1, 8, 15, 9];
+    expect(box(), "after the moves").toEqual(expected);
+    const steps = useStore
+      .getState()
+      .history.filter((h) => h.instruction.type === "transform");
+    expect(steps.map((h) => h.label)).toEqual(["Moved and turned", "Moved"]);
+    await recalculateTimeline(true);
+    expect(box(), "after a full recalculation").toEqual(expected);
+  }, 60000);
+
+  // A plain extrude places its profile centroid inside its transform, so a
+  // turn about an axis away from it must still land the whole outline: the
+  // same moves on the plate before its hole and boss.
+  it("moves a plain extrude to the same place", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    probe.timeline = probe.timeline.slice(0, 2);
+    const plate = [{ type: "adsk::fusion::BRepBody", name: "Plate" }];
+    probe.timeline.push({
+      name: "Turn",
+      entityType: "adsk::fusion::MoveFeature",
+      entity: { bodies: { items: plate } },
+      inputs: {
+        inputEntities: { items: plate },
+        definition: {
+          type: "adsk::fusion::MoveFeatureRotateDefinition",
+          angle: { value: Math.PI / 2 },
+          axisEntity: {
+            geometry: {
+              origin: { array: [0.5, 0, 0] },
+              direction: { array: [0, 0, 1] },
+            },
+          },
+        },
+      },
+    });
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const item = useStore.getState().items.find((i) => i.name === "Plate");
+    expect(item.type).toBe("extrude");
+    const { position, rotation } = buildBrushTransform(item);
+    const c = polyAreaCentroid(item.profile.polygon2D);
+    const place = new THREE.Matrix4().compose(
+      new THREE.Vector3(position.x, position.y, position.z),
+      new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(rotation.x, rotation.y, rotation.z),
+      ),
+      new THREE.Vector3(1, 1, 1),
+    );
+    // Corners of the outline, in mm in the user's Z-up frame.
+    const corners = item.profile.polygon2D.map((v) => {
+      const w = new THREE.Vector3(v.x - c.x, v.y - c.y, 0).applyMatrix4(place);
+      return [w.x * 10, -w.z * 10];
+    });
+    const xs = corners.map((p) => p[0]);
+    const ys = corners.map((p) => p[1]);
+    expect(Math.min(...xs)).toBeCloseTo(-5, 3);
+    expect(Math.max(...xs)).toBeCloseTo(5, 3);
+    expect(Math.min(...ys)).toBeCloseTo(-5, 3);
+    expect(Math.max(...ys)).toBeCloseTo(15, 3);
   }, 60000);
 
   // One extrude makes a disc and the ring round it as two bodies, and a later

@@ -11,6 +11,7 @@ import {
   runExtrudeUnion,
 } from "../cameraControls/extrudeBoolean.js";
 import { resolveItemDepth } from "../geometryParams.js";
+import { MOVED_AND_TURNED } from "../../store/uiToolReset.js";
 import { variablesToMap } from "../../utils/formulas.js";
 import {
   buildChamferSourceAndSubGeo,
@@ -230,6 +231,36 @@ async function addExtrude(step, sketchId, bodies, finished, notes) {
   await waitForSettled();
 }
 
+// A rigid motion applied to a body the way the gizmo would, as a transform
+// step.  An item's world placement is T(position) R(rotation) of a frame
+// fixed to it (an extrude's profile centroid rides inside that frame), so
+// the motion M gives rotation M.R and position M.position.
+function moveBody(id, elements) {
+  const store = useStore.getState();
+  const item = store.items.find((i) => i.id === id);
+  const m = new THREE.Matrix4().fromArray(elements);
+  const turn = new THREE.Quaternion().setFromRotationMatrix(m);
+  const r = item.rotation ?? { x: 0, y: 0, z: 0 };
+  const q = turn
+    .clone()
+    .multiply(
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(r.x, r.y, r.z)),
+    );
+  const e = new THREE.Euler().setFromQuaternion(q, "XYZ");
+  const p = new THREE.Vector3(
+    item.position.x,
+    item.position.y,
+    item.position.z,
+  ).applyMatrix4(m);
+  const turned = Math.abs(turn.w) < 1 - 1e-12;
+  store.setItemTransform(id, { x: p.x, y: p.y, z: p.z }, item.scale, {
+    x: e.x,
+    y: e.y,
+    z: e.z,
+  });
+  store.recordTransformHistory(id, turned ? MOVED_AND_TURNED : "Moved");
+}
+
 // World-frame points and normals into the frame the fillet searches: the
 // body's OCC frame, which buildBrushTransform places in the world.  (A click
 // records the same frame off the mesh; this needs no mesh, so it also runs
@@ -347,6 +378,13 @@ export async function executeFusionPlan(plan) {
         );
         for (const name of step.bodyNames)
           built.push({ step: step.name, id: bodies.get(name) });
+      } else if (step.kind === "move") {
+        for (const name of step.bodyNames) {
+          const id = bodies.get(name);
+          moveBody(id, step.matrix);
+          built.push({ step: step.name, id });
+        }
+        await waitForSettled();
       } else if (step.kind === "fillet") {
         const id = bodies.get(step.bodyName);
         await addFillet(step, id);

@@ -18,7 +18,7 @@ import { createItemFlagsSlice } from "./itemFlagsSlice.js";
 import { createHistoryEntryEditsSlice } from "./historyEntryEditsSlice.js";
 import { createHistoryExtrudeSlice } from "./historyExtrudeSlice.js";
 import { splitGeometryComponents } from "../three/geometryComponents.js";
-import { LAID_ON_FACE } from "./uiToolReset.js";
+import { LAID_ON_FACE, MOVED_AND_TURNED } from "./uiToolReset.js";
 
 // Record a split as ONE "Split" step: the pieces are created in a createGroup
 // entry and the original is hidden from that same step on, so the timeline
@@ -501,7 +501,8 @@ export const createHistorySlice = (set) => ({
       const isRotateAction = actionLabel === "Rotated";
       // Laying a body on a face turns it AND moves it in one step; recording
       // only the position would replay the move with the old rotation.
-      const isTurnAndMove = actionLabel === LAID_ON_FACE;
+      const isTurnAndMove =
+        actionLabel === LAID_ON_FACE || actionLabel === MOVED_AND_TURNED;
       const instruction = {
         type: "transform",
         itemId: id,
