@@ -93,9 +93,14 @@ describe("item ids after a Split", () => {
         ? [i.item.id]
         : (i.items ?? []).map((x) => x.id);
     });
+    // Found by its recipe: the cut is named after the piece it cut, not "Cut N".
     const cut = useStore
       .getState()
-      .items.find((i) => i.type === "csg" && /^Cut /.test(i.name));
+      .items.find(
+        (i) =>
+          i.regenerator?.kind === "boolean" &&
+          i.regenerator.op === "difference",
+      );
     expect(cut, "the cut result").toBeTruthy();
     // Ids used so far: 1, 2 (twice already -- the fixture's own reuse), 3.
     expect(cut.id, `created ids ${ids}`).toBe(4);

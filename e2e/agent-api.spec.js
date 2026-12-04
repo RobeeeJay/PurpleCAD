@@ -9,6 +9,7 @@ import { launchApp } from "./launch.js";
 let app;
 let page;
 let plateId;
+let plateName;
 let bossId;
 let partId;
 
@@ -136,6 +137,7 @@ test.describe.serial("agent API", () => {
       depth: "Thick",
     });
     plateId = plate.id;
+    plateName = plate.name;
     // Sized by the dimensions, not by how the lines were drawn (50 x 30).
     expect(plate.bboxMm.size[0]).toBeCloseTo(60, 1);
     expect(plate.bboxMm.size[1]).toBeCloseTo(40, 1);
@@ -163,6 +165,8 @@ test.describe.serial("agent API", () => {
       tools: [bossId],
     });
     partId = part.id;
+    // The fused body replaces the plate, so it keeps the plate's name.
+    expect(part.name).toBe(plateName);
     // Two closed OCC bodies: nothing to warn about.
     expect(part.warning).toBeUndefined();
     expect(part.bboxMm.size[0]).toBeCloseTo(60, 1);

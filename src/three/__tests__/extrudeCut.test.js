@@ -9,7 +9,10 @@ import { describe, it, expect, beforeAll } from "vitest";
 import { ensureOcc } from "../occ/init.js";
 import { regenerateItemsForResolution } from "../regenerateItems.js";
 import { useStore } from "../../store";
-import { runCutExtrudes } from "../cameraControls/extrudeBoolean.js";
+import {
+  runCutExtrudes,
+  runExtrudeUnion,
+} from "../cameraControls/extrudeBoolean.js";
 
 beforeAll(async () => {
   await ensureOcc();
@@ -216,5 +219,48 @@ describe("extrudeCut", () => {
       (h) => h.instruction?.item?.id === fused.id,
     );
     expect(createEntry.instruction.item.regenerator.extrudeDefs.length).toBe(3);
+  });
+
+  // The result replaces the body it was made from, so it keeps that body's
+  // name: "Cut 100" says nothing about which part of the model it is.
+  it("a cut keeps the name of the body it was cut from", async () => {
+    useStore.getState().newDocument();
+    useStore.getState().addItem({ ...block(), name: "Lid" });
+
+    await runCutExtrudes([bore(101, -1.5)], 1, 100);
+
+    const cut = useStore.getState().items.find((i) => i.id === 100);
+    expect(cut, "no cut was made").toBeDefined();
+    expect(cut.name, `the cut is named "${cut.name}"`).toBe("Lid");
+  });
+
+  it("a boss joined onto a body keeps that body's name", async () => {
+    useStore.getState().newDocument();
+    useStore.getState().addItem({ ...block(), name: "Lid" });
+    const boss = { ...bore(101, 0), isCut: false, startOffset: 0, depth: "10" };
+
+    await runExtrudeUnion([boss], [1], 100);
+
+    const joined = useStore.getState().items.find((i) => i.id === 100);
+    expect(joined, "no union was made").toBeDefined();
+    expect(joined.name, `the union is named "${joined.name}"`).toBe("Lid");
+  });
+
+  it("an extrusion joined onto no body is still named as an extrusion", async () => {
+    // Two prisms fused with each other have no earlier body to be named
+    // after.
+    useStore.getState().newDocument();
+    const pegs = [101, 102].map((id, k) => ({
+      ...bore(id, k === 0 ? -1.5 : 1.5),
+      isCut: false,
+      startOffset: 0,
+      depth: "10",
+    }));
+
+    await runExtrudeUnion(pegs, [], 100);
+
+    const joined = useStore.getState().items.find((i) => i.id === 100);
+    expect(joined, "no union was made").toBeDefined();
+    expect(joined.name).toBe("Extruded 100");
   });
 });

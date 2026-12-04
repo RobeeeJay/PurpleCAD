@@ -19,7 +19,7 @@ const SOLID_TYPES = [
 const isSolid = (item) => item && SOLID_TYPES.includes(item.type);
 
 // User-facing name of each operation (the OCC op key "difference" reads as
-// "Cut").  Used for the hint, the Confirm tooltip and the result item's name.
+// "Cut").  Used for the hint, the Confirm tooltip and the notifications.
 const OP_NAME = {
   union: "Union",
   difference: "Cut",
@@ -228,7 +228,10 @@ const BooleanDialog = () => {
       const id = maxItemId(useStore.getState().history) + 1;
       addItem({
         id,
-        name: `${opLabel} ${id}`,
+        // Named after the body it was made from (the one cut, or the first
+        // picked): the result replaces it, and "Cut 12" says nothing about
+        // which part it is.
+        name: ordered[0].name,
         type: "csg",
         children: [],
         position: result.position,
