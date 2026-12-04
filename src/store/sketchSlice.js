@@ -5,6 +5,8 @@
 // rewrite the matching CREATE history entry so the shape changes
 // survive reload + replay, persist, and return.
 
+import { applyDerivedShapes } from "../three/sketchDerived.js";
+import { makePathTextShape } from "../three/textOnPath.js";
 import {
   pushSketchSnapshot,
   withOrphanFlags,
@@ -28,17 +30,14 @@ import { variablesToMap } from "../utils/formulas.js";
 import {
   MIRRORABLE_TYPES,
   mirrorShapeGeometry,
-  applyMirrorConstraints,
 } from "../three/sketchMirror.js";
 import {
   CIRCULAR_PATTERNABLE_TYPES,
   rotateShapeGeometry,
-  applyCircularPatternConstraints,
 } from "../three/sketchCircularPattern.js";
 import {
   RECTANGULAR_PATTERNABLE_TYPES,
   translateShapeGeometry,
-  applyRectangularPatternConstraints,
   resolveRectPatternParams,
 } from "../three/sketchRectangularPattern.js";
 import { MM_PER_UNIT } from "../three/sceneObjects/dimensions.js";
@@ -248,19 +247,35 @@ export const createSketchSlice = (set) => ({
         if (item.type !== "sketch" || !(item.shapes || []).some(needs))
           return item;
         changed = true;
+        // Text on a path is laid along its path again; one whose path is
+        // gone keeps the outline it had, since straight text would jump.
+        const pathOf = (i) =>
+          (item.constraints || []).find(
+            (c) => c.type === "textPath" && c.shapeIdx === i,
+          );
         return Object.assign({}, item, {
-          shapes: item.shapes.map((s) =>
-            needs(s)
-              ? makeTextShape({
-                  text: s.text,
-                  height: s.height,
-                  font: s.font,
-                  x: s.x,
-                  y: s.y,
+          shapes: item.shapes.map((s, i) => {
+            if (!needs(s)) return s;
+            if (s.path) {
+              const c = pathOf(i);
+              const onPath =
+                c &&
+                makePathTextShape(
+                  { text: s.text, height: s.height, font: s.font, ...s.path },
+                  item.shapes[c.pathIdx],
                   tolerance,
-                })
-              : s,
-          ),
+                );
+              return onPath || s;
+            }
+            return makeTextShape({
+              text: s.text,
+              height: s.height,
+              font: s.font,
+              x: s.x,
+              y: s.y,
+              tolerance,
+            });
+          }),
         });
       });
       if (!changed) return {};
@@ -336,13 +351,7 @@ export const createSketchSlice = (set) => ({
         );
         const constraints = item.constraints || [];
         return Object.assign({}, item, {
-          shapes: applyRectangularPatternConstraints(
-            applyCircularPatternConstraints(
-              applyMirrorConstraints(shapes, constraints),
-              constraints,
-            ),
-            constraints,
-          ),
+          shapes: applyDerivedShapes(shapes, constraints),
         });
       });
       const updatedItem = updatedItems.find((i) => i.id === sketchId);
@@ -379,13 +388,7 @@ export const createSketchSlice = (set) => ({
         );
         const constraints = item.constraints || [];
         return Object.assign({}, item, {
-          shapes: applyRectangularPatternConstraints(
-            applyCircularPatternConstraints(
-              applyMirrorConstraints(shapes, constraints),
-              constraints,
-            ),
-            constraints,
-          ),
+          shapes: applyDerivedShapes(shapes, constraints),
         });
       });
       const updatedItem = updatedItems.find((i) => i.id === sketchId);

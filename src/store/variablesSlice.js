@@ -7,12 +7,10 @@
 // rewrites the CREATE history entry for each touched sketch so the new
 // shape positions survive reload + replay.
 
+import { applyDerivedShapes } from "../three/sketchDerived.js";
 import { solveConstraints, varFields } from "../three/sketchSolver.js";
 import { evaluateFormula, variablesToMap } from "../utils/formulas.js";
 import { resizeCorner } from "../three/sketchGeometry.js";
-import { applyRectangularPatternConstraints } from "../three/sketchRectangularPattern.js";
-import { applyMirrorConstraints } from "../three/sketchMirror.js";
-import { applyCircularPatternConstraints } from "../three/sketchCircularPattern.js";
 import { MM_PER_UNIT } from "../three/sceneObjects/dimensions.js";
 import { conflictingDimensions } from "../three/sketchDimensionConflicts.js";
 
@@ -182,13 +180,7 @@ export const createVariablesSlice = (set) => ({
       // mirror/pattern copies at their old positions, breaking the closed loops
       // that downstream extrudes depend on.
       const rederiveDerived = (shapes, constraints) =>
-        applyRectangularPatternConstraints(
-          applyCircularPatternConstraints(
-            applyMirrorConstraints(shapes, constraints),
-            constraints,
-          ),
-          constraints,
-        );
+        applyDerivedShapes(shapes, constraints);
       const updatedItems = state.items.map((item) => {
         if (
           item.type === "sketch" &&
