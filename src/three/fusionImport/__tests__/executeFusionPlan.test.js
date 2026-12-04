@@ -66,6 +66,94 @@ function measure(item) {
 const blockProbe = () =>
   JSON.parse(fs.readFileSync("test-files/fusion-block-probe.json", "utf8"));
 
+// A disc and the ring round it from one extrude, then a join of the disc
+// 5 mm tall onto `joinOnto` -- the shape of the medal's spindle and ring.
+function ringsProbe(joinOnto = ["Spindle"]) {
+  const circle = (r) => ({
+    type: "adsk::fusion::SketchCircle",
+    token: `c${r}`,
+    construction: false,
+    center: { token: "p0,0", xyz: [0, 0, 0] },
+    radius: r,
+  });
+  const profile = (area) => ({
+    type: "adsk::fusion::Profile",
+    sketch: "Rings",
+    area,
+    centroid: [0, 0, 0],
+  });
+  const extrude = (operation, cm, profiles, bodies) => ({
+    operation,
+    hasTwoExtents: false,
+    isThinExtrude: false,
+    extentOne: {
+      type: "adsk::fusion::DistanceExtentDefinition",
+      distance: { expression: `${cm * 10} mm`, value: cm },
+    },
+    taperAngleOne: { value: 0 },
+    profile: { items: profiles },
+    bodies: {
+      items: bodies.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+    },
+    startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+  });
+  const disc = Math.PI * 0.5 ** 2;
+  const ring = Math.PI * (1 - 0.5 ** 2);
+  return {
+    format: "purplecad-fusion-probe",
+    version: 5,
+    userParameters: [],
+    timeline: [
+      {
+        name: "Rings",
+        entityType: "adsk::fusion::Sketch",
+        entity: {
+          name: "Rings",
+          transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+          curves: [circle(0.5), circle(1)],
+          constraints: [],
+          dimensions: [],
+        },
+      },
+      {
+        name: "Extrude1",
+        entityType: "adsk::fusion::ExtrudeFeature",
+        entity: extrude(
+          3,
+          0.36,
+          [profile(disc), profile(ring)],
+          ["Spindle", "Ring"],
+        ),
+      },
+      {
+        name: "Extrude2",
+        entityType: "adsk::fusion::ExtrudeFeature",
+        entity: extrude(0, 0.5, [profile(disc)], [joinOnto[0]]),
+        inputs: {
+          participantBodies: joinOnto.map((name) => ({
+            type: "adsk::fusion::BRepBody",
+            name,
+          })),
+        },
+      },
+    ],
+    bodies: [
+      {
+        name: "Spindle",
+        volume: disc * 0.5,
+        min: [-0.5, -0.5, 0],
+        max: [0.5, 0.5, 0.5],
+      },
+      {
+        name: "Ring",
+        volume: ring * 0.36,
+        min: [-1, -1, 0],
+        max: [1, 1, 0.36],
+      },
+    ],
+  };
+}
+
 describe("executeFusionPlan", () => {
   it("rebuilds a filleted block at Fusion's size and volume", async () => {
     useStore.getState().newDocument();
@@ -204,6 +292,27 @@ describe("executeFusionPlan", () => {
     expect(result.built.map((b) => b.step)).not.toContain("Extrude2");
   }, 60000);
 
+  // A join can work on several bodies at once (participantBodies), and they
+  // all end up one body -- the medal's lettering extrude joins the 10k
+  // Middle Ring into the spindle that way.  Joining the disc onto both the
+  // spindle and the ring must leave one body with the ring inside it.
+  it("joins onto every body Fusion names, merging them", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(ringsProbe(["Spindle", "Ring"])),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const shown = useStore
+      .getState()
+      .items.filter((i) => i.type !== "sketch" && i.visible !== false);
+    expect(shown.map((i) => i.name)).toEqual(["Spindle"]);
+    const { volume, lo, hi } = measure(shown[0]);
+    expect(hi[0] - lo[0], "width").toBeCloseTo(20, 1);
+    expect(hi[2] - lo[2], "height").toBeCloseTo(5, 2);
+    const expected = Math.PI * 0.25 * 500 + Math.PI * 0.75 * 360;
+    expect(Math.abs(volume - expected) / expected).toBeLessThan(0.01);
+  }, 60000);
+
   // Fusion's Move turns or shifts whole bodies.  The plate is turned a
   // quarter about an upright axis through (5, 0) mm, then lifted and shifted
   // by a free move; each becomes a transform step on the body, and a full
@@ -322,83 +431,8 @@ describe("executeFusionPlan", () => {
   // prism's volume to the end, which names it.
   it("names an extrude's bodies by volume before position", async () => {
     useStore.getState().newDocument();
-    const circle = (r) => ({
-      type: "adsk::fusion::SketchCircle",
-      token: `c${r}`,
-      construction: false,
-      center: { token: "p0,0", xyz: [0, 0, 0] },
-      radius: r,
-    });
-    const profile = (area) => ({
-      type: "adsk::fusion::Profile",
-      sketch: "Rings",
-      area,
-      centroid: [0, 0, 0],
-    });
-    const extrude = (operation, cm, profiles, bodies) => ({
-      operation,
-      hasTwoExtents: false,
-      isThinExtrude: false,
-      extentOne: {
-        type: "adsk::fusion::DistanceExtentDefinition",
-        distance: { expression: `${cm * 10} mm`, value: cm },
-      },
-      taperAngleOne: { value: 0 },
-      profile: { items: profiles },
-      bodies: {
-        items: bodies.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
-      },
-      startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
-    });
+    const probe = ringsProbe();
     const disc = Math.PI * 0.5 ** 2;
-    const ring = Math.PI * (1 - 0.5 ** 2);
-    const probe = {
-      format: "purplecad-fusion-probe",
-      version: 5,
-      userParameters: [],
-      timeline: [
-        {
-          name: "Rings",
-          entityType: "adsk::fusion::Sketch",
-          entity: {
-            name: "Rings",
-            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
-            curves: [circle(0.5), circle(1)],
-            constraints: [],
-            dimensions: [],
-          },
-        },
-        {
-          name: "Extrude1",
-          entityType: "adsk::fusion::ExtrudeFeature",
-          entity: extrude(
-            3,
-            0.36,
-            [profile(disc), profile(ring)],
-            ["Spindle", "Ring"],
-          ),
-        },
-        {
-          name: "Extrude2",
-          entityType: "adsk::fusion::ExtrudeFeature",
-          entity: extrude(0, 0.5, [profile(disc)], ["Spindle"]),
-        },
-      ],
-      bodies: [
-        {
-          name: "Spindle",
-          volume: disc * 0.5,
-          min: [-0.5, -0.5, 0],
-          max: [0.5, 0.5, 0.5],
-        },
-        {
-          name: "Ring",
-          volume: ring * 0.36,
-          min: [-1, -1, 0],
-          max: [1, 1, 0.36],
-        },
-      ],
-    };
     const result = await executeFusionPlan(planFromProbe(probe));
     expect(result.ok, result.notes.join("\n")).toBe(true);
     const spindle = useStore
