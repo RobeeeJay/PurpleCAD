@@ -26,6 +26,7 @@ import { extrudeProfile } from "../../api/profiles.js";
 import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
 import { waitForSettled } from "../../api/settle.js";
 import { duplicateBody } from "../duplicateBody.js";
+import { commitBoolean } from "../booleanCommit.js";
 
 // How far a region's area may differ from the Fusion profile it stands for.
 // Regions are measured off finely sampled polygons (MATCH_PRECISION_MM), so
@@ -421,6 +422,18 @@ export async function executeFusionPlan(plan) {
         if (done !== false)
           for (const name of step.bodyNames)
             built.push({ step: step.name, id: bodies.get(name) });
+      } else if (step.kind === "combine") {
+        const store = useStore.getState();
+        const ordered = [step.target, ...step.tools].map((n) =>
+          store.items.find((i) => i.id === bodies.get(n)),
+        );
+        const id = await commitBoolean(ordered, step.op, {
+          keepTools: step.keepTools,
+        });
+        if (id == null) throw new Error(`${step.name} produced nothing`);
+        bodies.set(step.target, id);
+        built.push({ step: step.name, id });
+        await waitForSettled();
       } else if (step.kind === "copy") {
         // A copy in place, under the name Fusion gave it.
         const id = await duplicateBody(bodies.get(step.from), step.to);

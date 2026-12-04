@@ -2,7 +2,7 @@ import { openMeshNotice } from "../../three/importWeld.js";
 import { useStore } from "../../store";
 import { maxItemId } from "../../store/internals.js";
 import { buildExtrudeDef } from "../../three/cameraControls/extrude.js";
-import { performCsg, withCommitGuard } from "../../three/occClient.js";
+import { commitBoolean } from "../../three/booleanCommit.js";
 import {
   canSimplify,
   commitSimplify,
@@ -75,7 +75,7 @@ defineCommand({
 defineCommand({
   name: "feature.boolean",
   description:
-    "Combine solid bodies into a new one. union fuses target with every tool; difference cuts every tool out of target. The inputs are consumed -- hidden from this step on, as with the Boolean tool -- and the result is a new body, returned with its bounding box and volume. Bodies that only touch must share a face to fuse. When an input is an imported mesh that isn't closed, the result carries a `warning`: it may have holes where that surface was open.",
+    "Combine solid bodies into a new one. union fuses target with every tool; difference cuts every tool out of target. The inputs are consumed -- hidden from this step on, as with the Boolean tool -- and the result is a new body named after target, returned with its bounding box and volume. Bodies that only touch must share a face to fuse. When an input is an imported mesh that isn't closed, the result carries a `warning`: it may have holes where that surface was open.",
   input: {
     properties: {
       operation: { type: "string", enum: ["union", "difference"] },
@@ -110,56 +110,22 @@ defineCommand({
     await waitForSettled();
     // An open imported mesh is booleaned anyway, with a warning, as in the UI.
     const warning = await openMeshNotice(ordered);
-    const printPrecision = activePrecision();
-    let result;
+    let id;
     try {
-      // Guarded like the Boolean dialog's commit: a cancel landing mid-op would
-      // otherwise abort it and hand back an empty mesh with no error.
-      result = await withCommitGuard(() =>
-        performCsg({
-          selectedItems: ordered,
-          operation,
-          printPrecision,
-          allItems: useStore.getState().items,
-        }),
-      );
+      id = await commitBoolean(ordered, operation);
     } catch (err) {
       throw new ApiError(
         "GEOMETRY_REJECTED",
         `The ${operation} failed: ${err.message}`,
       );
     }
-    if (!result?.geometryData?.positions?.length)
+    if (id == null)
       throw new ApiError("EMPTY_RESULT", `The ${operation} produced nothing.`, {
         hint:
           operation === "union"
             ? "The bodies may not touch or overlap."
             : "The tools may have removed the whole target.",
       });
-
-    const s = useStore.getState();
-    const id = maxItemId(s.history) + 1;
-    const material = ordered[0].material;
-    s.addItem({
-      id,
-      // Named after the target, as in the Boolean dialog: it replaces it.
-      name: ordered[0].name,
-      type: "csg",
-      children: [],
-      position: result.position,
-      scale: { x: 1, y: 1, z: 1 },
-      rotation: { x: 0, y: 0, z: 0 },
-      geometryData: result.geometryData,
-      ...(material ? { material } : {}),
-      regenerator: {
-        kind: "boolean",
-        op: operation,
-        inputIds: ordered.map((i) => i.id),
-        originalCenter: result.position,
-        regeneratedAt: printPrecision,
-      },
-    });
-    useStore.getState().consumeItems(ordered.map((i) => i.id));
     await waitForSettled();
     return warning ? { ...bodySummary(id), warning } : bodySummary(id);
   },

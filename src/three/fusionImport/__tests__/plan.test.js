@@ -90,6 +90,65 @@ describe("planFromProbe", () => {
     );
   });
 
+  // Combine's target and tools are read with the timeline rolled back, so
+  // they are in `inputs`.  A tool that isn't kept is gone in Fusion, so a
+  // later step that names it must not find it.
+  it("plans a Combine from its rolled-back inputs, and forgets tools it consumes", () => {
+    const probe = read("fusion-block-probe.json");
+    const body = (name) => ({ type: "adsk::fusion::BRepBody", name });
+    const copy = (name, from, to) => ({
+      name,
+      entityType: "adsk::fusion::CopyPasteBody",
+      entity: {
+        sourceBody: { items: [body(from)] },
+        bodies: { items: [body(to)] },
+      },
+    });
+    const combine = (name, target, tools, operation, isKeepToolBodies) => ({
+      name,
+      entityType: "adsk::fusion::CombineFeature",
+      entity: { operation, isKeepToolBodies, isNewComponent: false },
+      inputs: {
+        targetBody: body(target),
+        toolBodies: { items: tools.map(body) },
+      },
+    });
+    const block = planFromProbe(probe).steps.at(-1).bodyName;
+    probe.timeline.push(
+      copy("Copy1", block, "A"),
+      copy("Copy2", block, "B"),
+      combine("Keep", block, ["A"], 1, true),
+      combine("Eat", block, ["B"], 0, false),
+      combine("Again", block, ["B"], 0, false),
+      combine("Odd", block, ["A"], 3, false),
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.filter((s) => s.kind === "combine")).toEqual([
+      {
+        kind: "combine",
+        name: "Keep",
+        op: "difference",
+        target: block,
+        tools: ["A"],
+        keepTools: true,
+      },
+      {
+        kind: "combine",
+        name: "Eat",
+        op: "union",
+        target: block,
+        tools: ["B"],
+        keepTools: false,
+      },
+    ]);
+    expect(plan.report).toContain(
+      "Again: not imported yet, because its body B was not imported",
+    );
+    expect(plan.report).toContain(
+      "Odd: not imported yet, because its operation (3) isn't a join, cut or intersect",
+    );
+  });
+
   // Fusion's up axis is a preference the design doesn't carry; a version 3
   // probe records it, and getting it wrong lays the part on its side.
   it("takes the up axis from the probe unless told", () => {
