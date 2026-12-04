@@ -1,0 +1,147 @@
+import { test, expect } from "./fixtures.js";
+import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
+
+// The Text on Path tool with real mouse input: draw a line, pick it with the
+// tool, type the text in the dialog, and the glyphs stand along the line --
+// then follow it when it moves, and re-open for editing from their marker.
+
+const SKETCH = 310;
+let app;
+let page;
+
+const sketch = () =>
+  page.evaluate((id) => {
+    const s = window.__store.getState().items.find((i) => i.id === id);
+    return { shapes: s.shapes, constraints: s.constraints };
+  }, SKETCH);
+const dialog = () => page.locator(".variables-dialog");
+// The text's marker, a T drawn at its anchor (not one of the toolbar-icon
+// sprites constraintMarkers() lists).  The sketch lies on the ground, so a
+// local (x, y) is world (x, 0, -y); the marker is drawn 0.005 above it.
+const textMarker = async () => {
+  const t = (await sketch()).shapes.find((s) => s.type === "text");
+  return page.evaluate(
+    ({ x, y }) =>
+      window.__store.getState()._cameraControls.worldToScreen(x, 0.005, -y),
+    { x: t.x, y: t.y },
+  );
+};
+
+// Every glyph point's signed distance from the line through (x1,y1)-(x2,y2),
+// positive on its left.
+const sideOf = (l, pts) => {
+  const dx = l.x2 - l.x1;
+  const dy = l.y2 - l.y1;
+  const len = Math.hypot(dx, dy);
+  return pts.map((p) => ((p.x - l.x1) * -dy + (p.y - l.y1) * dx) / len);
+};
+const glyphPoints = (t) =>
+  t.contours.flat().map((p) => ({ x: p.x + t.x, y: p.y + t.y }));
+
+test.describe.serial("Text on Path tool", () => {
+  test.beforeAll(async () => {
+    app = await launchApp();
+    page = await app.firstWindow();
+    await expect(page.locator(".toolbar")).toBeVisible();
+  });
+
+  test.afterAll(async () => {
+    await app?.close();
+  });
+
+  test("picking a line lays the typed text along it", async () => {
+    await page.evaluate((id) => {
+      const s = window.__store.getState();
+      s.addItem({
+        id,
+        type: "sketch",
+        name: "Sketch T",
+        children: [],
+        parentId: null,
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: -Math.PI / 2, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+        shapes: [],
+        constraints: [],
+      });
+      s.selectItem(id);
+    }, SKETCH);
+    await page.waitForTimeout(1600);
+
+    // A slanted line drawn with the mouse.
+    const size = page.viewportSize() || { width: 1400, height: 868 };
+    const a = { x: size.width * 0.45, y: size.height * 0.65 };
+    const b = { x: size.width * 0.8, y: size.height * 0.4 };
+    await page.evaluate(() =>
+      window.__store.getState().setActiveSketchTool("line"),
+    );
+    await page.mouse.click(a.x, a.y);
+    await page.mouse.click(b.x, b.y);
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await sketch()).shapes.length).toBe(1);
+    await page.evaluate(() =>
+      window.__store.getState().setActiveSketchTool(null),
+    );
+
+    await page.locator(tip("Text on Path")).click();
+    await page.mouse.click((a.x + b.x) / 2, (a.y + b.y) / 2);
+    await expect(dialog()).toBeVisible();
+    await expect(dialog().locator("h2")).toContainText("on path");
+    await dialog().locator("textarea").fill("Path");
+    await dialog().getByRole("button", { name: "Create" }).click();
+    await expect(dialog()).toBeHidden();
+
+    const { shapes, constraints } = await sketch();
+    const [line, text] = shapes;
+    expect(text.type).toBe("text");
+    expect(text.path).toEqual({ offset: 0, align: "start", flip: false });
+    expect(constraints).toContainEqual({
+      type: "textPath",
+      shapeIdx: 1,
+      pathIdx: 0,
+    });
+    // The glyphs stand on the line's left, up to about the text's height.
+    const side = sideOf(line, glyphPoints(text));
+    expect(Math.min(...side), "below the line").toBeGreaterThan(-0.05);
+    expect(Math.max(...side), "above the line").toBeLessThan(1.2);
+  });
+
+  test("the text follows its line when the line moves", async () => {
+    const before = (await sketch()).shapes;
+    await page.evaluate(
+      ({ id, l }) =>
+        window.__store
+          .getState()
+          .updateSketchShape(id, 0, { ...l, y1: l.y1 + 2, y2: l.y2 + 2 }),
+      { id: SKETCH, l: before[0] },
+    );
+    const after = (await sketch()).shapes;
+    expect(after[1].y - before[1].y).toBeCloseTo(2, 6);
+    expect(after[1].x - before[1].x).toBeCloseTo(0, 6);
+  });
+
+  test("double-clicking its marker re-opens it on its path, and Update moves it along", async () => {
+    const m = await textMarker();
+    await page.mouse.move(m.x, m.y);
+    await page.waitForTimeout(400);
+    await page.mouse.dblclick(m.x, m.y);
+    await expect(dialog()).toBeVisible();
+    await expect(dialog().locator("h2")).toContainText("Edit text on path");
+    const offset = dialog().getByLabel("Offset (mm)");
+    await expect(offset).toHaveValue("0");
+    await offset.fill("20");
+    await offset.press("Tab");
+    await dialog().getByLabel("Flip").check();
+    await dialog().getByRole("button", { name: "Update" }).click();
+    await expect(dialog()).toBeHidden();
+
+    const { shapes, constraints } = await sketch();
+    const [line, text] = shapes;
+    expect(text.path).toEqual({ offset: 2, align: "start", flip: true });
+    expect(constraints.filter((c) => c.type === "textPath")).toHaveLength(1);
+    // Flipped: the glyphs now stand on the line's right.
+    const side = sideOf(line, glyphPoints(text));
+    expect(Math.max(...side), "above the line").toBeLessThan(0.05);
+  });
+});

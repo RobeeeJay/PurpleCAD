@@ -2,13 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store";
 import {
   TEXT_FONTS,
-  makeTextShape,
   enumerateSystemFonts,
   ensureFontLoaded,
   fontSamplePath,
 } from "../three/sketchText.js";
-import { MM_PER_UNIT } from "../three/sceneObjects.js";
 import { textSimplifyTol } from "../three/resolution.js";
+import { draftTextShape } from "../three/textOnPath.js";
 import { NumberInput } from "./inputs.jsx";
 import "../styles/VariablesDialog.css";
 
@@ -297,18 +296,17 @@ const TextDialog = () => {
     });
   };
 
+  const onPath = textDraft.pathIdx != null;
   const canConfirm =
     textDraft.text.trim().length > 0 && textDraft.heightMm > 0 && sketch;
   const confirm = () => {
     if (!canConfirm) return;
-    const shape = makeTextShape({
-      text: textDraft.text,
-      height: textDraft.heightMm / MM_PER_UNIT,
-      font: textDraft.font,
-      x: textDraft.x,
-      y: textDraft.y,
-      tolerance: textSimplifyTol(),
-    });
+    const shape = draftTextShape(
+      textDraft,
+      sketch.shapes || [],
+      textSimplifyTol(),
+    );
+    if (!shape) return;
     const store = useStore.getState();
     if (textDraft.editIdx != null) {
       store.updateSketchTextShape(selectedId, textDraft.editIdx, shape);
@@ -317,7 +315,19 @@ const TextDialog = () => {
       store.addSketchShapes(
         selectedId,
         [shape],
-        [{ type: "text", shapeIdx: baseIdx }],
+        [
+          { type: "text", shapeIdx: baseIdx },
+          // Text on a path follows its path from here on.
+          ...(onPath
+            ? [
+                {
+                  type: "textPath",
+                  shapeIdx: baseIdx,
+                  pathIdx: textDraft.pathIdx,
+                },
+              ]
+            : []),
+        ],
       );
     }
     close();
@@ -339,7 +349,10 @@ const TextDialog = () => {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="variables-dialog-header">
-          <h2>{textDraft.editIdx != null ? "Edit text" : "Text"}</h2>
+          <h2>
+            {textDraft.editIdx != null ? "Edit text" : "Text"}
+            {onPath ? " on path" : ""}
+          </h2>
           <button
             className="variables-dialog-close"
             onClick={close}
@@ -422,6 +435,66 @@ const TextDialog = () => {
               />
             </label>
           </div>
+          {onPath && (
+            <div style={{ display: "flex", gap: 12, alignItems: "flex-end" }}>
+              <label
+                data-tooltip="How far along the path the text sits, from where Align puts it. Negative moves it back."
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                  fontSize: 12,
+                  flex: "0 0 110px",
+                }}
+              >
+                Offset (mm)
+                <NumberInput
+                  step="1"
+                  value={textDraft.offsetMm ?? 0}
+                  onCommit={(n) => updateTextDraft({ offsetMm: n })}
+                  onKeyDown={onFieldKey}
+                />
+              </label>
+              <label
+                data-tooltip="Where on the path the text goes: from its start, centred on its middle, or ending at its end."
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                  fontSize: 12,
+                  flex: 1,
+                }}
+              >
+                Align
+                <select
+                  value={textDraft.align || "start"}
+                  onChange={(e) => updateTextDraft({ align: e.target.value })}
+                  onKeyDown={onFieldKey}
+                >
+                  <option value="start">Start</option>
+                  <option value="center">Centre</option>
+                  <option value="end">End</option>
+                </select>
+              </label>
+              <label
+                data-tooltip="Run the text the other way along the path, standing on its other side."
+                style={{
+                  display: "flex",
+                  gap: 6,
+                  fontSize: 12,
+                  alignItems: "center",
+                  paddingBottom: 4,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={!!textDraft.flip}
+                  onChange={(e) => updateTextDraft({ flip: e.target.checked })}
+                />
+                Flip
+              </label>
+            </div>
+          )}
         </div>
         <div className="variables-dialog-footer">
           <div />

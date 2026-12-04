@@ -7,8 +7,8 @@
 
 import * as THREE from "three";
 import { useStore } from "../../store";
-import { MM_PER_UNIT } from "../sceneObjects.js";
-import { textShapeContours, makeTextShape } from "../sketchText.js";
+import { textShapeContours } from "../sketchText.js";
+import { draftTextShape } from "../textOnPath.js";
 import {
   frameFromPoints,
   frameFromPointNormal,
@@ -525,13 +525,8 @@ export function createToolPreviews({
     controls.clearTextPreview();
     const ctx = activeSketchForProject();
     if (!ctx || !draft) return;
-    const shape = makeTextShape({
-      text: draft.text,
-      height: (draft.heightMm || 0) / MM_PER_UNIT,
-      font: draft.font,
-      x: draft.x,
-      y: draft.y,
-    });
+    const shape = draftTextShape(draft, ctx.sketch?.shapes || []);
+    if (!shape) return;
     const { sketchMesh } = ctx;
     const toW = (lx, ly) =>
       new THREE.Vector3(lx, ly, 0.004)

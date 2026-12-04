@@ -1402,6 +1402,14 @@ sources are picked) that reuses the creation UI.
   skip list, and to the double-click editor list in `sketchClickHandler.js`.
   An outline must have no zero-length segment: OCC's wire builder rejects the
   whole profile (the cog's first cut had a duplicated base-circle point).
+  Text can also follow a path (`textOnPath.js`): the shape is still `text`,
+  with `path: { offset, align, flip }`, and a `textPath` constraint names the
+  path by `pathIdx`. Its contours are re-laid by `applyDerivedShapes`
+  (`sketchDerived.js`), the one chain that also re-derives mirror and pattern
+  copies -- a store path that moves sketch shapes without it leaves the text
+  behind. A text shape's `contours` are therefore NOT always straight text
+  at its anchor: rebuild one through `makePathTextShape` when it has `path`,
+  never `makeTextShape` (`ensureTextContours` does this).
 - **Sketch region finding enumerates EVERY simple cycle -- and that explodes
   on overlap.** `findClosedLoopsWithShapes` returns each cycle through the split
   arcs/lines, which includes every union of adjacent regions, and

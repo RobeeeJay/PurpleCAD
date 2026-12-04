@@ -10,9 +10,14 @@
 import {
   glyphAdvance,
   isFontAvailable,
+  makeTextShape,
   measureText,
   textToLoops,
 } from "./sketchText.js";
+import { MM_PER_UNIT } from "./sceneObjects/dimensions.js";
+
+// What text can be laid along.
+export const TEXT_PATH_TYPES = ["line", "arc", "circle", "ellipse", "bezier"];
 
 const TAU = Math.PI * 2;
 
@@ -251,4 +256,32 @@ function sameOutline(a, b) {
     Math.abs(a.y - b.y) < 1e-12 &&
     JSON.stringify(a.contours) === JSON.stringify(b.contours)
   );
+}
+
+// The text shape a Text dialog draft describes: laid on its path when the
+// draft has one (`pathIdx` into `shapes`), else plain text at its anchor.  The
+// preview and Confirm both build through this, so they can't disagree.
+export function draftTextShape(draft, shapes, tolerance = 0) {
+  const height = (draft.heightMm || 0) / MM_PER_UNIT;
+  if (draft.pathIdx != null)
+    return makePathTextShape(
+      {
+        text: draft.text,
+        height,
+        font: draft.font,
+        offset: (draft.offsetMm || 0) / MM_PER_UNIT,
+        align: draft.align || "start",
+        flip: !!draft.flip,
+      },
+      shapes[draft.pathIdx],
+      tolerance,
+    );
+  return makeTextShape({
+    text: draft.text,
+    height,
+    font: draft.font,
+    x: draft.x,
+    y: draft.y,
+    tolerance,
+  });
 }

@@ -185,6 +185,10 @@ export function createSketchClickHandler(
             // Re-open the Text dialog seeded from this text shape so its
             // contents / height / font can be edited and re-committed.
             const ts = (dblSel.shapes || [])[c.shapeIdx];
+            // Text on a path re-opens with its path and its place on it.
+            const link = (dblSel.constraints || []).find(
+              (k) => k.type === "textPath" && k.shapeIdx === c.shapeIdx,
+            );
             if (ts && ts.type === "text")
               useStore.getState().setTextDraft({
                 x: ts.x,
@@ -193,6 +197,13 @@ export function createSketchClickHandler(
                 heightMm: ts.height * MM_PER_UNIT,
                 font: ts.font,
                 editIdx: c.shapeIdx,
+                ...(link &&
+                  ts.path && {
+                    pathIdx: link.pathIdx,
+                    offsetMm: ts.path.offset * MM_PER_UNIT,
+                    align: ts.path.align,
+                    flip: ts.path.flip,
+                  }),
               });
           }
           return;
