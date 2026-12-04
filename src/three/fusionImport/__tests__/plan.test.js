@@ -262,6 +262,54 @@ describe("planFromProbe", () => {
     );
   });
 
+  // An extrude that runs up to a face: when the face is flat and parallel to
+  // the sketch it is a plain extrude by the distance from its start to the
+  // face, less Fusion's offset.  The medal's centre boss runs from its ring's
+  // top (3.6 mm) to 0.5 mm short of the rim's top (5.0 mm): 0.9 mm.
+  it("turns an extrude up to a parallel face into its distance", () => {
+    const probe = read("fusion-plate-probe.json");
+    const boss = probe.timeline.find((e) => e.name === "Extrude3");
+    const face = (normal) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      point: [1, 0.5, 0.9],
+      normal,
+    });
+    boss.entity.extentOne = {
+      type: "adsk::fusion::ToEntityExtentDefinition",
+      entity: face([0, 0, -1]),
+      offset: { value: -0.05 },
+    };
+    const plan = planFromProbe(probe);
+    const step = plan.steps.find((s) => s.name === "Extrude3");
+    // From the plate's top at 5 mm to 9 mm, less 0.5 mm.
+    expect(step.depth).toBe("3.5");
+    expect(plan.report).toContain(
+      "Extrude3: runs up to a face, so its depth is fixed at 3.5 mm",
+    );
+
+    boss.entity.extentOne.entity = face([0, 0.6, 0.8]);
+    const slanted = planFromProbe(probe);
+    expect(slanted.steps.find((s) => s.name === "Extrude3")).toBeUndefined();
+    expect(slanted.report).toContain(
+      "Extrude3: not imported yet, because it runs up to a face that isn't parallel to its sketch",
+    );
+  });
+
+  // Fusion can extrude a sketch text object itself.  Its items name no
+  // sketch, and the one-sketch check passed them as a single undefined
+  // sketch -- the planner then threw on the missing sketch's placement.
+  it("skips an extrude of sketch text rather than throwing", () => {
+    const probe = read("fusion-plate-probe.json");
+    const cut = probe.timeline.find((e) => e.name === "Extrude2");
+    cut.entity.profile.items = [{ type: "adsk::fusion::SketchText" }];
+    const plan = planFromProbe(probe);
+    expect(plan.steps.find((s) => s.name === "Extrude2")).toBeUndefined();
+    expect(plan.report).toContain(
+      "Extrude2: not imported yet, because it extrudes a SketchText rather than profiles",
+    );
+  });
+
   // participantBodies (probe version 3) names the bodies a cut works on;
   // the bodies reported afterwards are only the fallback.
   it("cuts the bodies Fusion was told to cut", () => {

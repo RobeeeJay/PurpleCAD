@@ -529,6 +529,26 @@ export function fusionDesignName(probe, fileName = "") {
 // adsk.fusion.FeatureOperations
 const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
 
+// How far a flat face parallel to a sketch lies along the sketch's normal
+// (scene units), or null with a reason.
+function faceAlong(face, sketchTransform, what) {
+  const t = sketchTransform;
+  const normal = [t[2], t[6], t[10]];
+  const origin = [t[3], t[7], t[11]];
+  const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  if (
+    face.surface !== "Plane" ||
+    Math.abs(Math.abs(dot(face.normal, normal)) - 1) > 1e-9
+  )
+    return { reason: `it ${what} a face that isn't parallel to its sketch` };
+  return {
+    value: dot(
+      face.point.map((v, i) => v - origin[i]),
+      normal,
+    ),
+  };
+}
+
 // Where an extrude starts, as a distance along its sketch's normal (scene
 // units), or null with a reason.  A start from a face is supported when the
 // face is flat and parallel to the sketch: then it is PurpleCAD's startOffset.
@@ -542,25 +562,32 @@ function startOffset(f, sketchTransform) {
     k === "FromEntityStartDefinition" &&
     kind(start.entity?.type) === "BRepFace"
   ) {
-    const face = start.entity;
-    const t = sketchTransform;
-    const normal = [t[2], t[6], t[10]];
-    const origin = [t[3], t[7], t[11]];
-    const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-    if (
-      face.surface !== "Plane" ||
-      Math.abs(Math.abs(dot(face.normal, normal)) - 1) > 1e-9
-    )
-      return {
-        reason: "it starts from a face that isn't parallel to its sketch",
-      };
-    const along = dot(
-      face.point.map((v, i) => v - origin[i]),
-      normal,
-    );
-    return { value: along + offset };
+    const at = faceAlong(start.entity, sketchTransform, "starts from");
+    return at.reason ? at : { value: at.value + offset };
   }
   return { reason: `it starts from a ${k}` };
+}
+
+// An extrude's depth as a formula in mm, or a reason it can't be had.  One
+// that runs up to a flat face parallel to its sketch is the distance from its
+// start to that face -- a number, fixed at the import: Fusion's follows the
+// face if the face later moves, PurpleCAD's stays put.
+function extrudeDepth(f, sketchTransform, start) {
+  const k = kind(f.extentOne?.type);
+  if (k === "DistanceExtentDefinition") return length(f.extentOne.distance);
+  if (
+    k === "ToEntityExtentDefinition" &&
+    kind(f.extentOne.entity?.type) === "BRepFace"
+  ) {
+    const at = faceAlong(f.extentOne.entity, sketchTransform, "runs up to");
+    if (at.reason) return at;
+    const cm = at.value + (f.extentOne.offset?.value ?? 0) - start;
+    return {
+      formula: String(Number((cm * 10).toPrecision(12))),
+      note: `runs up to a face, so its depth is fixed at ${Number((cm * 10).toPrecision(6))} mm`,
+    };
+  }
+  return { reason: `it extends to a ${k}, not a distance or a face` };
 }
 
 function extrudeStep(entry, bodies, sketchTransforms, report) {
@@ -574,20 +601,26 @@ function extrudeStep(entry, bodies, sketchTransforms, report) {
   if (!op) return skip("only new-body, join and cut extrudes are imported");
   if (f.hasTwoExtents || f.symmetricExtent || f.isThinExtrude)
     return skip("it is two-sided, symmetric or thin");
-  if (kind(f.extentOne?.type) !== "DistanceExtentDefinition")
-    return skip(`it extends to a ${kind(f.extentOne?.type)}, not a distance`);
   if (Math.abs(f.taperAngleOne?.value ?? 0) > 1e-12)
     return skip("it is tapered");
   const cut =
     shortOf(f.profile, "profiles") ?? shortOf(entry.entity.bodies, "bodies");
   if (cut) return skip(cut);
   const profiles = items(f.profile);
+  // Fusion can extrude a sketch text object itself rather than profiles of
+  // it.  Its items then name no sketch, which used to pass the one-sketch
+  // check below as a single `undefined` sketch.
+  const other = profiles.find((p) => kind(p.type) !== "Profile");
+  if (other)
+    return skip(`it extrudes a ${kind(other.type)} rather than profiles`);
   const sketches = new Set(profiles.map((p) => p.sketch));
   if (!profiles.length || sketches.size !== 1)
     return skip("its profiles are not all from one sketch");
   const sketch = profiles[0].sketch;
   const start = startOffset(f, sketchTransforms.get(sketch));
   if (start.reason) return skip(start.reason);
+  const depth = extrudeDepth(f, sketchTransforms.get(sketch), start.value);
+  if (depth.reason) return skip(depth.reason);
   const bodyNames = items(entry.entity.bodies).map((b) => b.name);
   // A join or cut works on bodies that exist already: the ones Fusion was
   // told to (participantBodies, readable from probe version 3), or, when
@@ -610,7 +643,6 @@ function extrudeStep(entry, bodies, sketchTransforms, report) {
     return skip(
       `it makes ${bodyNames.length} bodies from ${profiles.length} profiles`,
     );
-  const depth = length(f.extentOne.distance);
   if (depth.note) report.push(`${name}: ${depth.note}`);
   for (const b of bodyNames) bodies.add(b);
   return {
