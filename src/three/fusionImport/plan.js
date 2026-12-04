@@ -792,6 +792,22 @@ function bevelSteps(entry, bodies, toScene, report, chamfer = false) {
   return steps;
 }
 
+// The probe version this importer was written against: VERSION in
+// tools/fusion-probe/PurpleCADProbe/PurpleCADProbe.py.
+export const PROBE_VERSION = 5;
+
+// A first line for the import's alert when the dump isn't from the current
+// probe: an older one can't carry everything (and the notes below may come
+// from that), a newer one may carry what this importer misreads.  Null when
+// it is current.
+export function probeVersionNote(version) {
+  if (version < PROBE_VERSION)
+    return `This dump was written by version ${version} of the PurpleCAD probe; the current one is ${PROBE_VERSION}. Running the current probe on the design again may bring across some of what is left out below.`;
+  if (version > PROBE_VERSION)
+    return `This dump was written by version ${version} of the PurpleCAD probe, newer than this PurpleCAD reads (${PROBE_VERSION}). Update PurpleCAD if anything below looks wrong.`;
+  return null;
+}
+
 export function planFromProbe(probe, { up } = {}) {
   const report = [];
   // Told, else the preference the probe recorded (version 3), else Z.
@@ -799,6 +815,8 @@ export function planFromProbe(probe, { up } = {}) {
   const toScene = worldToScene(up);
   if (probe?.format !== "purplecad-fusion-probe" || probe.version < 2)
     throw new Error("Not a PurpleCAD probe dump of version 2 or later.");
+  const versionNote = probeVersionNote(probe.version);
+  if (versionNote) report.push(versionNote);
 
   const variables = [];
   for (const p of probe.userParameters) {

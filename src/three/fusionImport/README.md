@@ -17,6 +17,8 @@ The script is in `tools/fusion-probe/PurpleCADProbe/`. Fusion wants a script in 
 
 If you ran an earlier version of the script, run version 4 again on any design with a canvas. Fusion keeps a canvas's picture only as a temporary file while the design is open, so the older dumps point at a file that's probably gone. Version 4 puts the picture inside the `.json` instead, as base64, so the dump grows by the picture's size plus a third: the chess set's 1.09 MB photo adds 1.45 MB.
 
+You don't have to remember which version wrote a dump. When it isn't the current probe (version 5), the import's alert opens with a line saying which version it was, so a step noted as left out further down may only need the probe run again. A dump from a newer probe than this PurpleCAD knows gets a line too, saying to update PurpleCAD if anything looks wrong. The importer reads version 2 onwards and refuses anything older.
+
 You should see a message box like this when it finishes:
 
 ```

@@ -80,7 +80,12 @@ test.describe.serial("Fusion import", () => {
       mimeType: "application/json",
       buffer: Buffer.from(probe),
     });
-    expect(await report).toMatch(/^Rebuilt 3 steps of the Fusion design\./);
+    const message = await report;
+    expect(message).toMatch(/^Rebuilt 3 steps of the Fusion design\./);
+    // The fixture is a version 2 dump, and the alert says so.
+    expect(message).toContain(
+      "This dump was written by version 2 of the PurpleCAD probe",
+    );
     const names = await page.evaluate(() =>
       window.__store.getState().items.map((i) => i.name),
     );
