@@ -9,6 +9,13 @@ import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
 import { recalculateTimeline } from "../../regenerateOrchestrator.js";
+import { createRequire } from "module";
+import { buildItemShapeLocal } from "../../occOps.js";
+import { activePrecision } from "../../resolution.js";
+
+const occAddon = createRequire(import.meta.url)(
+  "../../../../native/occ-addon/build/Release/occ_addon.node",
+);
 
 beforeAll(async () => {
   await ensureOcc();
@@ -194,6 +201,104 @@ describe("executeFusionPlan", () => {
     expect(result.built.map((b) => b.step)).not.toContain("Extrude2");
   }, 60000);
 
+  // One extrude makes a disc and the ring round it as two bodies, and a later
+  // join makes the disc taller -- the shape of the medal's spindle and ring.
+  // Fusion doesn't say which prism is which body.  Both prisms are centred
+  // where the finished ring is, so naming by the nearest finished body called
+  // the disc the ring, and the join then grew the ring.  The ring keeps its
+  // prism's volume to the end, which names it.
+  it("names an extrude's bodies by volume before position", async () => {
+    useStore.getState().newDocument();
+    const circle = (r) => ({
+      type: "adsk::fusion::SketchCircle",
+      token: `c${r}`,
+      construction: false,
+      center: { token: "p0,0", xyz: [0, 0, 0] },
+      radius: r,
+    });
+    const profile = (area) => ({
+      type: "adsk::fusion::Profile",
+      sketch: "Rings",
+      area,
+      centroid: [0, 0, 0],
+    });
+    const extrude = (operation, cm, profiles, bodies) => ({
+      operation,
+      hasTwoExtents: false,
+      isThinExtrude: false,
+      extentOne: {
+        type: "adsk::fusion::DistanceExtentDefinition",
+        distance: { expression: `${cm * 10} mm`, value: cm },
+      },
+      taperAngleOne: { value: 0 },
+      profile: { items: profiles },
+      bodies: {
+        items: bodies.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+      },
+      startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+    });
+    const disc = Math.PI * 0.5 ** 2;
+    const ring = Math.PI * (1 - 0.5 ** 2);
+    const probe = {
+      format: "purplecad-fusion-probe",
+      version: 5,
+      userParameters: [],
+      timeline: [
+        {
+          name: "Rings",
+          entityType: "adsk::fusion::Sketch",
+          entity: {
+            name: "Rings",
+            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            curves: [circle(0.5), circle(1)],
+            constraints: [],
+            dimensions: [],
+          },
+        },
+        {
+          name: "Extrude1",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          entity: extrude(
+            3,
+            0.36,
+            [profile(disc), profile(ring)],
+            ["Spindle", "Ring"],
+          ),
+        },
+        {
+          name: "Extrude2",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          entity: extrude(0, 0.5, [profile(disc)], ["Spindle"]),
+        },
+      ],
+      bodies: [
+        {
+          name: "Spindle",
+          volume: disc * 0.5,
+          min: [-0.5, -0.5, 0],
+          max: [0.5, 0.5, 0.5],
+        },
+        {
+          name: "Ring",
+          volume: ring * 0.36,
+          min: [-1, -1, 0],
+          max: [1, 1, 0.36],
+        },
+      ],
+    };
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const spindle = useStore
+      .getState()
+      .items.find((i) => i.name === "Spindle" && i.visible !== false);
+    const { volume, lo, hi } = measure(spindle);
+    const width = hi[0] - lo[0];
+    expect(width, `Spindle is ${width.toFixed(2)} mm wide`).toBeCloseTo(10, 1);
+    expect(hi[2] - lo[2], "Spindle height").toBeCloseTo(5, 2);
+    // 392.7 mm3 exactly; the mesh's chords cut a little off the curve.
+    expect(Math.abs(volume - disc * 500) / (disc * 500)).toBeLessThan(0.01);
+  }, 60000);
+
   // The designs this was built for sit in fusion-exports/, which is ignored:
   // they are the owner's own models.  Where one is present, its rebuild is
   // checked against the volume and bounding box Fusion measured.
@@ -246,6 +351,26 @@ describe("executeFusionPlan", () => {
       const steps = new Set(result.built.map((b) => b.step));
       for (const name of ["Fillet1", "Fillet3", "Fillet4"])
         expect(steps.has(name), `built: ${[...steps]}`).toBe(true);
+      // Extrude4 makes the spindle and the middle ring; the ring is never
+      // changed again, so it keeps Fusion's volume under its own name.
+      const fusionRing = probe.bodies.find((b) => b.name === "Middle Ring");
+      const ring = useStore
+        .getState()
+        .items.find((i) => i.name === "Middle Ring" && i.visible !== false);
+      const ringMm3 =
+        Math.abs(
+          occAddon.shapeVolume(
+            buildItemShapeLocal(
+              ring,
+              useStore.getState().items,
+              activePrecision(),
+            ),
+          ),
+        ) * 1000;
+      expect(ringMm3, "Middle Ring, mm3").toBeCloseTo(
+        fusionRing.volume * 1000,
+        1,
+      );
     },
     300000,
   );

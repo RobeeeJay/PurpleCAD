@@ -34,6 +34,9 @@ const AREA_TOLERANCE = 0.02;
 const CENTROID_TOLERANCE = 0.05;
 // Chord deviation the regions are sampled at for matching, in mm.
 const MATCH_PRECISION_MM = 0.001;
+// Fusion's areas and volumes are exact, so a body unchanged since its
+// extrude agrees with its prism far inside this.
+const VOLUME_MATCH = 1e-4;
 
 const regionArea = (r) =>
   polyArea(r.polygon) - r.holes.reduce((s, h) => s + polyArea(h), 0);
@@ -141,7 +144,7 @@ function prismCentre(sketch, def) {
 // An extrude the way the Extrude tool commits it: a lone prism is an item, a
 // join or a multi-area body is one extrudeUnion step with the prisms embedded,
 // a cut is one extrudeCut step per body it cuts.
-async function addExtrude(step, sketchId, bodies, bodyCentres, notes) {
+async function addExtrude(step, sketchId, bodies, finished, notes) {
   const store = useStore.getState();
   const sketch = store.items.find((i) => i.id === sketchId);
   const profiles = step.profiles.map((p) =>
@@ -174,25 +177,43 @@ async function addExtrude(step, sketchId, bodies, bodyCentres, notes) {
     await runExtrudeUnion(defsFrom(maxId + 2), [], maxId + 1);
     named(maxId + 1, step.bodyNames[0]);
   } else if (step.op === "new") {
-    // One body per profile.  Fusion doesn't say which is which, so each
-    // prism takes the name of the nearest of Fusion's finished bodies.
+    // One body per profile.  Fusion doesn't say which is which.  A body no
+    // later step changes still has its prism's volume, so that names it
+    // first; the rest take the nearest of Fusion's finished bodies.  Nearest
+    // alone swapped the medal's spindle and ring: both prisms are centred
+    // where the finished ring is, and the spindle grows taller later.
     const maxId = maxItemId(store.history);
+    const defs = defsFrom(maxId + 1);
+    const vars = variablesToMap(useStore.getState().variables);
+    const names = new Array(defs.length);
+    const free = new Set(step.bodyNames);
+    defs.forEach((def, i) => {
+      const v = step.profiles[i].area * Math.abs(resolveItemDepth(def, vars));
+      const same = [...free].filter(
+        (n) => Math.abs(finished.volumes[n] - v) <= VOLUME_MATCH * v,
+      );
+      if (same.length !== 1) return;
+      names[i] = same[0];
+      free.delete(same[0]);
+    });
+    const centre = (n) =>
+      new THREE.Vector3(...(finished.centres[n] ?? [0, 0, 0]));
+    defs.forEach((def, i) => {
+      if (names[i]) return;
+      const at = prismCentre(sketch, def);
+      const [near] = [...free].sort(
+        (a, b) => at.distanceTo(centre(a)) - at.distanceTo(centre(b)),
+      );
+      names[i] = near;
+      free.delete(near);
+    });
     // Named before they are added: a group step keeps the names it was
     // created with, and renaming afterwards doesn't reach it.
-    const free = [...step.bodyNames];
-    const defs = defsFrom(maxId + 1).map((def) => {
-      const at = prismCentre(sketch, def);
-      free.sort(
-        (a, b) =>
-          at.distanceTo(new THREE.Vector3(...(bodyCentres[a] ?? [0, 0, 0]))) -
-          at.distanceTo(new THREE.Vector3(...(bodyCentres[b] ?? [0, 0, 0]))),
-      );
-      return { ...def, name: free.shift() };
-    });
-    store.addItems(defs, "Extruded");
-    for (const def of defs) bodies.set(def.name, def.id);
+    const prisms = defs.map((def, i) => ({ ...def, name: names[i] }));
+    store.addItems(prisms, "Extruded");
+    for (const def of prisms) bodies.set(def.name, def.id);
     notes.push(
-      `${step.name}: its ${defs.length} bodies were named by matching them to the nearest of Fusion's`,
+      `${step.name}: its ${defs.length} bodies were named by matching them to Fusion's by volume, then by position`,
     );
   } else if (step.op === "join") {
     const maxId = maxItemId(store.history);
@@ -318,7 +339,10 @@ export async function executeFusionPlan(plan) {
           step,
           sketches.get(step.sketch),
           bodies,
-          plan.bodyCentres ?? {},
+          {
+            centres: plan.bodyCentres ?? {},
+            volumes: plan.bodyVolumes ?? {},
+          },
           notes,
         );
         for (const name of step.bodyNames)
