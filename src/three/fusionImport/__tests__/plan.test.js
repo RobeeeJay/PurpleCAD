@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import fs from "fs";
-import { planFromProbe, fusionDesignName } from "../plan.js";
+import { planFromProbe, fusionDesignName, PROBE_VERSION } from "../plan.js";
 
 const read = (name) =>
   JSON.parse(fs.readFileSync(`test-files/${name}`, "utf8"));
@@ -16,6 +16,46 @@ describe("fusionDesignName", () => {
     expect(fusionDesignName({}, "Block-probe.json")).toBe("Block");
     expect(fusionDesignName({}, "plate.JSON")).toBe("plate");
     expect(fusionDesignName({})).toBe("Fusion design");
+  });
+});
+
+// What a dump can carry depends on the probe that wrote it, and the alert is
+// the only place the user sees which one that was.
+describe("probe version note", () => {
+  const note = (version) =>
+    planFromProbe({ ...read("fusion-block-probe.json"), version }).report[0];
+
+  it("says when the dump is from an older probe, and which is current", () => {
+    expect(note(3)).toBe(
+      `This dump was written by version 3 of the PurpleCAD probe; the current one is ${PROBE_VERSION}. Running the current probe on the design again may bring across some of what is left out below.`,
+    );
+  });
+
+  it("says when the dump is from a probe newer than this importer", () => {
+    expect(note(PROBE_VERSION + 1)).toMatch(
+      new RegExp(
+        `version ${PROBE_VERSION + 1} of the PurpleCAD probe, newer than this PurpleCAD reads \\(${PROBE_VERSION}\\)`,
+      ),
+    );
+  });
+
+  it("says nothing about a dump from the current probe", () => {
+    const report = planFromProbe({
+      ...read("fusion-block-probe.json"),
+      version: PROBE_VERSION,
+    }).report;
+    expect(report.filter((r) => /PurpleCAD probe/.test(r))).toEqual([]);
+  });
+
+  // Bumping the probe without the importer would call every new dump newer
+  // than PurpleCAD reads.
+  it("knows the probe script's own version", () => {
+    const script = fs.readFileSync(
+      "tools/fusion-probe/PurpleCADProbe/PurpleCADProbe.py",
+      "utf8",
+    );
+    const version = Number(script.match(/^VERSION = (\d+)$/m)?.[1]);
+    expect(version, "VERSION in PurpleCADProbe.py").toBe(PROBE_VERSION);
   });
 });
 
