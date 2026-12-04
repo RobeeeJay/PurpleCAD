@@ -1949,7 +1949,8 @@ function rotateAboutAxis(x, y, z, o, a, ang) {
 }
 function patternCloneTransforms(patternType, params) {
   const out = [];
-  if (patternType === "mirror") {
+  if (patternType === "copy") out.push({ fn: (x, y, z) => ({ x, y, z }) });
+  else if (patternType === "mirror") {
     const o = params.origin, n = v3normalize(params.normal);
     out.push({ fn: (x, y, z) => reflectPoint(x, y, z, o, n), flip: true });
   } else if (patternType === "circular") {
@@ -1985,13 +1986,15 @@ function patternCloneTransforms(patternType, params) {
 function patternMeshInstances(source, patternType, params) {
   const g = source.geometryData;
   if (!g || !g.positions || g.positions.length < 9) return null;
-  const s = (source.scale && source.scale.x) || 1;
+  // Per axis, as the renderer draws it: a stretched body copies stretched.
+  const sc = source.scale || {};
+  const sx = sc.x ?? 1, sy = sc.y ?? 1, sz = sc.z ?? 1;
   const rot = source.rotation || { x: 0, y: 0, z: 0 };
   const pos = source.position || { x: 0, y: 0, z: 0 };
   const lp = g.positions;
   const world = new Float64Array(lp.length);
   for (let i = 0; i < lp.length; i += 3) {
-    const w = applyEulerXYZ(lp[i] * s, lp[i + 1] * s, lp[i + 2] * s, rot.x || 0, rot.y || 0, rot.z || 0);
+    const w = applyEulerXYZ(lp[i] * sx, lp[i + 1] * sy, lp[i + 2] * sz, rot.x || 0, rot.y || 0, rot.z || 0);
     world[i] = w.x + (pos.x || 0);
     world[i + 1] = w.y + (pos.y || 0);
     world[i + 2] = w.z + (pos.z || 0);
@@ -2031,7 +2034,9 @@ function patternMeshInstances(source, patternType, params) {
 
 function patternInstances(worldId, patternType, params) {
   const out = [];
-  if (patternType === "mirror") {
+  // A duplicate: one copy where the source is.
+  if (patternType === "copy") out.push(occ.transformShape(worldId, 0, 0, 0, 0, 0, 0));
+  else if (patternType === "mirror") {
     const o = params.origin, n = params.normal;
     out.push(occ.mirrorShape(worldId, o.x, o.y, o.z, n.x, n.y, n.z));
   } else if (patternType === "circular") {

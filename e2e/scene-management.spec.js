@@ -4,6 +4,7 @@
 // viewport, so each check pairs the state change with what the user sees.
 
 import { test, expect } from "./fixtures.js";
+import { tip } from "./tip.js";
 import { launchApp } from "./launch.js";
 
 let app;
@@ -128,7 +129,7 @@ test.describe.serial("scene management", () => {
   });
 
   test("a folder can be created and renamed from the tree", async () => {
-    await page.locator(".tree-view-header .tree-header-btn").nth(1).click();
+    await page.locator(tip(/^New component/)).click();
     const folders = await page.evaluate(
       () => window.__store.getState().folders,
     );

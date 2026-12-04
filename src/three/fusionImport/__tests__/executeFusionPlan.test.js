@@ -631,6 +631,69 @@ describe("executeFusionPlan", () => {
     expect(box(), "after a full recalculation").toEqual(expected);
   }, 60000);
 
+  // The coaster's pattern: copy a body, then turn only the copy.  The copy
+  // must start exactly on the original and keep its own place after a full
+  // recalculation, while the original doesn't move.
+  it("copies a body under Fusion's name, and moves the copy alone", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const body = (name) => ({
+      items: [{ type: "adsk::fusion::BRepBody", name }],
+    });
+    probe.timeline.push(
+      {
+        name: "CopyPasteBodies1",
+        entityType: "adsk::fusion::CopyPasteBody",
+        entity: { sourceBody: body("Plate"), bodies: body("Plate (1)") },
+      },
+      {
+        name: "Turn",
+        entityType: "adsk::fusion::MoveFeature",
+        entity: { bodies: body("Plate (1)") },
+        inputs: {
+          inputEntities: body("Plate (1)"),
+          definition: {
+            type: "adsk::fusion::MoveFeatureRotateDefinition",
+            angle: { value: Math.PI / 2 },
+            axisEntity: {
+              geometry: {
+                origin: { array: [0.5, 0, 0] },
+                direction: { array: [0, 0, 1] },
+              },
+            },
+          },
+        },
+      },
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const measured = (name) => {
+      const it = useStore
+        .getState()
+        .items.find((i) => i.name === name && i.visible !== false);
+      expect(it, `no visible body ${name}`).toBeDefined();
+      const { lo, hi, volume } = measure(it);
+      return { box: [...lo, ...hi].map((v) => +v.toFixed(3) + 0), volume };
+    };
+    const check = (when) => {
+      const plate = measured("Plate");
+      const copy = measured("Plate (1)");
+      // The plate where it was built: 20 x 10 x 8 mm from the origin.  The
+      // copy turned about (5, 0): x from -5 to 5, y from -5 to 15.
+      expect(plate.box, `Plate ${when}`).toEqual([0, 0, 0, 20, 10, 8]);
+      expect(copy.box, `Plate (1) ${when}`).toEqual([-5, -5, 0, 5, 15, 8]);
+      expect(
+        Math.abs(copy.volume - plate.volume),
+        `volumes ${copy.volume} and ${plate.volume} ${when}`,
+      ).toBeLessThan(1e-6 * plate.volume);
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
   // A plain extrude places its profile centroid inside its transform, so a
   // turn about an axis away from it must still land the whole outline: the
   // same moves on the plate before its hole and boss.

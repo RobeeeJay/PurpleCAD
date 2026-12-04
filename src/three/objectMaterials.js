@@ -497,11 +497,17 @@ export const CONE_FRAGMENT_SHADER = `
 // The material props an item should render with.  Mirror / circular /
 // rectangular pattern clones (kind:"pattern3d") track their originating object,
 // so they inherit ITS material live — a later change to the source's material
-// flows to every clone on the next scene build.  Everything else uses its own
+// flows to every clone on the next scene build.  A duplicate (patternType
+// "copy") is an object of its own: it starts with the source's material and
+// keeps whatever it is given after.  Everything else uses its own
 // item.material (or the default).
 export function resolveItemMaterial(item, items, defaultMaterial) {
   const r = item?.regenerator;
-  if (r?.kind === "pattern3d" && r.sourceId != null) {
+  if (
+    r?.kind === "pattern3d" &&
+    r.patternType !== "copy" &&
+    r.sourceId != null
+  ) {
     const src = (items || []).find((i) => i.id === r.sourceId);
     if (src) return src.material ?? defaultMaterial;
   }

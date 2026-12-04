@@ -5,13 +5,14 @@
 
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
+import { tip } from "./tip.js";
 import fs from "node:fs";
 
 let app;
 let page;
 
 const openInspector = () =>
-  page.locator(".tree-view-header .tree-header-btn").first().click();
+  page.locator(tip(/^Scene inspector/)).click();
 // The dialog closes via its × (no Escape handler — matches the other dialogs).
 const closeInspector = () =>
   page.locator(".scene-inspector-dialog .projects-close").click();
@@ -134,5 +135,87 @@ test.describe.serial("scene inspector", () => {
     await expect(page.locator(".si-card")).toHaveCount(1);
     await expect(page.locator(".si-card-warn")).toHaveCount(0);
     await closeInspector();
+  });
+
+  // Duplicate sits beside the inspector: a copy of the selected body, in the
+  // same place, as an object of its own with a Fusion-style "(1)" name.
+  test("Duplicate copies the selected body in place, and needs a body selected", async () => {
+    const duplicate = page.locator(tip(/^Duplicate/));
+    // The sketch from the test before is selected or nothing is: no body.
+    await page.evaluate(() => window.__store.getState().setSelection([]));
+    await expect(duplicate).toBeDisabled();
+
+    await page.evaluate(() => {
+      const s = window.__store.getState();
+      s.addItem({
+        id: 620,
+        type: "cube",
+        name: "Cutout",
+        children: [],
+        parentId: null,
+        position: { x: 3, y: 1, z: -2 },
+        rotation: { x: 0, y: 0.4, z: 0 },
+        scale: { x: 2, y: 1, z: 1 },
+      });
+      s.selectItem(620);
+    });
+    await expect(duplicate).toBeEnabled();
+    await duplicate.click();
+
+    // World box of a body as drawn: its mesh through its world matrix.
+    const bbox = (id) =>
+      page.evaluate((i) => {
+        const d = window.__store.getState()._cameraControls.meshWorldData(i);
+        const p = d.positions;
+        const m = d.matrix;
+        const lo = [Infinity, Infinity, Infinity];
+        const hi = [-Infinity, -Infinity, -Infinity];
+        for (let k = 0; k < p.length; k += 3) {
+          const [x, y, z] = [p[k], p[k + 1], p[k + 2]];
+          const w = [0, 1, 2].map(
+            (a) => m[a] * x + m[a + 4] * y + m[a + 8] * z + m[a + 12],
+          );
+          for (let a = 0; a < 3; a++) {
+            lo[a] = Math.min(lo[a], w[a]);
+            hi[a] = Math.max(hi[a], w[a]);
+          }
+        }
+        return [...lo, ...hi];
+      }, id);
+    const findCopy = () =>
+      page.evaluate(
+        () =>
+          window.__store
+            .getState()
+            .items.find((i) => i.name === "Cutout (1)") ?? null,
+      );
+    await expect.poll(findCopy).not.toBeNull();
+    const copy = await findCopy();
+    expect(copy.regenerator).toMatchObject({
+      kind: "pattern3d",
+      patternType: "copy",
+      sourceId: 620,
+    });
+    // The new copy is selected, and the original is still there.
+    expect(
+      await page.evaluate(() => window.__store.getState().selectedIds),
+    ).toEqual([copy.id]);
+    await expect(
+      page.locator(".tree-view-content").getByText("Cutout", { exact: true }),
+    ).toBeVisible();
+    // The cube is 2 units a side, stretched to 4 along x and turned 0.4 rad
+    // about y, at (3, 1, -2).  (The cube itself is drawn on a shader hull, so
+    // its own mesh isn't the part to compare against.)
+    const c = Math.cos(0.4),
+      sn = Math.sin(0.4);
+    const hx = 2 * c + sn,
+      hz = 2 * sn + c;
+    const expected = [3 - hx, 0, -2 - hz, 3 + hx, 2, -2 + hz];
+    await expect
+      .poll(async () => {
+        const b = await bbox(copy.id);
+        return Math.max(...b.map((v, k) => Math.abs(v - expected[k])));
+      })
+      .toBeLessThan(1e-3);
   });
 });

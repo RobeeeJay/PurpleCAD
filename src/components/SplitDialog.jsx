@@ -55,11 +55,12 @@ const SplitDialog = () => {
       return;
     }
     // The halves inherit the body's EFFECTIVE material.  A pattern clone carries
-    // no own item.material (it resolves from its source), so read that through;
+    // no own item.material (it resolves from its source), so read that through
+    // -- not a duplicate's, which is its own;
     // a default-material body stays default (undefined → addItem's default).
     const r = target.regenerator;
     const bodyMaterial =
-      r?.kind === "pattern3d" && r.sourceId != null
+      r?.kind === "pattern3d" && r.patternType !== "copy" && r.sourceId != null
         ? items.find((i) => i.id === r.sourceId)?.material
         : target.material;
     const firstId = maxItemId(useStore.getState().history) + 1;

@@ -60,6 +60,36 @@ describe("probe version note", () => {
 });
 
 describe("planFromProbe", () => {
+  // Fusion's CopyPasteBody names its source and its copy; with more than one
+  // body nothing pairs them up, so that is skipped rather than guessed.
+  it("plans a copied body from its source, and skips a copy of several", () => {
+    const probe = read("fusion-block-probe.json");
+    const body = (...names) => ({
+      items: names.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+    });
+    const copy = (name, from, to) => ({
+      name,
+      entityType: "adsk::fusion::CopyPasteBody",
+      entity: { sourceBody: body(...from), bodies: body(...to) },
+    });
+    const block = planFromProbe(probe).steps.at(-1).bodyName;
+    probe.timeline.push(
+      copy("Copy1", [block], [`${block} (1)`]),
+      copy("Copy2", [block, `${block} (1)`], ["a", "b"]),
+      copy("Copy3", ["Ghost"], ["Ghost (1)"]),
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.filter((s) => s.kind === "copy")).toEqual([
+      { kind: "copy", name: "Copy1", from: block, to: `${block} (1)` },
+    ]);
+    expect(plan.report).toContain(
+      "Copy2: not imported yet, because it copies more than one body, and the dump doesn't say which copy came from which",
+    );
+    expect(plan.report).toContain(
+      "Copy3: not imported yet, because its body Ghost was not imported",
+    );
+  });
+
   // Fusion's up axis is a preference the design doesn't carry; a version 3
   // probe records it, and getting it wrong lays the part on its side.
   it("takes the up axis from the probe unless told", () => {

@@ -33,6 +33,7 @@ import {
   PipeIcon,
   LoftIcon,
   MirrorIcon,
+  DuplicateIcon,
   CircularPatternIcon,
   RectangularPatternIcon,
 } from "./toolbar/timelineIcons.jsx";
@@ -145,6 +146,7 @@ const CREATE_ICONS = {
 // Sweep / pattern csg items carry a regenerator.kind (no boolean `.op`); map
 // those to the tool icon that created them.
 const PATTERN3D_ICONS = {
+  copy: DuplicateIcon,
   mirror: MirrorIcon,
   circular: CircularPatternIcon,
   rectangular: RectangularPatternIcon,

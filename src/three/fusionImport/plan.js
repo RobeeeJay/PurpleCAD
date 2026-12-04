@@ -745,6 +745,29 @@ function moveStep(entry, bodies, toScene, report) {
   return { kind: "move", name, bodyNames, matrix: scene.elements.slice() };
 }
 
+// A copied body: Fusion's CopyPasteBody names its source (sourceBody) and
+// the copy it made (bodies).  One body per copy: with several, nothing in the
+// dump says which copy is which source's.
+function copyStep(entry, bodies, report) {
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const from = items(entry.entity.sourceBody);
+  const to = items(entry.entity.bodies);
+  if (from.length !== 1 || to.length !== 1)
+    return skip(
+      from.length > 1
+        ? "it copies more than one body, and the dump doesn't say which copy came from which"
+        : "the dump doesn't say which body it copies",
+    );
+  if (!bodies.has(from[0].name))
+    return skip(`its body ${from[0].name} was not imported`);
+  bodies.add(to[0].name);
+  return { kind: "copy", name, from: from[0].name, to: to[0].name };
+}
+
 // A Fusion fillet's or chamfer's edge sets, one step each: a PurpleCAD
 // bevel has one size.  A fillet set needs a constant radius; a chamfer set an
 // equal distance (two distances, or a distance and an angle, are skipped).
@@ -855,7 +878,10 @@ export function planFromProbe(probe, { up } = {}) {
       steps.push(...bevelSteps(entry, bodies, toScene, report));
     else if (k === "ChamferFeature")
       steps.push(...bevelSteps(entry, bodies, toScene, report, true));
-    else if (k === "MoveFeature") {
+    else if (k === "CopyPasteBody") {
+      const s = copyStep(entry, bodies, report);
+      if (s) steps.push(s);
+    } else if (k === "MoveFeature") {
       const s = moveStep(entry, bodies, toScene, report);
       if (s) steps.push(s);
     } else if (k === "Canvas") {

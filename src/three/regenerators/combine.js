@@ -9,6 +9,7 @@ import { pattern3dItem, performCsg, splitItem } from "../occClient.js";
 // Resolve a 3D pattern's live params: mirror/circular read the plane object's
 // frame (origin + normal); circular uses the normal as the rotation axis.
 function resolvePatternParams(r, items) {
+  if (r.patternType === "copy") return {};
   if (r.patternType === "rectangular") {
     return {
       countX: r.countX,

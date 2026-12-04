@@ -25,6 +25,7 @@ import { polyArea, polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
 import { extrudeProfile } from "../../api/profiles.js";
 import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
 import { waitForSettled } from "../../api/settle.js";
+import { duplicateBody } from "../duplicateBody.js";
 
 // How far a region's area may differ from the Fusion profile it stands for.
 // Regions are measured off finely sampled polygons (MATCH_PRECISION_MM), so
@@ -420,6 +421,12 @@ export async function executeFusionPlan(plan) {
         if (done !== false)
           for (const name of step.bodyNames)
             built.push({ step: step.name, id: bodies.get(name) });
+      } else if (step.kind === "copy") {
+        // A copy in place, under the name Fusion gave it.
+        const id = await duplicateBody(bodies.get(step.from), step.to);
+        bodies.set(step.to, id);
+        built.push({ step: step.name, id });
+        await waitForSettled();
       } else if (step.kind === "move") {
         for (const name of step.bodyNames) {
           const id = bodies.get(name);

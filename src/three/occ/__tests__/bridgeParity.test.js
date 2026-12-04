@@ -741,6 +741,34 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     });
   }, 30000);
 
+  // A duplicate copies a solid through OCC and a body with a baked mesh by
+  // its mesh; the mesh one stretched and turned, so both scales count.
+  it("pattern3d copy, of a solid and of a stretched mesh body", async () => {
+    const c = cube(17, { position: { x: 3, y: 0, z: 0 } });
+    const solid = await parity("pattern3dItem", {
+      patternType: "copy",
+      sourceId: 17,
+      params: {},
+      allItems: [c],
+      printPrecision: 0.1,
+    });
+    const body = {
+      id: 18,
+      type: "csg",
+      position: { x: 1, y: 2, z: 3 },
+      rotation: { x: 0.3, y: 0, z: 0 },
+      scale: { x: 2, y: 1, z: 0.5 },
+      geometryData: solid.geometryData,
+    };
+    await parity("pattern3dItem", {
+      patternType: "copy",
+      sourceId: 18,
+      params: {},
+      allItems: [body],
+      printPrecision: 0.1,
+    });
+  }, 30000);
+
   it("STEP export is identical apart from timestamps", async () => {
     const item = cube(15, { position: { x: 0, y: 1, z: 0 } });
     const args = { items: [item], allItems: [item], precision: 0.1 };
