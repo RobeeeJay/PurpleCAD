@@ -106,6 +106,71 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     });
   }, 30000);
 
+  // A cup's wall top, rounded off: a Boolean source, and the round routed
+  // through `fullRound` in both implementations.
+  it("full-round fillet", async () => {
+    const outer = cube(5, {
+      type: "cylinder",
+      scale: { x: 0.9, y: 0.9, z: 0.9 },
+    });
+    const inner = cube(6, {
+      type: "cylinder",
+      position: { x: 0, y: 0.5, z: 0 },
+      scale: { x: 0.7, y: 0.7, z: 0.7 },
+    });
+    const r = await ops.performCsg({
+      selectedItems: [outer, inner],
+      allItems: [outer, inner],
+      operation: "difference",
+      printPrecision: 0.1,
+    });
+    const c = {
+      id: 7,
+      type: "csg",
+      position: r.position,
+      rotation: O,
+      scale: S,
+      geometryData: r.geometryData,
+      regenerator: {
+        kind: "boolean",
+        op: "difference",
+        inputIds: [5, 6],
+        originalCenter: r.position,
+        regeneratedAt: 0.1,
+      },
+    };
+    const round = {
+      source: c,
+      subGeo: {
+        edges: [],
+        faces: [{ nx: 0, ny: 1, nz: 0, cx: 0, cy: 0.9, cz: 0 }],
+      },
+      amount: 0,
+      segments: 3,
+      fullRound: true,
+      allItems: [outer, inner, c],
+      printPrecision: 0.1,
+    };
+    await parity("chamferOrFilletItem", round);
+    // And rebuilt from its recipe, as a later step or a recalculation does.
+    const step = {
+      id: 8,
+      type: "csg",
+      position: r.position,
+      rotation: O,
+      scale: S,
+      regenerator: { kind: "chamfer", ...round, allItems: undefined },
+    };
+    const args = {
+      source: step,
+      allItems: [outer, inner, c, step],
+      printPrecision: 0.1,
+    };
+    const a = await ops.tessellateItem(JSON.parse(JSON.stringify(args)));
+    const b = bridge.tessellateItem(JSON.parse(JSON.stringify(args)));
+    expect(summarize(b.geometryData)).toEqual(summarize(a.geometryData));
+  }, 60000);
+
   it("boolean union / difference / intersection, incl. scaled + rotated inputs", async () => {
     for (const operation of ["union", "difference", "intersection"]) {
       const a = cube(3, { scale: { x: 1, y: 2, z: 1 } });

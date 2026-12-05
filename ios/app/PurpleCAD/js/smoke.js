@@ -155,9 +155,11 @@
     // download (in a normal run it goes to the share sheet) and reopens it
     // the way the Files app opens a .pcad: as a new project.
     const downloaded = new Promise((r) => (window.__smokeDownloaded = (name, size) => r({ name, size })));
-    document.querySelector('button[title="Save / Export"]').click();
+    // By the app's own tooltip: the buttons carry no title, so the web view
+    // shows only the app's tooltip, never its own as well.
+    document.querySelector('button[data-tooltip="Save / Export"]').click();
     await new Promise((r) => setTimeout(r, 200));
-    document.querySelector('button[title="Save the document as a portable .pcad file"]').click();
+    document.querySelector('button[data-tooltip="Save the document as a portable .pcad file"]').click();
     const file = await Promise.race([
       downloaded,
       new Promise((r) => setTimeout(() => r(null), 10000)),

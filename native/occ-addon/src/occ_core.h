@@ -260,6 +260,16 @@ std::vector<TopoDS_Face> SelectSubGeoFaces(
     const TopoDS_Shape& shape, const EdgeFaceSpec& spec,
     const std::map<std::string, TopoDS_Shape>* namedFaces = nullptr);
 
+// A bevel that came back broken (occ_bevel.cc): its own type, so the retries
+// that fix sliver faces are skipped for a distance that is simply too big.
+struct InvalidBevel : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+// Throws InvalidBevel when `result` is worse than `source`; with `repair`,
+// first tries a fixed copy.
+TopoDS_Shape RequireValidBevel(const TopoDS_Shape& result, const char* what,
+                               const TopoDS_Shape& source, bool repair = false);
+
 // ── Exported functions (registered in occ_io.cc) ────────────────────────
 
 // occ_build.cc
@@ -282,6 +292,7 @@ Val ScaleShapeXYZ(Js& js);
 Val BooleanOp(Js& js);
 Val ChamferShape(Js& js);
 Val FilletShape(Js& js);
+Val FullRoundFaces(Js& js);
 Val PushPullFaces(Js& js);
 Val DraftFaces(Js& js);
 Val MakeShell(Js& js);

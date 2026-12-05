@@ -729,7 +729,9 @@ function buildItemShapeLocal(item, allItems, precision) {
       try {
         resultId = regen.segments === 1
           ? occ.chamferShape(sourceId, subGeo, amount, regen.angleRad ?? null)
-          : occ.filletShape(sourceId, subGeo, amount);
+          : regen.fullRound
+            ? occ.fullRoundFaces(sourceId, subGeo, amount)
+            : occ.filletShape(sourceId, subGeo, amount);
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -1075,7 +1077,7 @@ function performCsg({ selectedItems, allItems, operation, printPrecision }) {
   };
 }
 
-function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amount, angleRad, segments, allItems, printPrecision }) {
+function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amount, angleRad, segments, fullRound, allItems, printPrecision }) {
   // JIT-timeline model (mirrors occOps.js): chamfer a CACHED input solid when
   // one is handed in, and retain the result solid for the next op to chain off.
   const ownsSource = sourceShapeId == null;
@@ -1099,7 +1101,9 @@ function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amou
     }
     resultId = segments === 1
       ? occ.chamferShape(sourceId, resolvedSubGeo, amount, angleRad ?? null)
-      : occ.filletShape(sourceId, resolvedSubGeo, amount);
+      : fullRound
+        ? occ.fullRoundFaces(sourceId, resolvedSubGeo, amount)
+        : occ.filletShape(sourceId, resolvedSubGeo, amount);
   } finally {
     if (ownsSource) occ.releaseShape(sourceId);
   }

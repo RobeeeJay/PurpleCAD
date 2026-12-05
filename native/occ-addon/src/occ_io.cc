@@ -98,7 +98,14 @@ Val ShapeCount(Js& js) {
 // silently dropped one of its inputs.
 Val ShapeVolume(Js& js) {
   GProp_GProps props;
-  BRepGProp::VolumeProperties(FetchShape(js.int32(js[0])), props);
+  const double eps = js.argc() > 1 ? js.num(js[1], 0.0) : 0.0;
+  // The default integration has a fixed order, and on a full round's ruled
+  // loft it read 17.26 mm3 removed where a fine mesh said 16.71; `eps` asks
+  // for the adaptive one, to that relative precision.
+  if (eps > 0)
+    BRepGProp::VolumeProperties(FetchShape(js.int32(js[0])), props, eps);
+  else
+    BRepGProp::VolumeProperties(FetchShape(js.int32(js[0])), props);
   return js.makeNumber(props.Mass());
 }
 
@@ -582,6 +589,7 @@ const std::vector<occjs::Op>& occjs::Ops() {
       // Chamfer / fillet and the other modify ops
       {"chamferShape", Guarded<ChamferShape>},
       {"filletShape", Guarded<FilletShape>},
+      {"fullRoundFaces", Guarded<FullRoundFaces>},
       {"pushPullFaces", Guarded<PushPullFaces>},
       {"draftFaces", Guarded<DraftFaces>},
       {"makeShell", Guarded<MakeShell>},

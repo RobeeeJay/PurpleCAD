@@ -24,12 +24,14 @@ export const chamferPreviewKey = ({
   amount,
   angleRad,
   segments,
+  fullRound,
   printPrecision,
 }) =>
   JSON.stringify({
     amount,
     angleRad,
     segments,
+    fullRound: !!fullRound,
     printPrecision,
     sid: source?.id,
     p: source?.position,

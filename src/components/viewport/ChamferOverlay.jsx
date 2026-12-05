@@ -49,8 +49,12 @@ export default function ChamferOverlay() {
   // formulas (resolved against `variables`) are accepted.
   const [distanceMm, setDistanceMm] = useState("0.5");
   const [angleDeg, setAngleDeg] = useState("45");
+  // A full round replaces the picked faces (a wall's top) with a half-round
+  // whose radius is half their width, so there is no distance to type.
+  const [fullRoundOn, setFullRound] = useState(false);
 
   const isChamfer = chamferSelectMode === "chamfer";
+  const fullRound = !isChamfer && fullRoundOn;
   const hasSelection =
     selectedSubGeometry &&
     ((selectedSubGeometry.edges?.length ?? 0) > 0 ||
@@ -58,10 +62,12 @@ export default function ChamferOverlay() {
 
   const distVal = evalValue(distanceMm, variables); // mm
   const angVal = evalValue(angleDeg, variables); // degrees
-  const distValid = Number.isFinite(distVal) && distVal > 0;
+  const distValid = fullRound || (Number.isFinite(distVal) && distVal > 0);
+  // A full round works on faces; an edge has no width to round across.
+  const edgesPicked = (selectedSubGeometry?.edges?.length ?? 0) > 0;
   const angValid =
     !isChamfer || (Number.isFinite(angVal) && angVal > 0 && angVal < 90);
-  const valid = distValid && angValid;
+  const valid = distValid && angValid && !(fullRound && edgesPicked);
 
   // beginChamferEdit pre-selects the entry's subGeo and arms chamferEditTarget
   // (carrying the entry's recipe — the timeline is restored to the pre-chamfer
@@ -74,6 +80,7 @@ export default function ChamferOverlay() {
     setAngleDeg(
       prior.angleRad != null ? String((prior.angleRad * 180) / Math.PI) : "45",
     );
+    setFullRound(!!prior.fullRound);
   }, [chamferEditTarget]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Live preview: debounced re-run while a valid distance/angle and a selection
@@ -86,9 +93,10 @@ export default function ChamferOverlay() {
         ._cameraControls?.updateChamferPreview?.(
           distVal,
           isChamfer ? angVal : 45,
+          fullRound,
         ),
     () => useStore.getState()._cameraControls?.clearChamferPreview?.(),
-    [distVal, angVal, isChamfer, selectedSubGeometry],
+    [distVal, angVal, isChamfer, fullRound, selectedSubGeometry],
   );
 
   // Clear any preview mesh on unmount (mode toggled off, item deselected).
@@ -146,7 +154,8 @@ export default function ChamferOverlay() {
       chamferEditTarget?.itemId === item.id ? chamferEditTarget.entryId : null;
 
     try {
-      const amount = distVal / MM_PER_UNIT;
+      // 0: the op takes half the faces' width.
+      const amount = fullRound ? 0 : distVal / MM_PER_UNIT;
       // Only chamfer (segments=1) uses the angle; fillet is purely
       // radius-driven.  Treat angle ≈ 45° as "symmetric" and skip the AddDA
       // path.
@@ -176,6 +185,7 @@ export default function ChamferOverlay() {
         amount,
         angleRad,
         segments,
+        fullRound,
         printPrecision,
       });
       // Guarded: this overlay previews on a debounce, and a preview that
@@ -199,6 +209,7 @@ export default function ChamferOverlay() {
             amount,
             angleRad,
             segments,
+            fullRound,
             allItems: items,
             printPrecision,
           }),
@@ -222,9 +233,10 @@ export default function ChamferOverlay() {
           amount,
           segments,
           angleRad,
+          ...(fullRound && { fullRound: true }),
           regeneratedAt: printPrecision,
         },
-        segments === 1 ? "Chamfered" : "Filleted",
+        segments === 1 ? "Chamfered" : fullRound ? "Rounded off" : "Filleted",
         editEntryId,
       );
       setChamferSelectMode(null);
@@ -260,11 +272,17 @@ export default function ChamferOverlay() {
   return (
     <>
       <div className="sketch-placement-hint">
-        {hasSelection
-          ? limitHint
-            ? `${limitHint} · Esc to cancel`
-            : "Set the distance below, then Confirm · Esc to cancel"
-          : "Alt+click faces (chained) or Ctrl+click edges to select geometry to chamfer/fillet · Esc to cancel"}
+        {fullRound && edgesPicked
+          ? "A full round takes faces, not edges: Alt+click the top of the wall · Esc to cancel"
+          : fullRound
+            ? hasSelection
+              ? "The round's radius is half the faces' width · Esc to cancel"
+              : "Alt+click the faces along the top of a wall to round it off · Esc to cancel"
+            : hasSelection
+              ? limitHint
+                ? `${limitHint} · Esc to cancel`
+                : "Set the distance below, then Confirm · Esc to cancel"
+              : "Alt+click faces (chained) or Ctrl+click edges to select geometry to chamfer/fillet · Esc to cancel"}
       </div>
       <div className="sketch-distance-input-overlay">
         <button
@@ -275,25 +293,47 @@ export default function ChamferOverlay() {
         >
           {hasSelection ? `Geometry: ${selCount}` : "Select geometry"}
         </button>
-        <span
-          data-tooltip="Size of the chamfer or fillet on each selected edge. Bigger eats further into the body; larger than the adjacent face and the operation is rejected."
-          style={{ fontSize: 11, color: "#aaa", marginRight: 4 }}
-        >
-          Distance (mm):
-        </span>
-        <FormulaInput
-          data-tooltip="Size of the chamfer or fillet on each selected edge. Bigger eats further into the body; larger than the adjacent face and the operation is rejected."
-          aria-label="Size of the chamfer or fillet on each selected edge. Bigger eats further into the body; larger than the adjacent face and the operation is rejected."
-          variables={variables}
-          autoFocus
-          value={distanceMm}
-          onChange={(e) => {
-            setDistanceMm(e.target.value);
-            setToolError(null);
-          }}
-          onKeyDown={handleKeyDown}
-          style={fieldStyle(distValid)}
-        />
+        {!fullRound && (
+          <>
+            <span
+              data-tooltip="Size of the chamfer or fillet on each selected edge. Bigger eats further into the body; larger than the adjacent face and the operation is rejected."
+              style={{ fontSize: 11, color: "#aaa", marginRight: 4 }}
+            >
+              Distance (mm):
+            </span>
+            <FormulaInput
+              data-tooltip="Size of the chamfer or fillet on each selected edge. Bigger eats further into the body; larger than the adjacent face and the operation is rejected."
+              aria-label="Size of the chamfer or fillet on each selected edge. Bigger eats further into the body; larger than the adjacent face and the operation is rejected."
+              variables={variables}
+              autoFocus
+              value={distanceMm}
+              onChange={(e) => {
+                setDistanceMm(e.target.value);
+                setToolError(null);
+              }}
+              onKeyDown={handleKeyDown}
+              style={fieldStyle(distValid)}
+            />
+          </>
+        )}
+        {!isChamfer && (
+          <label
+            data-tooltip="Round the picked faces off completely: the top of a wall becomes a half-round, its radius half the wall's width"
+            style={{ fontSize: 11, color: "#aaa", marginRight: 8 }}
+          >
+            <input
+              type="checkbox"
+              aria-label="Full round"
+              checked={fullRoundOn}
+              onChange={(e) => {
+                setFullRound(e.target.checked);
+                setToolError(null);
+              }}
+              style={{ marginRight: 4, verticalAlign: "middle" }}
+            />
+            Full round
+          </label>
+        )}
         {isChamfer && (
           <>
             <span
