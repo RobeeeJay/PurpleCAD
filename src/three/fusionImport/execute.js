@@ -327,11 +327,11 @@ async function addBevel(step, itemId) {
     printPrecision,
     editing: false,
   });
-  const run = (fullRound) =>
+  const run = (fullRound, picked) =>
     withCommitGuard(() =>
       chamferOrFilletItem({
         source,
-        subGeo,
+        subGeo: picked,
         amount,
         angleRad: null,
         segments,
@@ -342,17 +342,26 @@ async function addBevel(step, itemId) {
     );
   let result;
   let fullRound = false;
+  let picked = subGeo;
   try {
-    result = await run(false);
+    result = await run(false, subGeo);
   } catch (err) {
     // Fusion fillets the faces it was given; when their width is twice the
     // radius that rounds them off completely (the coaster holder's wall top),
     // which OCC's fillet can't build.  The full round only accepts a radius
     // of half the faces' width, so it can't stand in for any other fillet.
     if (chamfer || step.edges.length || !step.faces.length) throw err;
+    // Grown along smooth edges: Fusion names each face by one point, and a
+    // face in Fusion can be many here (one per bezier of a
+    // converted spline), so the round finds the rest of its strip itself.
+    const grown = {
+      ...subGeo,
+      faces: subGeo.faces.map((f) => ({ ...f, smoothDeg: 1 })),
+    };
     try {
-      result = await run(true);
+      result = await run(true, grown);
       fullRound = true;
+      picked = grown;
     } catch (round) {
       throw new Error(`${err.message} As a full round: ${round.message}`);
     }
@@ -365,7 +374,7 @@ async function addBevel(step, itemId) {
     item,
     source,
     result,
-    subGeo,
+    picked,
     {
       kind: "chamfer",
       amount,

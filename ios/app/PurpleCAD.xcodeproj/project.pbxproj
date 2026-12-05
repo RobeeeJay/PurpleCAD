@@ -18,6 +18,7 @@
 		87B7351F8141DD095D6753C5 /* occ_build.cc in Sources */ = {isa = PBXBuildFile; fileRef = F86FCF390DE6F1A1EBF2776E /* occ_build.cc */; };
 		C8F27E1ADD63D8D7D7480D65 /* occ_modify.cc in Sources */ = {isa = PBXBuildFile; fileRef = 9DC46CABBBC311308CC88842 /* occ_modify.cc */; };
 		E5D07D1B3509906C5B358C92 /* occ_bevel.cc in Sources */ = {isa = PBXBuildFile; fileRef = 2B4E837FC106B3D0732E51F3 /* occ_bevel.cc */; };
+		E0AE68A4A118F470191755A7 /* occ_round.cc in Sources */ = {isa = PBXBuildFile; fileRef = 82A1280BCFF00D0A59C57D06 /* occ_round.cc */; };
 		7824789DEEE9DF96F8EDBC60 /* occ_io.cc in Sources */ = {isa = PBXBuildFile; fileRef = 81D57DB37C0A5E283E3015CD /* occ_io.cc */; };
 		A5E1DFE44C87E4FBA37C9E67 /* mesh_tools.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E470C4EF329CBFED286C9EA8 /* mesh_tools.cpp */; };
 		E828529025FC5576164DB078 /* mesh_recognize.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 78189B83F34FBBE9A6D41E6E /* mesh_recognize.cpp */; };
@@ -43,6 +44,7 @@
 		F86FCF390DE6F1A1EBF2776E /* occ_build.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_build.cc"; path = "../../native/occ-addon/src/occ_build.cc"; sourceTree = "SOURCE_ROOT"; };
 		9DC46CABBBC311308CC88842 /* occ_modify.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_modify.cc"; path = "../../native/occ-addon/src/occ_modify.cc"; sourceTree = "SOURCE_ROOT"; };
 		2B4E837FC106B3D0732E51F3 /* occ_bevel.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel.cc"; path = "../../native/occ-addon/src/occ_bevel.cc"; sourceTree = "SOURCE_ROOT"; };
+		82A1280BCFF00D0A59C57D06 /* occ_round.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_round.cc"; path = "../../native/occ-addon/src/occ_round.cc"; sourceTree = "SOURCE_ROOT"; };
 		81D57DB37C0A5E283E3015CD /* occ_io.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_io.cc"; path = "../../native/occ-addon/src/occ_io.cc"; sourceTree = "SOURCE_ROOT"; };
 		E470C4EF329CBFED286C9EA8 /* mesh_tools.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "mesh_tools.cpp"; path = "../../native/occ-addon/src/mesh_tools.cpp"; sourceTree = "SOURCE_ROOT"; };
 		78189B83F34FBBE9A6D41E6E /* mesh_recognize.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "mesh_recognize.cpp"; path = "../../native/occ-addon/src/mesh_recognize.cpp"; sourceTree = "SOURCE_ROOT"; };
@@ -84,6 +86,7 @@
 				F86FCF390DE6F1A1EBF2776E /* occ_build.cc */,
 				9DC46CABBBC311308CC88842 /* occ_modify.cc */,
 				2B4E837FC106B3D0732E51F3 /* occ_bevel.cc */,
+				82A1280BCFF00D0A59C57D06 /* occ_round.cc */,
 				81D57DB37C0A5E283E3015CD /* occ_io.cc */,
 				E470C4EF329CBFED286C9EA8 /* mesh_tools.cpp */,
 				78189B83F34FBBE9A6D41E6E /* mesh_recognize.cpp */,
@@ -145,6 +148,7 @@
 				87B7351F8141DD095D6753C5 /* occ_build.cc in Sources */,
 				C8F27E1ADD63D8D7D7480D65 /* occ_modify.cc in Sources */,
 				E5D07D1B3509906C5B358C92 /* occ_bevel.cc in Sources */,
+				E0AE68A4A118F470191755A7 /* occ_round.cc in Sources */,
 				7824789DEEE9DF96F8EDBC60 /* occ_io.cc in Sources */,
 				A5E1DFE44C87E4FBA37C9E67 /* mesh_tools.cpp in Sources */,
 				E828529025FC5576164DB078 /* mesh_recognize.cpp in Sources */,

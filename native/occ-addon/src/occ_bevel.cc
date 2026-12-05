@@ -1,14 +1,9 @@
-// Bevels: chamfer, fillet and the full round, and the check that a bevel
-// didn't break the body it was made on.  Split out of occ_modify.cc, which
+// Bevels: chamfer and fillet, and the check that a bevel didn't break the
+// body it was made on (the full round, occ_round.cc, uses it too).  Split out of occ_modify.cc, which
 // keeps the other ops that change an existing body.
 #include "occ_core.h"
 #include <ShapeUpgrade_ShapeDivideClosed.hxx>
 #include <ShapeFix_Shape.hxx>
-#include <ShapeAnalysis_FreeBounds.hxx>
-#include <TopTools_HSequenceOfShape.hxx>
-#include <BRepTools_WireExplorer.hxx>
-#include <GC_MakeArcOfCircle.hxx>
-#include <BRepOffsetAPI_MakeOffset.hxx>
 
 namespace occ {
 
@@ -20,13 +15,11 @@ namespace occ {
 // so the next attempt runs and, failing all, the user gets the "try a smaller
 // distance" error instead of a broken solid.
 //
-// Its own type so the retries below are skipped: they exist for sliver faces
-// and hairline seams that make OCC refuse, and cannot shrink a distance that
-// is simply too big -- on a many-edged rim each retry is another full bevel,
-// and the refusal took 48 s with them.
-struct InvalidBevel : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
+// InvalidBevel (occ_core.h) is its own type so the retries below are
+// skipped: they exist for sliver faces and hairline seams that make OCC
+// refuse, and cannot shrink a distance that is simply too big -- on a
+// many-edged rim each retry is another full bevel, and the refusal took 48 s
+// with them.
 
 // Did the bevel break the body?  Judged against the user's body as it was,
 // not against an ideal: an imported mesh can arrive already failing BRepCheck
@@ -72,10 +65,8 @@ static TopoDS_Shape RepairedBevel(const TopoDS_Shape& result,
 
 // `repair` only where the caller uses the shape returned: the chamfer carries
 // face names through its builder's history, which a repaired copy loses.
-static TopoDS_Shape RequireValidBevel(const TopoDS_Shape& result,
-                                      const char* what,
-                                      const TopoDS_Shape& source,
-                                      bool repair = false) {
+TopoDS_Shape RequireValidBevel(const TopoDS_Shape& result, const char* what,
+                               const TopoDS_Shape& source, bool repair) {
   if (BevelBrokeBody(result, source))
   {
     const TopoDS_Shape repaired =
@@ -317,248 +308,6 @@ Val FilletShape(Js& js) {
         "Fillet failed — try a smaller radius, fewer edges, or the whole "
         "face.");
   }
-}
-
-// fullRoundFaces(id, subGeo, radius) → newShapeId
-// A full-round fillet: the selected faces are a strip of constant width (the
-// top of a wall), and the strip is replaced by a half-round of radius
-// width / 2 that meets both side walls tangentially and leaves no face of the
-// strip behind.  MakeFillet can't make it: two fillets of half the width meet
-// in the middle, and it has to leave some of every face.
-//
-// Built by one cut: a box over the strip with the half-round bitten out of
-// its underside, swept along the round's axis -- one side rail offset inward
-// by r, sunk r under the face.  The offset is exact (lines stay lines, arcs
-// arcs), so the round is too, and the sweep keeps a fixed binormal (the face
-// normal), so the profile can't twist.
-//
-// For now the strip must be flat, facing one way, and go all the way round
-// (its side rails two closed loops): a wall top seen from above.  A strip
-// that bends out of its plane needs the profile turned with the face at
-// every point; a plain sweep twisted on the coaster holder's slotted wall
-// and the auxiliary-spine sweep failed ("No geometry").
-//
-// `radius` > 0 must agree with the measured half-width (a Fusion import says
-// what it expects); 0 takes the half-width.
-Val FullRoundFaces(Js& js) {
-  int id = js.int32(js[0]);
-  Val sg = js[1];
-  double wanted = js.num(js[2], 0.0);
-
-  ShapeRecord rec = FetchRecord(id);
-  const TopoDS_Shape& shape = rec.shape;
-  EdgeFaceSpec spec = ParseSubGeo(js, sg);
-  auto faces = SelectSubGeoFaces(shape, spec, &rec.faces);
-  if (faces.empty()) return js.makeNumber(0);
-
-  const FaceNormal n0 = ComputeFaceNormal(faces[0]);
-  for (const auto& f : faces) {
-    FaceNormal n = ComputeFaceNormal(f);
-    if (BRepAdaptor_Surface(f, false).GetType() != GeomAbs_Plane ||
-        !n.valid || !n0.valid ||
-        std::abs(n.x - n0.x) + std::abs(n.y - n0.y) + std::abs(n.z - n0.z) >
-            1e-6)
-      throw std::runtime_error(
-          "Full round only works on a flat wall top for now: these faces "
-          "aren't all flat and facing one way.");
-  }
-  const gp_Dir up(n0.x, n0.y, n0.z);
-
-  TopTools_IndexedMapOfShape strip;
-  for (const auto& f : faces) strip.Add(f);
-  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
-  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
-
-  // Rails: the strip's edges that border a face outside it.
-  Handle(TopTools_HSequenceOfShape) rails = new TopTools_HSequenceOfShape;
-  TopTools_IndexedMapOfShape seen;
-  for (const auto& f : faces)
-    for (TopExp_Explorer ex(f, TopAbs_EDGE); ex.More(); ex.Next()) {
-      const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
-      if (BRep_Tool::Degenerated(e) || seen.Contains(e)) continue;
-      seen.Add(e);
-      for (const auto& af : edgeFaces.FindFromKey(e))
-        if (!strip.Contains(af)) {
-          rails->Append(e);
-          break;
-        }
-    }
-  Handle(TopTools_HSequenceOfShape) wires;
-  ShapeAnalysis_FreeBounds::ConnectEdgesToWires(rails, 1e-6, Standard_True,
-                                                wires);
-  if (wires.IsNull() || wires->Length() != 2 ||
-      !BRep_Tool::IsClosed(wires->Value(1)) ||
-      !BRep_Tool::IsClosed(wires->Value(2)))
-    throw std::runtime_error(
-        "Full round needs faces that go all the way round a wall, with one "
-        "closed edge loop each side.");
-  const TopoDS_Wire railA = TopoDS::Wire(wires->Value(1));
-  const TopoDS_Wire railB = TopoDS::Wire(wires->Value(2));
-
-  // The width, measured from points along one rail to the other.
-  double sumW = 0, minW = 1e300, maxW = 0;
-  int count = 0;
-  for (TopExp_Explorer ex(railA, TopAbs_EDGE); ex.More(); ex.Next()) {
-    BRepAdaptor_Curve c(TopoDS::Edge(ex.Current()));
-    for (int k = 0; k < 12; ++k) {
-      gp_Pnt p = c.Value(c.FirstParameter() +
-                         (k + 0.5) / 12 * (c.LastParameter() -
-                                           c.FirstParameter()));
-      BRepExtrema_DistShapeShape d(BRepBuilderAPI_MakeVertex(p).Vertex(),
-                                   railB);
-      if (!d.IsDone() || d.NbSolution() < 1) continue;
-      double w = d.Value();
-      sumW += w;
-      minW = std::min(minW, w);
-      maxW = std::max(maxW, w);
-      ++count;
-    }
-  }
-  if (!count) throw std::runtime_error("Full round couldn't measure these faces.");
-  const double r = sumW / count / 2;
-  // One width all round, to a hundredth of the radius: a strip that narrows
-  // would need a radius that changes along it.
-  if ((maxW - minW) / 2 > 0.01 * r) {
-    char msg[200];
-    snprintf(msg, sizeof msg,
-             "Full round needs faces of one width all the way; these run "
-             "from %.4g to %.4g mm.",
-             minW * 10, maxW * 10);
-    throw std::runtime_error(msg);
-  }
-  if (wanted > 0 && std::abs(wanted - r) > 0.01 * r) {
-    char msg[200];
-    snprintf(msg, sizeof msg,
-             "A full round of these faces has radius %.4g mm (half their "
-             "width), not %.4g mm.",
-             r * 10, wanted * 10);
-    throw std::runtime_error(msg);
-  }
-
-  // MakeOffset reads an edge's curve without the edge's placement: on an
-  // extrude's top, where the edges are placed by a location, it offset the
-  // right circle a whole wall height away.  So offset a copy of rail A whose
-  // curves have their placement built in.
-  BRepBuilderAPI_MakeWire bareWire;
-  for (BRepTools_WireExplorer we(railA); we.More(); we.Next()) {
-    double f, l;
-    Handle(Geom_Curve) c = BRep_Tool::Curve(we.Current(), f, l);
-    TopoDS_Edge e = BRepBuilderAPI_MakeEdge(c, f, l).Edge();
-    e.Orientation(we.Current().Orientation());
-    bareWire.Add(e);
-  }
-  if (!bareWire.IsDone())
-    throw std::runtime_error("Full round couldn't follow the edge of these faces.");
-  const TopoDS_Wire bareRail = bareWire.Wire();
-
-  // The centre line: rail A offset by r towards rail B.  Which sign that is
-  // depends on the wire's direction, so take the one r from both rails.
-  TopoDS_Wire centre;
-  for (double sign : {1.0, -1.0}) {
-    try {
-      BRepOffsetAPI_MakeOffset off(bareRail, GeomAbs_Arc);
-      off.Perform(sign * r);
-      if (!off.IsDone()) continue;
-      TopExp_Explorer w(off.Shape(), TopAbs_WIRE);
-      if (!w.More()) continue;
-      TopoDS_Wire cand = TopoDS::Wire(w.Current());
-      BRepExtrema_DistShapeShape d(cand, railB);
-      if (d.IsDone() && std::abs(d.Value() - r) < 0.01 * r) {
-        centre = cand;
-        break;
-      }
-    } catch (const Standard_Failure&) {
-    }
-  }
-  if (centre.IsNull())
-    throw std::runtime_error("Full round couldn't find the middle of these faces.");
-  gp_Trsf sink;
-  sink.SetTranslation(-gp_Vec(up) * r);
-  const TopoDS_Wire spine =
-      TopoDS::Wire(BRepBuilderAPI_Transform(centre, sink, true).Shape());
-
-  // Two sweeps along the axis, square to it at the spine's start (h up the
-  // face normal, b across the strip): a box over the strip down to the axis,
-  // cut away, and the half-round, fused back.  One cut by a box with the
-  // round bitten out of it was tried first: its round is tangent to both
-  // side walls along their whole length, and on a ring OCC's boolean left
-  // the inner (concave) wall's corner uncut -- 11.8 mm3 removed of 21.6, no
-  // warning, a valid solid.  Split like this, nothing touches tangentially:
-  // the half-round's base lies on the cut floor and meets the walls only
-  // along their top edges.
-  BRepTools_WireExplorer first(spine);
-  BRepAdaptor_Curve c0(first.Current());
-  const bool rev = first.Current().Orientation() == TopAbs_REVERSED;
-  gp_Pnt o;
-  gp_Vec t;
-  c0.D1(rev ? c0.LastParameter() : c0.FirstParameter(), o, t);
-  if (rev) t.Reverse();
-  const gp_Dir B(t.Crossed(gp_Vec(up)));
-  const double over = 0.25 * r;
-  auto at = [&](double h, double b) {
-    return gp_Pnt(o.XYZ() + up.XYZ() * h + B.XYZ() * b);
-  };
-  auto line = [](gp_Pnt a, gp_Pnt b) {
-    return BRepBuilderAPI_MakeEdge(a, b).Edge();
-  };
-  BRepBuilderAPI_MakeWire box;
-  box.Add(line(at(0, -r - over), at(0, r + over)));
-  box.Add(line(at(0, r + over), at(r + over, r + over)));
-  box.Add(line(at(r + over, r + over), at(r + over, -r - over)));
-  box.Add(line(at(r + over, -r - over), at(0, -r - over)));
-  BRepBuilderAPI_MakeWire half;
-  half.Add(BRepBuilderAPI_MakeEdge(
-               GC_MakeArcOfCircle(at(0, -r), at(r, 0), at(0, r)).Value())
-               .Edge());
-  half.Add(line(at(0, r), at(0, -r)));
-
-  auto sweep = [&](const TopoDS_Wire& section) {
-    BRepOffsetAPI_MakePipeShell pipe(spine);
-    pipe.SetMode(up);
-    // The sweep approximates its surfaces; at the default 1e-4 a 9 mm ring
-    // came out 0.15% off its exact volume, at 1e-6 to the sixth figure.
-    pipe.SetTolerance(1e-6);
-    pipe.Add(section, Standard_False, Standard_False);
-    pipe.Build(CancelRange());
-    if (!pipe.IsDone() || !pipe.MakeSolid())
-      throw std::runtime_error("Full round couldn't sweep along these faces.");
-    TopoDS_Shape solid = pipe.Shape();
-    GProp_GProps g;
-    BRepGProp::VolumeProperties(solid, g);
-    if (g.Mass() < 0) solid.Reverse();
-    return solid;
-  };
-  auto boolean = [&](BRepAlgoAPI_BooleanOperation& op, const TopoDS_Shape& a,
-                     const TopoDS_Shape& b) {
-    TopTools_ListOfShape args, tools;
-    args.Append(a);
-    tools.Append(b);
-    op.SetArguments(args);
-    op.SetTools(tools);
-    op.SetFuzzyValue(1.0e-5);
-    op.Build(CancelRange());
-    if (!op.IsDone() || op.Shape().IsNull())
-      throw std::runtime_error("Full round failed: the cut was refused.");
-    return op.Shape();
-  };
-  BRepAlgoAPI_Cut cut;
-  BRepAlgoAPI_Fuse fuse;
-  TopoDS_Shape result =
-      boolean(fuse, boolean(cut, shape, sweep(box.Wire())), sweep(half.Wire()));
-  try {
-    ShapeUpgrade_UnifySameDomain u(result, Standard_True, Standard_True,
-                                   Standard_True);
-    u.Build();
-    result = u.Shape();
-  } catch (const Standard_Failure&) {
-  }
-  try {
-    result = RequireValidBevel(result, "fillet", shape, true);
-  } catch (const InvalidBevel&) {
-    throw std::runtime_error(
-        "Full round failed: the rounded body came out broken.");
-  }
-  return js.makeNumber(StoreShape(result));
 }
 
 }  // namespace occ

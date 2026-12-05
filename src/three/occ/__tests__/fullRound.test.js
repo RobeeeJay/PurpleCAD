@@ -63,8 +63,10 @@ const roundedSquare = (innerCorner = 0.1) =>
     "difference",
   );
 
+// Adaptive integration: the default one misread a lofted round's result by
+// 0.5 mm3 (see ShapeVolume).
 const removed = (before, after) =>
-  occ.shapeVolume(before) - occ.shapeVolume(after);
+  occ.shapeVolume(before, 1e-7) - occ.shapeVolume(after, 1e-7);
 
 // Every edge of a closed mesh is shared by exactly two triangles.
 function openEdges(id) {
@@ -125,17 +127,169 @@ describe("fullRoundFaces", () => {
     );
   });
 
-  it("refuses faces that don't go all the way round, or aren't flat", () => {
+  it("refuses faces that don't go all the way round, or sit on a thin wall", () => {
     const box = occ.makeBox(-1, 0, -1, 1, 1, 1);
     expect(() => occ.fullRoundFaces(box, top(1), 0)).toThrow(
       /all the way round a wall/,
     );
+    // The ring's outside face has an edge loop at each end, so it looks like
+    // a 10 mm strip; its 5 mm round would bulge through the 2 mm wall.
     const side = {
       edges: [],
       faces: [{ nx: 0, ny: 0, nz: 1, cx: 0, cy: 0.5, cz: 0.9 }],
     };
-    expect(() => occ.fullRoundFaces(ring(), side, 0)).toThrow(/flat wall top/);
+    expect(() => occ.fullRoundFaces(ring(), side, 0)).toThrow(
+      /at least half their width deep/,
+    );
   });
+
+  // Volume a round removes from a ring wall, by Pappus: 2 pi times the
+  // integral of radius x removed height across the wall, where `surface`
+  // gives the new top's height at a radius and `top` the old one's.
+  const ringRemoval = (inner, outer, top, surface) => {
+    let v = 0;
+    const n = 200000;
+    const d = (outer - inner) / n;
+    for (let k = 0; k < n; k++) {
+      const rho = inner + (k + 0.5) * d;
+      v += rho * (top(rho) - surface(rho)) * d;
+    }
+    return 2 * Math.PI * v;
+  };
+
+  // The coaster holder's wall top dips into a slot; this one dips into a
+  // notch across two sides of the rounded square, a 3 mm circle whose lips
+  // are filleted 3 mm so the strip is smooth.  Not flat, so it is lofted.
+  // The round's profile is swept square along the top, so it removes its
+  // area times the length of the path its centroid follows: the top's
+  // middle line, offset down (into the wall) where it bends.
+  it("rounds a wall top that dips, lofted to within 1%", () => {
+    const Rn = 0.3; // notch radius, centre 0.1 above the top
+    const rho = 0.3; // lip fillets
+    // makeCylinder stands upright; lay it along z, 1.1 up.
+    const notch = occ.rotateShapeAxis(
+      occ.makeCylinder(-2, Rn, 4),
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      Math.PI / 2,
+    );
+    const placed = occ.transformShape(notch, 0, 1.1, 0, 0, 0, 0);
+    const cut = occ.booleanOp([roundedSquare(), placed], "difference");
+    // The lips: where the top meets the notch, across both z walls.
+    const xLip = Math.sqrt(Rn * Rn - 0.01);
+    const lips = {
+      edges: [-1, 1].flatMap((sx) =>
+        [-1, 1].map((sz) => ({
+          ax: sx * xLip,
+          ay: 1,
+          az: sz * 0.8,
+          bx: sx * xLip,
+          by: 1,
+          bz: sz * 1,
+        })),
+      ),
+      faces: [],
+    };
+    const body = occ.filletShape(cut, lips, rho);
+    const pick = {
+      edges: [],
+      faces: [{ nx: 0, ny: 1, nz: 0, cx: 0.9, cy: 1, cz: 0, smoothDeg: 1 }],
+    };
+    const id = occ.fullRoundFaces(body, pick, 0);
+
+    // The centroid of the removed corners is r - r / (3 (2 - pi / 2)) under
+    // the strip.  Over each notch the top is a lip arc, the notch arc and a
+    // lip arc, each turning through phi: offset into the wall, the lip arcs
+    // (convex) shrink by that and the notch arc (concave) grows.
+    const d = R - R / (3 * (2 - Math.PI / 2));
+    const phi = Math.atan2(Math.sqrt(0.2), 0.4);
+    const span = 2 * Math.sqrt(0.2);
+    const notchPath = 2 * phi * (rho - d) + 2 * phi * (Rn + d);
+    const middle = 4 * 1.4 + 2 * Math.PI * 0.2;
+    const want = perLength * (middle + 2 * (notchPath - span));
+    const got = removed(body, id);
+    expect(
+      Math.abs(got - want) / want,
+      `removed ${got * 1000} mm3, worked out ${want * 1000}`,
+    ).toBeLessThan(0.01);
+    expect(openEdges(id), "open mesh edges").toBe(0);
+  }, 120000);
+
+  // Walls that slant to the strip -- a ring whose top is part of a cone --
+  // don't make the round this builds, so it is refused, not faked.
+  it("refuses a strip whose walls don't stand square to it", () => {
+    const tall = occ.booleanOp(
+      [occ.makeCylinder(0, 0.9, 2), occ.makeCylinder(-0.5, 0.7, 3)],
+      "difference",
+    );
+    const body = occ.booleanOp(
+      [tall, occ.makeCone(0, 4, 0, 1)],
+      "intersection",
+    );
+    const slope = Math.atan(0.25);
+    const pick = {
+      edges: [],
+      faces: [
+        {
+          nx: Math.sin(slope),
+          ny: Math.cos(slope),
+          nz: 0,
+          cx: 0.8,
+          cy: 0.8,
+          cz: 0,
+          smoothDeg: 1,
+        },
+      ],
+    };
+    expect(() => occ.fullRoundFaces(body, pick, 0)).toThrow(
+      /stand square to them/,
+    );
+  });
+
+  // A flat top whose inner wall is only 0.5 mm tall above a floor: a ball
+  // can't touch that wall, so that side is a quarter ellipse down to the
+  // floor -- and the floor beside the wall must not be cut.  The exact flat
+  // construction would cut a groove there, so a short wall sends even a flat
+  // strip to the lofted one.
+  it("rounds a wall that runs down into a floor without cutting the floor", () => {
+    const cup = occ.booleanOp(
+      [occ.makeCylinder(0, 0.9, 1), occ.makeCylinder(0.95, 0.7, 1)],
+      "difference",
+    );
+    // Picked on the wall's top, as a click records it: a point on the axis
+    // is nearer the floor.
+    const onTop = {
+      edges: [],
+      faces: [{ nx: 0, ny: 1, nz: 0, cx: 0.8, cy: 1, cz: 0 }],
+    };
+    const id = occ.fullRoundFaces(cup, onTop, 0);
+    // Outside: the round about (0.8, 0.9).  Inside: an ellipse about
+    // (0.8, 0.95), 1 mm across and 0.5 mm tall.
+    const surface = (rho) =>
+      rho >= 0.8
+        ? 0.9 + Math.sqrt(Math.max(0, 0.01 - (rho - 0.8) ** 2))
+        : 0.95 + 0.5 * Math.sqrt(Math.max(0, 0.01 - (rho - 0.8) ** 2));
+    const want = ringRemoval(0.7, 0.9, () => 1, surface);
+    const got = removed(cup, id);
+    expect(
+      Math.abs(got - want) / want,
+      `removed ${got * 1000} mm3, worked out ${want * 1000}`,
+    ).toBeLessThan(0.01);
+    // The floor just inside the wall, a hair under its top, is still there.
+    const floorTop = occ.booleanOp(
+      [id, occ.makeBox(0.5, 0.94, -0.05, 0.69, 0.949, 0.05)],
+      "intersection",
+    );
+    expect(
+      occ.shapeVolume(floorTop),
+      "floor beside the wall, scene units^3",
+    ).toBeCloseTo(0.19 * 0.009 * 0.1, 7);
+    expect(openEdges(id), "open mesh edges").toBe(0);
+  }, 120000);
 });
 
 // A cup: a 2 mm wall, 7 to 9 mm out, standing on a floor, as a Boolean item.

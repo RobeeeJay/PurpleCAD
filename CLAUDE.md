@@ -731,7 +731,7 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   too-big distance on the cog meant 30 s of nothing and a 4 s toast. The status
   line hides while a tool error shows -- it sits in the same place and covered
   the error's second line.
-- **A full round (`FullRoundFaces`, occ_bevel.cc) is a cut and a fuse, never
+- **A full round (`FullRoundFaces`, occ_round.cc) is a cut and a fuse, never
   one cut -- and never offset a placed edge as it is.** One sweep of a box
   with the round bitten out leaves the round tangent to both side walls; on a
   ring OCC's cut then left the inner (concave) wall's corner standing -- 11.8
@@ -740,9 +740,16 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   exact. And `BRepOffsetAPI_MakeOffset` reads an edge's curve without the
   edge's location: on an extrude's top it offset the right circle a whole
   wall height away, so the rail is rebuilt with its placement baked in first.
-  Flat, closed wall tops only so far: the coaster holder's U-shaped top
-  twisted a plain sweep (an invalid cutter 58% too big, and a cut that never
-  finished) and broke the auxiliary-spine sweep ("No geometry").
+  A top that isn't flat (the coaster holder's dips into slots) is LOFTED
+  through sections built square to the strip at each station
+  (`FullRoundLoft`, occ_round.cc): sweeping along it twisted the profile (an
+  invalid cutter 58% too big, a cut that never finished) and the
+  auxiliary-spine sweep failed ("No geometry"). The loft is RULED: a smooth
+  one wiggled between close sections until it crossed itself (BRepCheck
+  passed it; only `BRepAlgoAPI_Check` saw it) and failed when they were
+  spread out. And measure its results with an adaptive volume
+  (`shapeVolume(id, eps)`): the default integration read a ruled result
+  0.5 mm3 off a fine mesh, which looked like a construction error for an hour.
 - **A hook placed after a component's early `return null` blanks the whole
   app.** The chamfer dialog's bevel-limit `useMemo` went below its "tool
   closed" return; opening the tool added a hook, React threw, and six e2e
