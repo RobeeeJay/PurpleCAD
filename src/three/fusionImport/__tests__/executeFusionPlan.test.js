@@ -7,7 +7,7 @@ import fs from "fs";
 import { ensureOcc } from "../../occ/init.js";
 import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
-import { executeFusionPlan } from "../execute.js";
+import { executeFusionPlan, edgeChains, partialBevel } from "../execute.js";
 import { recalculateTimeline } from "../../regenerateOrchestrator.js";
 import { textRegions } from "../texts.js";
 import { polyArea } from "../../sceneObjects/polygonUtil.js";
@@ -172,6 +172,38 @@ describe("executeFusionPlan", () => {
     // + 0 turns a -0 into 0, which toEqual tells apart.
     expect(lo.map((v) => +v.toFixed(3) + 0)).toEqual([0, 0, 0]);
     expect(hi.map((v) => +v.toFixed(3) + 0)).toEqual([20, 10, 5]);
+  }, 60000);
+
+  // Two fillets of the same radius are two steps, the second on the first's
+  // result, as in Fusion's timeline.  The commit path's append used to merge
+  // the second into the first and re-run both on the body before either: the
+  // medal's Fillet4 re-filleted Fillet3's edges along with its own.
+  it("keeps a second fillet of the same radius as its own step", async () => {
+    useStore.getState().newDocument();
+    const probe = blockProbe();
+    const second = structuredClone(probe.timeline[2]);
+    second.name = "Fillet2";
+    second.inputs.edgeSets.items[0].edges.items[0] = {
+      type: "adsk::fusion::BRepEdge",
+      curve: "Line3D",
+      start: [0, 0, 0],
+      end: [0, 0, 0.5],
+    };
+    probe.timeline.push(second);
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const block = useStore.getState().items.find((i) => i.name === "Block");
+    const r = block.regenerator;
+    expect(r.subGeo.edges, "the second fillet's own edge").toHaveLength(1);
+    expect(r.source.regenerator?.kind, "built on the first fillet").toBe(
+      "chamfer",
+    );
+    // Two 2 mm fillets down the 5 mm block.
+    const { volume } = measure(block);
+    expect(volume, `volume ${volume}`).toBeCloseTo(
+      20 * 10 * 5 - 2 * (4 - Math.PI) * 5,
+      0,
+    );
   }, 60000);
 
   // The rectangle's width as Fusion had it: a dimension driven by a user
@@ -987,6 +1019,31 @@ describe("executeFusionPlan", () => {
         fusionRing.volume * 1000,
         1,
       );
+      // The outer ring carries all three fillets.  It was 5.6 mm3 too heavy:
+      // Fillet3's rim, the edge it was for, came out sharp.  The union had
+      // left the rim's face going more than a full turn round its cylinder,
+      // the fillet failed, and a retry built the hook's edges without the
+      // rim -- passed off as the whole fillet.  Now everything but one short
+      // arc in the hook's hole is built (OCC can't join its fillet to the
+      // hole arc's), and the alert says so.
+      const items = useStore.getState().items;
+      const outer = items.find(
+        (i) => i.name === "Outer Ring" && i.visible !== false,
+      );
+      const outerMm3 =
+        occAddon.shapeVolume(
+          buildItemShapeLocal(outer, items, activePrecision()),
+          1e-7,
+        ) * 1000;
+      const fusionOuter =
+        probe.bodies.find((b) => b.name === "Outer Ring").volume * 1000;
+      expect(
+        Math.abs(outerMm3 - fusionOuter),
+        `Outer Ring ${outerMm3} mm3, Fusion ${fusionOuter}`,
+      ).toBeLessThan(1);
+      expect(result.notes).toContainEqual(
+        expect.stringMatching(/^Fillet3: 5 of its 6 edges have the fillet/),
+      );
     },
     300000,
   );
@@ -1044,4 +1101,79 @@ describe("executeFusionPlan", () => {
     },
     120000,
   );
+});
+
+describe("bevel chains", () => {
+  // A slot's end -- two lines running smoothly into a half circle -- and a
+  // straight edge meeting both lines at right angles: OCC builds the slot's
+  // edges as one contour and has to make a corner where the straight edge
+  // meets it, which is where it can fail.
+  const edges = [
+    {
+      curve: "Line3D",
+      ends: [
+        [-1, 0, 0],
+        [1, 0, 0],
+      ],
+    },
+    {
+      curve: "Line3D",
+      ends: [
+        [1, 0, 0],
+        [1, 2, 0],
+      ],
+    },
+    {
+      curve: "Arc3D",
+      ends: [
+        [1, 2, 0],
+        [-1, 2, 0],
+      ],
+      mid: [0, 3, 0],
+    },
+    {
+      curve: "Line3D",
+      ends: [
+        [-1, 2, 0],
+        [-1, 0, 0],
+      ],
+    },
+  ];
+
+  it("chains edges that run on into each other, not ones meeting at an angle", () => {
+    expect(edgeChains(edges)).toEqual([[0], [1, 2, 3]]);
+  });
+
+  // OCC builds each chain alone but not two that meet at a corner: the
+  // fallback keeps every chain it can add, in order, and names the rest.
+  it("keeps every chain OCC will build alongside the others", async () => {
+    const step = {
+      edges: [
+        ...edges,
+        {
+          curve: "Line3D",
+          ends: [
+            [5, 5, 0],
+            [6, 5, 0],
+          ],
+        },
+        {
+          curve: "Line3D",
+          ends: [
+            [8, 8, 0],
+            [9, 8, 0],
+          ],
+        },
+      ],
+    };
+    const subGeo = { edges: step.edges.map((_, k) => ({ k })), faces: [] };
+    const run = async (_fullRound, picked) => {
+      const ks = new Set(picked.edges.map((e) => e.k));
+      if (ks.has(0) && ks.has(1)) throw new Error("corner");
+      return { built: [...ks] };
+    };
+    const got = await partialBevel(step, subGeo, run);
+    expect(got.picked.edges.map((e) => e.k)).toEqual([0, 4, 5]);
+    expect(got.left).toEqual([1, 2, 3]);
+  });
 });

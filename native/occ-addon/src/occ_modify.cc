@@ -6,6 +6,54 @@ namespace occ {
 // Exported functions — boolean operations
 // ════════════════════════════════════════════════════════════════════════
 
+// Does a face's parameter range go further than one period of its surface?
+static bool WiderThanATurn(const TopoDS_Face& face) {
+  BRepAdaptor_Surface s(face, false);
+  double u0, u1, v0, v1;
+  BRepTools::UVBounds(face, u0, u1, v0, v1);
+  return (s.IsUPeriodic() && u1 - u0 > s.UPeriod() + 1e-6) ||
+         (s.IsVPeriodic() && v1 - v0 > s.VPeriod() + 1e-6);
+}
+
+// UnifySameDomain, except where unifying merged faces of one periodic surface
+// into a face that goes more than a full turn round it.  The Fusion medal's
+// ring wall and its backing disc became one cylinder face from 0 to 7.67 rad
+// -- the disc's wall, open at the hook, glued to the ring's full turn across
+// the period -- and MakeFillet's walk along its rim failed at any radius
+// (StripeStatus WalkingFailure).  BRepCheck calls the face valid; nothing but
+// a fillet minds.  Those faces are unified again with the edges between them
+// kept, so they stay apart, each within a turn.
+Unified UnifyWithinATurn(const TopoDS_Shape& body) {
+  ShapeUpgrade_UnifySameDomain unifier(body, Standard_True, Standard_True,
+                                       Standard_True);
+  unifier.Build();
+  TopTools_IndexedMapOfShape wide;
+  for (TopExp_Explorer ex(unifier.Shape(), TopAbs_FACE); ex.More(); ex.Next())
+    if (WiderThanATurn(TopoDS::Face(ex.Current()))) wide.Add(ex.Current());
+  if (wide.IsEmpty()) return {unifier.Shape(), unifier.History()};
+
+  // Which wide face each face of the body went into, if any.
+  const Handle(BRepTools_History) history = unifier.History();
+  auto wideImage = [&](const TopoDS_Shape& f) -> int {
+    if (wide.Contains(f)) return wide.FindIndex(f);
+    for (const TopoDS_Shape& m : history->Modified(f))
+      if (wide.Contains(m)) return wide.FindIndex(m);
+    return 0;
+  };
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  ShapeUpgrade_UnifySameDomain again(body, Standard_True, Standard_True,
+                                     Standard_True);
+  for (int i = 1; i <= edgeFaces.Extent(); ++i) {
+    const TopTools_ListOfShape& faces = edgeFaces(i);
+    if (faces.Extent() != 2 || faces.First().IsSame(faces.Last())) continue;
+    const int a = wideImage(faces.First());
+    if (a && a == wideImage(faces.Last())) again.KeepShape(edgeFaces.FindKey(i));
+  }
+  again.Build();
+  return {again.Shape(), again.History()};
+}
+
 // booleanOp(shapeIds: number[], operation: "union"|"difference"|"intersection")
 // → newShapeId
 Val BooleanOp(Js& js) {
@@ -78,10 +126,7 @@ Val BooleanOp(Js& js) {
   if (result.IsNull()) return js.makeNumber(0);
   if (op == "union") {
     try {
-      ShapeUpgrade_UnifySameDomain unifier(
-        result, Standard_True, Standard_True, Standard_True);
-      unifier.Build();
-      result = unifier.Shape();
+      result = UnifyWithinATurn(result).shape;
     } catch (const std::exception&) {
       // keep the un-unified fuse result
     }

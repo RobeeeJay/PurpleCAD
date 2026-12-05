@@ -105,6 +105,9 @@ export const beginChamferEdit = (itemId, entryId) => {
 //  - fresh (also the editing path, which views the pre-chamfer step):
 //    snapshot the current item (with its live polygon/depth) as the source
 //    and use the selection as-is.
+// `append: false` always takes the fresh path: the Fusion import rebuilds
+// each fillet as its own step on the one before, as Fusion's timeline does.
+// Merged, the medal's Fillet4 re-ran Fillet3's edges as well as its own.
 export const buildChamferSourceAndSubGeo = ({
   item,
   items,
@@ -113,6 +116,7 @@ export const buildChamferSourceAndSubGeo = ({
   segments,
   printPrecision,
   editing,
+  append = true,
 }) => {
   const prior = item.regenerator;
   // Editing runs with the timeline restored to the pre-chamfer step, so the
@@ -122,6 +126,7 @@ export const buildChamferSourceAndSubGeo = ({
   // an EARLIER chamfer, and merging into it would rewrite the wrong entry.
   if (
     !editing &&
+    append &&
     prior?.kind === "chamfer" &&
     prior.amount === amount &&
     prior.segments === segments

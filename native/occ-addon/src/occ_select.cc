@@ -8,32 +8,56 @@ namespace occ {
 
 // ── Chamfer / fillet edge-matching helpers ───────────────────────────────
 
-// Returns the rounded endpoint-pair key for deduplication.
+// The point half way along an edge's curve, by parameter.
+static gp_Pnt EdgeMiddle(const TopoDS_Edge& edge) {
+  BRepAdaptor_Curve c(edge);
+  return c.Value((c.FirstParameter() + c.LastParameter()) / 2);
+}
+
+// A rounded key for deduplication: the end points, and the middle.  The end
+// points alone were the key, and two edges between the same pair of vertices
+// (a hole bounded by two arcs, as the Fusion medal's hook is) were one edge to
+// it: the second was dropped as a duplicate, the hole's fillet had to stop at
+// two corners, OCC refused it, and a retry built the rest without the ring's
+// rim.  The same edge reached twice (a face's seam, two picks on one curve)
+// still has one key.
 static std::string EdgeKey(const TopoDS_Edge& edge) {
-  std::vector<std::string> pts;
-  TopExp_Explorer vexp(edge, TopAbs_VERTEX);
-  for (; vexp.More(); vexp.Next()) {
-    TopoDS_Vertex v = TopoDS::Vertex(vexp.Current());
-    gp_Pnt p = BRep_Tool::Pnt(v);
+  auto rounded = [](const gp_Pnt& p) {
     char buf[80];
-    snprintf(buf, sizeof(buf), "%.0f,%.0f,%.0f",
-             std::round(p.X() * 1000), std::round(p.Y() * 1000),
-             std::round(p.Z() * 1000));
-    pts.push_back(buf);
-  }
+    snprintf(buf, sizeof(buf), "%.0f,%.0f,%.0f", std::round(p.X() * 1000),
+             std::round(p.Y() * 1000), std::round(p.Z() * 1000));
+    return std::string(buf);
+  };
+  std::vector<std::string> pts;
+  for (TopExp_Explorer vexp(edge, TopAbs_VERTEX); vexp.More(); vexp.Next())
+    pts.push_back(rounded(BRep_Tool::Pnt(TopoDS::Vertex(vexp.Current()))));
   std::sort(pts.begin(), pts.end());
   std::string key;
   for (const auto& s : pts) { if (!key.empty()) key += "|"; key += s; }
+  if (!BRep_Tool::Degenerated(edge)) key += "@" + rounded(EdgeMiddle(edge));
   return key;
+}
+
+// How well an edge's middle fits a stored segment's: its distance from the
+// segment's second point, which is a curve's middle point when the Fusion
+// import records an arc, or from the middle of the two points, which a
+// straight edge's ends make.  Smaller is better.
+static double MiddleFit(const TopoDS_Edge& edge, const Vec3d& a,
+                        const Vec3d& b) {
+  if (BRep_Tool::Degenerated(edge)) return 1e300;
+  const gp_Pnt m = EdgeMiddle(edge);
+  const gp_Pnt second(b.x, b.y, b.z);
+  const gp_Pnt half((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+  return std::min(m.Distance(second), m.Distance(half));
 }
 
 // Mirrors edgeMatchesEndpoints() from operations.js.
 // Returns true when the edge's vertices (or, for curved edges, the edge
 // curve itself) pass through both posA and posB.
 
-bool EdgeMatchesEndpoints(const TopoDS_Edge& edge,
-                                  const Vec3d& posA, const Vec3d& posB,
-                                  double eps) {
+// Are an edge's two end vertices the two points (either way round)?
+static bool EdgeEndsAt(const TopoDS_Edge& edge, const Vec3d& posA,
+                       const Vec3d& posB, double eps) {
   std::vector<Vec3d> pts;
   TopExp_Explorer vexp(edge, TopAbs_VERTEX);
   for (; vexp.More(); vexp.Next()) {
@@ -45,11 +69,15 @@ bool EdgeMatchesEndpoints(const TopoDS_Edge& edge,
     return std::abs(a.x - b.x) < eps && std::abs(a.y - b.y) < eps &&
            std::abs(a.z - b.z) < eps;
   };
-  if (pts.size() >= 2 &&
-      ((close(pts[0], posA) && close(pts[1], posB)) ||
-       (close(pts[0], posB) && close(pts[1], posA)))) {
-    return true;
-  }
+  return pts.size() >= 2 &&
+         ((close(pts[0], posA) && close(pts[1], posB)) ||
+          (close(pts[0], posB) && close(pts[1], posA)));
+}
+
+bool EdgeMatchesEndpoints(const TopoDS_Edge& edge,
+                                  const Vec3d& posA, const Vec3d& posB,
+                                  double eps) {
+  if (EdgeEndsAt(edge, posA, posB, eps)) return true;
   // Curved-edge fallback: check that both points lie ON the edge curve.
   const double curveEps = 0.05;
   auto pointOnEdge = [&](const Vec3d& p) {
@@ -496,14 +524,38 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
     // exact edge — crucial on bodies whose walls were split into many faces by
     // an emboss/deboss, where several edges share the same adjacent-normal pair
     // and the normal-set match below would over-select a set OCC can't bevel.
+    //
+    // Two edges between the same pair of vertices (the medal's hook hole,
+    // bounded by two arcs; a D's arc and its chord) both END at a pick of
+    // those two vertices, so of edges ending there the one whose middle best
+    // fits the pick is taken (MiddleFit).  Only those: an edge the points
+    // merely lie on is still taken with every other such edge, as before.  A
+    // pick of one point where the bore's seam meets the rim of a vase lies on
+    // both the rim and the seam, and keeping the "better fitting" seam alone
+    // made the bevel fail.
     bool matched = false;
+    const Vec3d pa{ep.ax, ep.ay, ep.az}, pb{ep.bx, ep.by, ep.bz};
+    TopoDS_Edge best;
+    double bestFit = 1e300;
+    std::vector<TopoDS_Edge> onCurve;
     for (TopExp_Explorer e1(shape, TopAbs_EDGE); e1.More(); e1.Next()) {
       TopoDS_Edge edge = TopoDS::Edge(e1.Current());
-      if (EdgeMatchesEndpoints(edge, {ep.ax, ep.ay, ep.az},
-                               {ep.bx, ep.by, ep.bz})) {
-        addEdge(edge, faceTouchingEdge(edge));
-        matched = true;
+      if (EdgeEndsAt(edge, pa, pb, 1e-3)) {
+        const double fit = MiddleFit(edge, pa, pb);
+        if (best.IsNull() || fit < bestFit) {
+          best = edge;
+          bestFit = fit;
+        }
+      } else if (EdgeMatchesEndpoints(edge, pa, pb)) {
+        onCurve.push_back(edge);
       }
+    }
+    if (!best.IsNull()) {
+      addEdge(best, faceTouchingEdge(best));
+      matched = true;
+    } else {
+      for (const auto& edge : onCurve) addEdge(edge, faceTouchingEdge(edge));
+      matched = !onCurve.empty();
     }
     // Pass 2: tessellation-robust proximity.  If the exact endpoints didn't
     // match (the body was rebuilt at a different resolution — toggling print
