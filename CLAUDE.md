@@ -546,7 +546,12 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   chamfer or fillet rejects with "geometry rejected the operation". Scoped to
   `union` only — `cut`/`intersection` are unaffected and must stay that way.
   Preserve both the fuzzy value and the unify step in any rewrite of this
-  function.
+  function. The unify goes through `UnifyWithinATurn`, which re-runs it with
+  the edges kept between any faces it merged into a face going more than a
+  full turn round a periodic surface: unified plainly, the medal's backing
+  disc wall (open at the hook) and ring wall became one cylinder face from 0
+  to 7.67 rad, and its rim wouldn't fillet (below). The bevels' unify retries
+  use it too.
 
 ## OCC cancellation (long-op abort) — how it works, what breaks it
 
@@ -692,9 +697,34 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   full turn.** A union that merges two coaxial walls (a Fusion medal's rim:
   ring wall plus backing disc) left one cylindrical face spanning 0 to 7.67
   rad, and MakeFillet reported WalkingFailure on its rim edge at any radius.
-  `FilletShape` now retries on a copy split by `ShapeUpgrade_ShapeDivideClosed`,
-  which fixed the medal -- but a hook built to the same pattern still fails
-  with and without it, so it is a fallback, not an explanation.
+  **This used to say a retry on a copy split by `ShapeDivideClosed` "fixed
+  the medal". It never did.** That face isn't closed (it's open at the hook),
+  so the split changed nothing that mattered; the retry "worked" because the
+  rim edge failed to RE-MATCH on the copy and was silently left out, and the
+  medal's rim came out sharp while the tests (which only checked
+  that the step was built, and another body's volume) passed. Fixed at the
+  source: the union keeps such faces apart (`UnifyWithinATurn`, above). The
+  last retry now cuts faces of revolution into quarter turns
+  (`ShapeDivideAngle`), which does cure the walk on such a face, and every
+  retry is handed the picked edges as the copy changed them (the unify's
+  history, the split's reshape record) instead of re-matching their stored
+  points; `RequireAllPicked` refuses a retry that bevels less edge than the
+  first try picked, so a partial bevel can't pass as the whole one again.
+  The picker had its own share: it told edges apart by their END VERTICES
+  (`EdgeKey`), so of two edges between the same pair of vertices -- the
+  medal's hook hole, bounded by two arcs; a D's arc and chord -- the second
+  was dropped as a "duplicate", and the hole's fillet had to stop at two
+  corners. The key now includes the edge's middle, and when several edges
+  END at a pick's two points the one whose middle fits it is taken -- only
+  then: an edge the points merely lie on is taken along with every other, as
+  before, because a one-point pick on a vase's rim where the bore's seam ends
+  lies on both, and keeping the "better fitting" seam alone failed the bevel
+  (`filletPicks.test.js`). What OCC still can't do: join two fillets where
+  they meet over an INSIDE corner (the medal's hook legs and hole corners).
+  It builds each alone, and in one build the rim and the hook outline do
+  join, but the hole's two arcs never; the Fusion import then keeps every
+  chain of edges OCC will build and names the rest in its alert
+  (`partialBevel`).
   BRepCheck is not enough on its own: at 0.4 mm the cog passes it yet its top
   face meshes with a patch missing on every tooth (240 open edges, identical
   at every mesher setting tried), and the stricter `BRepAlgoAPI_Check` flags

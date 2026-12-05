@@ -694,7 +694,17 @@ function selection(edgeSet, toScene) {
   for (const e of items(edgeSet.edges)) {
     if (kind(e.type) === "BRepEdge") {
       const straight = e.curve === "Line3D";
-      edges.push({ a: point(e.start), b: point(straight ? e.end : e.mid) });
+      // a and b pick the edge (a curve by its start and middle).  The ends,
+      // middle and curve say which edges run on into each other (edgeChains),
+      // and `mm` how long it is, for the alert.
+      edges.push({
+        a: point(e.start),
+        b: point(straight ? e.end : e.mid),
+        ends: [point(e.start), point(e.end)],
+        ...(e.mid && { mid: point(e.mid) }),
+        curve: e.curve,
+        mm: (e.length ?? 0) * 10,
+      });
     } else if (kind(e.type) === "BRepFace")
       faces.push({ point: point(e.point), normal: dir(e.normal) });
   }

@@ -309,8 +309,113 @@ function localSelection(item, step) {
   return { itemId: item.id, edges, faces };
 }
 
+// The direction an edge leaves one of its ends (0 its start, 1 its end) in,
+// into the edge: exact for a line and an arc (the circle through its start,
+// middle and end), along the chord to its middle for any other curve.
+function leaving(edge, which) {
+  const sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+  const cross = (p, q) => [
+    p[1] * q[2] - p[2] * q[1],
+    p[2] * q[0] - p[0] * q[2],
+    p[0] * q[1] - p[1] * q[0],
+  ];
+  const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+  const unit = (p) => {
+    const l = Math.hypot(...p);
+    return l > 0 ? p.map((v) => v / l) : p;
+  };
+  const [s, t] = edge.ends;
+  const p = which ? t : s;
+  const m = edge.mid;
+  if (edge.curve === "Line3D" || !m) return unit(sub(which ? s : t, p));
+  if (edge.curve === "Arc3D") {
+    // Centre of the circle through s, m, t, in the plane they span.
+    const u = sub(m, s);
+    const v = sub(t, s);
+    const n = cross(u, v);
+    const nn = dot(n, n);
+    if (nn > 1e-24) {
+      const k1 = dot(u, u);
+      const k2 = dot(v, v);
+      const w = cross(n, u).map((x) => x * k2);
+      const z = cross(v, n).map((x) => x * k1);
+      const c = s.map((x, i) => x + (w[i] + z[i]) / (2 * nn));
+      const tangent = unit(cross(n, sub(p, c)));
+      return dot(tangent, sub(m, p)) >= 0 ? tangent : tangent.map((x) => -x);
+    }
+  }
+  return unit(sub(m, p));
+}
+
+// The edges of a Fusion fillet or chamfer in chains, as OCC groups them into
+// contours: edges that meet end to end AND run on into each other smoothly
+// (within 2 degrees).  Where two edges meet at an angle, OCC has to build a
+// corner, and that is where it can fail.  Indices into `edges`, chains in the
+// order their first edge comes.
+export function edgeChains(edges) {
+  const parent = edges.map((_, k) => k);
+  const root = (k) => (parent[k] === k ? k : (parent[k] = root(parent[k])));
+  const same = (p, q) =>
+    Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < 1e-6;
+  const smooth = Math.cos((2 * Math.PI) / 180);
+  for (let i = 0; i < edges.length; i++)
+    for (let j = i + 1; j < edges.length; j++)
+      for (const a of [0, 1])
+        for (const b of [0, 1]) {
+          if (!edges[i].ends || !edges[j].ends) continue;
+          if (!same(edges[i].ends[a], edges[j].ends[b])) continue;
+          const di = leaving(edges[i], a);
+          const dj = leaving(edges[j], b);
+          if (di[0] * dj[0] + di[1] * dj[1] + di[2] * dj[2] < -smooth)
+            parent[root(j)] = root(i);
+        }
+  const chains = new Map();
+  edges.forEach((_, k) => {
+    const r = root(k);
+    if (!chains.has(r)) chains.set(r, []);
+    chains.get(r).push(k);
+  });
+  return [...chains.values()];
+}
+
+// When OCC refuses a bevel whole, as much of it as OCC will build: its
+// chains added one at a time, each kept if the bevel still builds with it.
+// OCC can't join two fillets where they meet over an inside corner -- the
+// Fusion medal's rim and the outline of its hook, at the hook's legs -- though
+// it builds each on its own.  Returns null when no chain builds, or when
+// there is only one (nothing to split).
+export async function partialBevel(step, subGeo, run) {
+  const chains = edgeChains(step.edges);
+  if (chains.length < 2) return null;
+  let kept = [];
+  let result = null;
+  const left = [];
+  for (const chain of chains) {
+    const trying = [...kept, ...chain];
+    try {
+      const r = await run(false, {
+        edges: trying.map((k) => subGeo.edges[k]),
+        faces: [],
+      });
+      if (r) {
+        kept = trying;
+        result = r;
+      } else left.push(chain);
+    } catch {
+      left.push(chain);
+    }
+  }
+  if (!result) return null;
+  return {
+    result,
+    picked: { edges: kept.map((k) => subGeo.edges[k]), faces: [] },
+    left: left.flat(),
+  };
+}
+
 // A fillet or chamfer the way the bevel tool commits it.  A chamfer is the
-// same op with one segment.
+// same op with one segment.  Returns a note for the alert when only part of
+// it could be built, else null.
 async function addBevel(step, itemId) {
   const state = useStore.getState();
   const item = state.items.find((i) => i.id === itemId);
@@ -326,6 +431,7 @@ async function addBevel(step, itemId) {
     segments,
     printPrecision,
     editing: false,
+    append: false,
   });
   const run = (fullRound, picked) =>
     withCommitGuard(() =>
@@ -343,27 +449,42 @@ async function addBevel(step, itemId) {
   let result;
   let fullRound = false;
   let picked = subGeo;
+  let note = null;
   try {
     result = await run(false, subGeo);
   } catch (err) {
+    if (step.edges.length && !step.faces.length) {
+      const partial = await partialBevel(step, subGeo, run);
+      if (!partial) throw err;
+      ({ result, picked } = partial);
+      const what = chamfer ? "chamfer" : "fillet";
+      const left = partial.left.map((k) => step.edges[k]);
+      const mm = left.reduce((t, e) => t + (e.mm ?? 0), 0);
+      note =
+        `${step.name}: ${step.edges.length - left.length} of its ${step.edges.length} edges have the ${what}; ` +
+        `the other ${left.length} (${Number(mm.toPrecision(3))} mm of edge) are left sharp, because OCC ` +
+        `couldn't join their ${what} to the rest where they meet.`;
+    }
     // Fusion fillets the faces it was given; when their width is twice the
     // radius that rounds them off completely (the coaster holder's wall top),
     // which OCC's fillet can't build.  The full round only accepts a radius
     // of half the faces' width, so it can't stand in for any other fillet.
-    if (chamfer || step.edges.length || !step.faces.length) throw err;
-    // Grown along smooth edges: Fusion names each face by one point, and a
-    // face in Fusion can be many here (one per bezier of a
-    // converted spline), so the round finds the rest of its strip itself.
-    const grown = {
-      ...subGeo,
-      faces: subGeo.faces.map((f) => ({ ...f, smoothDeg: 1 })),
-    };
-    try {
-      result = await run(true, grown);
-      fullRound = true;
-      picked = grown;
-    } catch (round) {
-      throw new Error(`${err.message} As a full round: ${round.message}`);
+    else if (chamfer || step.edges.length || !step.faces.length) throw err;
+    else {
+      // Grown along smooth edges: Fusion names each face by one point, and a
+      // face in Fusion can be many here (one per bezier of a
+      // converted spline), so the round finds the rest of its strip itself.
+      const grown = {
+        ...subGeo,
+        faces: subGeo.faces.map((f) => ({ ...f, smoothDeg: 1 })),
+      };
+      try {
+        result = await run(true, grown);
+        fullRound = true;
+        picked = grown;
+      } catch (round) {
+        throw new Error(`${err.message} As a full round: ${round.message}`);
+      }
     }
   }
   if (!result)
@@ -386,6 +507,7 @@ async function addBevel(step, itemId) {
     chamfer ? "Chamfered" : fullRound ? "Rounded off" : "Filleted",
   );
   await waitForSettled();
+  return note;
 }
 
 // Returns what was built and every note on the way.  A step that throws stops
@@ -478,7 +600,8 @@ export async function executeFusionPlan(plan) {
         await waitForSettled();
       } else if (step.kind === "fillet" || step.kind === "chamfer") {
         const id = bodies.get(step.bodyName);
-        await addBevel(step, id);
+        const note = await addBevel(step, id);
+        if (note) notes.push(note);
         built.push({ step: step.name, id });
       }
     }
