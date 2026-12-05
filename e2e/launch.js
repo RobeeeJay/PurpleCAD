@@ -103,6 +103,9 @@ export const liveApps = new Set();
 // test never collides with a PurpleCAD the user has open.
 export const apiSocketFor = (dataDir) => path.join(dataDir, "api.sock");
 
+// The Documents folder an app launched on `dataDir` writes into.
+export const documentsFor = (dataDir) => path.join(dataDir, "Documents");
+
 // `agentApi: false` leaves the agent API to the user's setting, as a real
 // launch does; every other test has it forced on with its own socket.
 export async function launchApp(dataDir, { agentApi = true } = {}) {
@@ -124,6 +127,8 @@ export async function launchApp(dataDir, { agentApi = true } = {}) {
     projectRoot,
     `--db-path=${path.join(tmpDir, "cad.sqlite")}`,
     `--api-socket=${apiSocketFor(tmpDir)}`,
+    // Where the Fusion add-in is copied to, instead of the real Documents.
+    `--documents-path=${documentsFor(tmpDir)}`,
   ];
   if (agentApi) args.push("--agent-api");
   if (process.env.E2E_CONTAINER)

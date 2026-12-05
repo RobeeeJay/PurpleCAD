@@ -340,6 +340,27 @@ ipcMain.handle("shell:openExternal", async (_e, url) => {
   return true;
 });
 
+// The Fusion add-in (tools/fusion-probe/PurpleCADProbe, shipped in the app's
+// resources) copied to Documents/PurpleCAD and shown there.  Fusion's Scripts
+// and Add-Ins dialog picks a folder, and on macOS its picker can't open the
+// app bundle to reach the copy inside it.  Main decides both paths; the
+// renderer only asks.  An existing copy is replaced, so this also updates it.
+// --documents-path=<dir> stands in for Documents, so the e2e suite never writes
+// into the real one; `reveal` false skips the file manager.
+ipcMain.handle("fusionProbe:install", (_e, { reveal = true } = {}) => {
+  const from = app.isPackaged
+    ? path.join(process.resourcesPath, "fusion-probe", "PurpleCADProbe")
+    : path.join(__dirname, "..", "tools", "fusion-probe", "PurpleCADProbe");
+  const documents =
+    app.commandLine.getSwitchValue("documents-path") ||
+    app.getPath("documents");
+  const to = path.join(documents, "PurpleCAD", "PurpleCADProbe");
+  fsMod.mkdirSync(to, { recursive: true });
+  fsMod.cpSync(from, to, { recursive: true, force: true });
+  if (reveal) electron.shell.showItemInFolder(to);
+  return to;
+});
+
 // The launch-time update check.  Asked from main, not the renderer, so the
 // page's CSP can keep refusing every outside connection.
 const { checkForUpdate } = require("./updateCheck.cjs");

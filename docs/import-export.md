@@ -12,7 +12,11 @@ Both live in the **Document** group at the far left of the toolbar:
 ![The Save / Export menu](assets/save-menu.png)
 
 - **Save / Export** — write the document or export geometry.
-- **Load / Import** — open a document or import a mesh/solid.
+- **Load / Import** — open a document, or import a mesh or solid into the
+  project that's open.
+
+The **Projects** dialog opens files as projects of their own instead: a Fusion
+design, or a STEP or STL file, becomes a new project named after it.
 
 ## Saving & opening documents (`.pcad`)
 
@@ -51,6 +55,26 @@ Notes:
 Imported bodies join the Objects list and the timeline like any other body, so
 you can boolean, fillet, or pattern against them. (A round-trip STEP export →
 import reproduces the solid.)
+
+**Load / Import** adds the body to the project that's open. To start a new
+project from the file instead, use **Import STEP / STL** in the **Projects**
+dialog: the project is named after the file, and if the file can't be read, no
+project is left behind.
+
+## Importing a Fusion design
+
+**Import Fusion design**, in the **Projects** dialog, rebuilds a design from
+Fusion with its history: the user parameters become variables, and the
+sketches, extrudes, fillets and the rest become timeline steps you can edit.
+Fusion's own files can't be read, so a small add-in that runs inside Fusion
+writes out what it can see. The first time, the dialog shows how to install it,
+and its **Put the add-in in my Documents folder** button copies the add-in to
+`Documents/PurpleCAD/PurpleCADProbe` and opens that folder; tick **Don't show
+this again** to go straight to choosing the file next time (the **?** beside the
+button shows the steps again). The design opens as a new project, and an alert
+lists everything that wasn't carried over. What comes across, and what doesn't
+yet, is in the importer's notes beside its code
+(`src/three/fusionImport/README.md`).
 
 An STL that isn't a closed solid — one with holes in its surface — is still
 imported, with a warning saying how many open edges it has. A boolean with such

@@ -48,6 +48,46 @@
 .projects-new-btn:hover {
   filter: brightness(1.1);
 }
+.projects-import-btn,
+.projects-help-btn {
+  background: none;
+  border: 1px solid #4a4756;
+  color: #e8e6df;
+  font-size: 13px;
+  padding: 6px 12px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.projects-help-btn {
+  padding: 6px 9px;
+  margin-left: -6px;
+}
+.projects-import-btn:hover,
+.projects-help-btn:hover {
+  border-color: var(--accent, #6c3fd4);
+}
+.fusion-help-install {
+  margin: 4px 0 0;
+}
+.fusion-help-status {
+  margin: 8px 0 0;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary, #a7a4b0);
+  word-break: break-all;
+}
+.fusion-help-status.error {
+  color: #e87575;
+}
+.fusion-help-hide {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-sm);
+}
+.fusion-help-buttons {
+  display: flex;
+  gap: 8px;
+}
 .projects-close {
   background: none;
   border: none;

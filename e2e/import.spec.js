@@ -3,7 +3,7 @@ import { launchApp } from "./launch.js";
 import { tip } from "./tip.js";
 
 // STL and STEP import through the real menu → file chooser → importGeometry
-// path.  The STL fixture is generated in-test (a 20 mm binary-STL cube); the
+// path, into the open project, and from the Projects dialog as a new one.  The STL fixture is generated in-test (a 20 mm binary-STL cube); the
 // STEP fixture is produced by the app's own exporter, so the import test also
 // round-trips the exchange format.
 
@@ -264,6 +264,75 @@ test.describe.serial("import", () => {
       await unionId(),
     );
     expect(result).toEqual({ open: 0, inputs: [cubeId, 7100] });
+  });
+
+  // From the Projects dialog an STL opens as a project of its own, named
+  // after the file, as a .pcad or a Fusion design does.
+  test("an STL opened from the Projects dialog becomes a new project named after it", async () => {
+    const before = await page.evaluate(() => {
+      const s = window.__store.getState();
+      return { id: s.activeProjectId, count: s.projects.length };
+    });
+    await page
+      .locator(tip("Projects — manage and switch between projects"))
+      .click();
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Import STEP / STL" }).click();
+    await (
+      await chooser
+    ).setFiles({ name: "bracket.stl", mimeType: "model/stl", buffer: cubeStl() });
+    const projectName = () =>
+      page.evaluate(() => {
+        const s = window.__store.getState();
+        return s.projects.find((p) => p.id === s.activeProjectId)?.name;
+      });
+    await expect.poll(projectName, { timeout: 30000 }).toBe("bracket");
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__store.getState().items.map((i) => i.name),
+        ),
+      )
+      .toEqual(["bracket (STL)"]);
+    const after = await page.evaluate(() => {
+      const s = window.__store.getState();
+      return { id: s.activeProjectId, count: s.projects.length };
+    });
+    expect(after.id).not.toBe(before.id);
+    expect(after.count).toBe(before.count + 1);
+  });
+
+  // A file that turns out not to import leaves no empty project behind, and
+  // puts the user back in the project they had open.
+  test("a STEP that can't be read from the Projects dialog leaves no new project", async () => {
+    const before = await page.evaluate(() => {
+      const s = window.__store.getState();
+      return { id: s.activeProjectId, count: s.projects.length };
+    });
+    await page
+      .locator(tip("Projects — manage and switch between projects"))
+      .click();
+    const report = new Promise((resolve) =>
+      page.once("dialog", async (d) => {
+        resolve(d.message());
+        await d.accept();
+      }),
+    );
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Import STEP / STL" }).click();
+    await (
+      await chooser
+    ).setFiles({
+      name: "broken.step",
+      mimeType: "model/step",
+      buffer: Buffer.from("not a STEP file"),
+    });
+    expect(await report).toMatch(/^Import failed/);
+    const after = await page.evaluate(() => {
+      const s = window.__store.getState();
+      return { id: s.activeProjectId, count: s.projects.length };
+    });
+    expect(after).toEqual(before);
   });
 
   test("importing a STEP file (exported by the app) creates a solid body", async () => {

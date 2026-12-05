@@ -38,6 +38,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // Open a web link in the system browser; resolves false for anything that
   // isn't http(s), which main refuses.
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
+  // Copy the Fusion add-in to Documents/PurpleCAD and show it; resolves the
+  // folder it was copied to.
+  installFusionProbe: (opts) => ipcRenderer.invoke("fusionProbe:install", opts),
   // The newest GitHub release when it is newer than this app, else null.
   checkForUpdate: () => ipcRenderer.invoke("update:check"),
   // Menu → renderer: the native "About PurpleCAD" item opens the in-app dialog.
