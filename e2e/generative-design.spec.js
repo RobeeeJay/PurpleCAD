@@ -279,41 +279,58 @@ test.describe.serial("generative design", () => {
       s.setOptimisePhase("loads");
       s.setOptimiseFaceSelection({ itemId: id, faceTris: cap(hi) });
       s.setOptimiseParams({ resolution: 20, iterations: 40, forceN: 400 });
-      // Watch every frame the run publishes.
+      // Watch every frame the run publishes, and press Stop on the fourth.
+      // Pressed from here, inside the store update that published it, the run
+      // is certainly still going: clicked from the test, it raced the solver,
+      // which on a fast machine finished all its steps between the test seeing
+      // the fourth frame and the click landing, so there was no Stop to press.
       window.__frames = [];
+      window.__midRun = null;
       window.__unwatch = window.__store.subscribe((st) => {
         const p2 = st.optimisePreview;
-        if (p2?.positions?.length)
-          window.__frames.push({
-            verts: p2.positions.length / 3,
-            step: st.optimiseProgress?.iteration ?? null,
-            checksum: p2.positions[0] + p2.positions[p2.positions.length - 1],
-          });
+        if (!p2?.positions?.length) return;
+        window.__frames.push({
+          verts: p2.positions.length / 3,
+          step: st.optimiseProgress?.iteration ?? null,
+          checksum: p2.positions[0] + p2.positions[p2.positions.length - 1],
+        });
+        if (window.__frames.length < 4 || window.__midRun) return;
+        window.__midRun = {
+          frames: window.__frames.length,
+          distinct: new Set(window.__frames.map((f) => f.checksum)).size,
+          steps: window.__frames.map((f) => f.step).filter((v) => v != null),
+          running: !!st.optimiseProgress,
+        };
+        // After this update has finished, before the solver's next message.
+        queueMicrotask(() =>
+          document
+            .querySelector(
+              '[data-tooltip="Stop here and keep the shape currently on screen"]',
+            )
+            ?.click(),
+        );
       });
     }, bodyId);
 
     await page.locator(tip(/^Run the optimisation/)).click();
     // Several distinct shapes arrive before the run is anywhere near done.
     await expect
-      .poll(() => page.evaluate(() => window.__frames.length), {
-        timeout: 300000,
-      })
-      .toBeGreaterThan(3);
-    const midRun = await page.evaluate(() => ({
-      frames: window.__frames.length,
-      distinct: new Set(window.__frames.map((f) => f.checksum)).size,
-      steps: window.__frames.map((f) => f.step).filter((v) => v != null),
-      running: !!window.__store.getState().optimiseProgress,
-    }));
+      .poll(() => page.evaluate(() => window.__midRun), { timeout: 300000 })
+      .not.toBeNull();
+    const midRun = await page.evaluate(() => window.__midRun);
     // The shape really CHANGES between frames rather than being republished.
-    expect(midRun.distinct).toBeGreaterThan(1);
+    expect(midRun.distinct, JSON.stringify(midRun)).toBeGreaterThan(1);
     expect(midRun.steps[midRun.steps.length - 1]).toBeGreaterThan(
       midRun.steps[0],
     );
-    expect(midRun.running).toBe(true);
+    expect(midRun.running, "still running when Stop was pressed").toBe(true);
 
     // Stop keeps what is on screen rather than throwing the run away.
-    await page.locator(tip(/Stop here and keep/)).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => !!window.__store.getState().optimiseResult),
+      )
+      .toBe(true);
     const stopped = await page.evaluate(() => {
       window.__unwatch?.();
       const st = window.__store.getState();
