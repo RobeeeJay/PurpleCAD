@@ -4,6 +4,7 @@
 #pragma once
 
 #include "occ_js.h"
+#include <BRepTools_History.hxx>
 
 // ── Primitives ───────────────────────────────────────────────────────────
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -259,6 +260,15 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
 std::vector<TopoDS_Face> SelectSubGeoFaces(
     const TopoDS_Shape& shape, const EdgeFaceSpec& spec,
     const std::map<std::string, TopoDS_Shape>* namedFaces = nullptr);
+
+// UnifySameDomain on a body, except that faces of one periodic surface are
+// never merged into a face that goes more than a full turn round it
+// (occ_modify.cc).  `history` maps the body's edges and faces to the result's.
+struct Unified {
+  TopoDS_Shape shape;
+  Handle(BRepTools_History) history;
+};
+Unified UnifyWithinATurn(const TopoDS_Shape& body);
 
 // A bevel that came back broken (occ_bevel.cc): its own type, so the retries
 // that fix sliver faces are skipped for a distance that is simply too big.
