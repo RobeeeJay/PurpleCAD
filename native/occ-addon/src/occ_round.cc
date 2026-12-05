@@ -188,9 +188,12 @@ static std::vector<RoundStation> RoundStations(const TopoDS_Shape& shape,
 //
 // Ruled between sections.  A smooth loft wiggled between closely spaced
 // sections until it intersected itself, and failed outright at wider
-// spacing; ruled, the result converges as the spacing shrinks (the coaster
-// holder at 2, 1 and 0.5 times r: within 0.03%, 0.015%, 0.014% of Fusion's
-// volume), and r is the spacing used, up to 600 sections.
+// spacing; ruled, the result converges as the spacing shrinks: the coaster
+// holder, sectioned evenly every 2 r, r and r / 2, comes out 7.1 mm3 under,
+// 0.05 under and 0.33 over Fusion's 41205.4 mm3 (read with the adaptive
+// volume integration -- the default one misreads these ruled faces, and an
+// earlier version of this comment quoted it).  RoundStations sets the
+// spacing.
 //
 // A cut and a fuse, never one cut with the round bitten out (tangent to the
 // walls; OCC left a concave wall uncut).  The box rises 45 degrees beyond
