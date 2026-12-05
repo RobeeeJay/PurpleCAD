@@ -27,6 +27,14 @@ static TopoDS_Shape RoundCutAndFuse(const TopoDS_Shape& shape,
     op.SetArguments(args);
     op.SetTools(tools);
     op.SetFuzzyValue(1.0e-5);
+    // In parallel: a lofted round's cap meets hundreds of ruled faces, and
+    // the coaster holder's fuse took 30.2 s on one thread and 5.7 s on this
+    // machine's 18, with the same body to the last digit.  Safe with the
+    // signal handling the op table relies on (see "OCC kernel faults" in
+    // CLAUDE.md): each of OCC's parallel boolean work items wraps its own
+    // work in OCC_CATCH_SIGNALS, on whichever thread runs it
+    // (BOPAlgo_PaveFiller_*.cxx), and checks the cancel range.
+    op.SetRunParallel(Standard_True);
     op.Build(CancelRange());
     if (!op.IsDone() || op.Shape().IsNull())
       throw std::runtime_error("Full round failed: the cut was refused.");
