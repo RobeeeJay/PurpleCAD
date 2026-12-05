@@ -1,12 +1,20 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "../store";
 import "../styles/ProjectsDialog.css";
 import SvgIcon from "./icons/SvgIcon.jsx";
+import FusionImportHelp from "./FusionImportHelp.jsx";
+import { fusionHelpWanted } from "../store/internals.js";
+import { planFromProbe, fusionDesignName } from "../three/fusionImport/plan.js";
+import { executeFusionPlan } from "../three/fusionImport/execute.js";
+import { importSolidFile, SOLID_FILE_TYPES } from "../three/importSolidFile.js";
 
 // Projects manager: a grid of project cards (viewport thumbnail + name + active
 // badge).  Click a card to switch, "New project" to create, rename inline,
 // delete (never the last one).  All backed by the per-project DB tables.
+// A Fusion design, or a STEP or STL file, can also be opened here as a new
+// project named after it; the toolbar's Load / Import brings STEP and STL
+// into the project that is open instead.
 const ProjectsDialog = () => {
   const open = useStore((s) => s.projectsDialogOpen);
   const setOpen = useStore((s) => s.setProjectsDialogOpen);
@@ -20,6 +28,9 @@ const ProjectsDialog = () => {
 
   const [renamingId, setRenamingId] = useState(null);
   const [draftName, setDraftName] = useState("");
+  const [helpOpen, setHelpOpen] = useState(false);
+  const fusionInputRef = useRef(null);
+  const solidInputRef = useRef(null);
 
   if (!open) return null;
 
@@ -39,6 +50,60 @@ const ProjectsDialog = () => {
     setDraftName("Untitled");
   };
 
+  const pickFile = (ref) => {
+    setHelpOpen(false);
+    ref.current.value = "";
+    ref.current.click();
+  };
+  // The add-in's install steps first, until they're turned off.
+  const importFusion = () =>
+    fusionHelpWanted() ? setHelpOpen(true) : pickFile(fusionInputRef);
+
+  const openFusionFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    close();
+    try {
+      const probe = JSON.parse(await file.text());
+      // Planned first, so a dump that can't be read leaves no empty project.
+      const plan = planFromProbe(probe);
+      await createProject(fusionDesignName(probe, file.name));
+      const result = await executeFusionPlan(plan);
+      const built = new Set(result.built.map((b) => b.step)).size;
+      // A report of several lines, which the 4-second toast is too small
+      // and too alarming for.
+      alert(
+        [
+          result.ok
+            ? `Rebuilt ${built} steps of the Fusion design.`
+            : `The Fusion import stopped after ${built} steps.`,
+          ...result.notes,
+        ].join("\n\n"),
+      );
+    } catch (err) {
+      console.error("Fusion import failed:", err);
+      alert("Import failed: " + err.message);
+    }
+  };
+
+  const openSolidFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    close();
+    const before = useStore.getState().activeProjectId;
+    await createProject(file.name.replace(/\.[^.]+$/, "") || "Imported");
+    const made = useStore.getState().activeProjectId;
+    try {
+      await importSolidFile(file);
+    } catch (err) {
+      // Back where it was, without the empty project.
+      console.error("Import failed:", err);
+      await switchProject(before);
+      await deleteProject(made);
+      alert("Import failed: " + err.message);
+    }
+  };
+
   const commitRename = (id) => {
     const name = draftName.trim();
     if (name) renameProject(id, name);
@@ -55,6 +120,28 @@ const ProjectsDialog = () => {
           <h2>Projects</h2>
           <div className="projects-header-actions">
             <button
+              className="projects-import-btn"
+              onClick={importFusion}
+              data-tooltip="Rebuild a Fusion design as a new project, from the .json the PurpleCAD add-in writes"
+            >
+              Import Fusion design
+            </button>
+            <button
+              className="projects-help-btn"
+              onClick={() => setHelpOpen(true)}
+              data-tooltip="How to install the Fusion add-in"
+              aria-label="How to install the Fusion add-in"
+            >
+              ?
+            </button>
+            <button
+              className="projects-import-btn"
+              onClick={() => pickFile(solidInputRef)}
+              data-tooltip="Open a STEP or STL file as a new project"
+            >
+              Import STEP / STL
+            </button>
+            <button
               className="projects-new-btn"
               onClick={create}
               data-tooltip="Create a new project"
@@ -70,6 +157,26 @@ const ProjectsDialog = () => {
             </button>
           </div>
         </div>
+        <input
+          ref={fusionInputRef}
+          type="file"
+          accept=".json"
+          style={{ display: "none" }}
+          onChange={openFusionFile}
+        />
+        <input
+          ref={solidInputRef}
+          type="file"
+          accept={SOLID_FILE_TYPES}
+          style={{ display: "none" }}
+          onChange={openSolidFile}
+        />
+        {helpOpen && (
+          <FusionImportHelp
+            onChoose={() => pickFile(fusionInputRef)}
+            onClose={() => setHelpOpen(false)}
+          />
+        )}
         <div className="projects-grid">
           {projects.map((p) => (
             <div

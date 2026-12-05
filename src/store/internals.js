@@ -594,6 +594,14 @@ export const welcomeDue = () =>
   db.settingGet("welcomeSeen") == null;
 export const markWelcomeSeen = () => db.settingSet("welcomeSeen", "1");
 
+// The Fusion import shows how to install the add-in first, until "Don't show
+// this again" -- on this machine, whichever project is open.
+export const fusionHelpWanted = () => db.settingGet("fusionHelpHidden") == null;
+export const setFusionHelpWanted = (wanted) =>
+  wanted
+    ? db.settingRemove("fusionHelpHidden")
+    : db.settingSet("fusionHelpHidden", "1");
+
 // The release the user chose "Skip this version" for; a later one still shows.
 export const skippedUpdateVersion = () => db.settingGet("skippedUpdate");
 export const skipUpdateVersion = (version) =>

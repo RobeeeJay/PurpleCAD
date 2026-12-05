@@ -1,22 +1,12 @@
-import { weldForImport, openMeshWarning } from "../../three/importWeld.js";
-import {
-  planFromProbe,
-  fusionDesignName,
-} from "../../three/fusionImport/plan.js";
-import { executeFusionPlan } from "../../three/fusionImport/execute.js";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "../../store";
 import ToolbarSection from "./ToolbarSection";
-import { exportSTL, exportSTEP, importStep } from "../../three/occClient.js";
+import { exportSTL, exportSTEP } from "../../three/occClient.js";
 import { packHistory } from "../../store/geometryPack.js";
-import { maxItemId } from "../../store/internals.js";
 import { activePrecision } from "../../three/resolution.js";
-import {
-  parseStl,
-  parseSvgToSketchShapes,
-  finalizeImportedMesh,
-} from "../../three/importGeometry.js";
+import { parseSvgToSketchShapes } from "../../three/importGeometry.js";
+import { importSolidFile } from "../../three/importSolidFile.js";
 import { DEFAULT_UNDERLAY } from "../../three/sceneObjects/sketchUnderlay.js";
 import SvgIcon from "../icons/SvgIcon.jsx";
 import { exportFileName } from "../../utils/exportFileName.js";
@@ -34,10 +24,8 @@ const DocumentSection = () => {
   const cameraControls = useStore((s) => s._cameraControls);
   const selectedId = useStore((s) => s.selectedId);
   const selectedIds = useStore((s) => s.selectedIds);
-  const addItem = useStore((s) => s.addItem);
   const setSvgImport = useStore((s) => s.setSvgImport);
   const setUnderlayImport = useStore((s) => s.setUnderlayImport);
-  const selectItem = useStore((s) => s.selectItem);
 
   const selectedItem = items.find((i) => i.id === selectedId);
   const isSketch = selectedItem?.type === "sketch";
@@ -284,23 +272,6 @@ const DocumentSection = () => {
     reader.readAsText(file);
   };
 
-  // `regenerator`: an imported STEP body's recipe, its exact shape.
-  const addImportedSolid = (geometryData, name, regenerator) => {
-    const id = maxItemId(history) + 1;
-    addItem({
-      id,
-      name,
-      type: "csg",
-      children: [],
-      geometryData,
-      ...(regenerator ? { regenerator } : null),
-      position: { x: 0, y: 0, z: 0 },
-      rotation: { x: 0, y: 0, z: 0 },
-      scale: { x: 1, y: 1, z: 1 },
-    });
-    selectItem(id);
-  };
-
   const handleImportFile = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -358,57 +329,11 @@ const DocumentSection = () => {
         requestAnimationFrame(() =>
           useStore.getState()._cameraControls?.updateSvgPreview?.(),
         );
-      } else if (ext === "stl") {
-        const name = `${baseName} (STL)`;
-        const { geometryData, report } = await weldForImport(
-          parseStl(await file.arrayBuffer()).geometryData,
-        );
-        addImportedSolid(geometryData, name);
-        const warning = openMeshWarning(name, report);
-        if (warning) useStore.getState().showNotification(warning);
-      } else if (ext === "step" || ext === "stp") {
-        const res = await importStep({
-          stepText: await file.text(),
-          printPrecision: activePrecision(useStore.getState()),
-        });
-        const { geometryData } = finalizeImportedMesh(
-          res.positions,
-          res.indices,
-        );
-        // The shape keeps its exact surfaces as the body's recipe; the mesh
-        // is its drawing, at the current Resolution.
-        addImportedSolid(
-          { ...geometryData, edges: res.edges },
-          `${baseName} (STEP)`,
-          res.brep
-            ? {
-                kind: "importedShape",
-                brep: res.brep,
-                regeneratedAt: activePrecision(useStore.getState()),
-              }
-            : null,
-        );
-      } else if (ext === "json") {
-        const probe = JSON.parse(await file.text());
-        const plan = planFromProbe(probe);
-        // A design of its own, like a .pcad: planned first, so a dump that
-        // can't be read leaves no empty project behind.
-        await createProject(fusionDesignName(probe, file.name));
-        const result = await executeFusionPlan(plan);
-        const built = new Set(result.built.map((b) => b.step)).size;
-        // A report of several lines, which the 4-second toast is too small
-        // and too alarming for.
-        alert(
-          [
-            result.ok
-              ? `Rebuilt ${built} steps of the Fusion design.`
-              : `The Fusion import stopped after ${built} steps.`,
-            ...result.notes,
-          ].join("\n\n"),
-        );
+      } else if (["stl", "step", "stp"].includes(ext)) {
+        await importSolidFile(file);
       } else {
         alert(
-          "Import STL, STEP or a Fusion probe (.json) in the 3D view, or SVG in a sketch.",
+          "Import STL or STEP in the 3D view, or SVG in a sketch. A Fusion design opens as a new project from the Projects dialog.",
         );
       }
     } catch (err) {
@@ -513,24 +438,17 @@ const DocumentSection = () => {
             </button>
             <button
               className="toolbar-dropdown-item"
-              data-tooltip="Import an STL mesh as a solid body"
+              data-tooltip="Import an STL mesh as a solid body in this project"
               onClick={() => handleImportKind(".stl")}
             >
               Import STL
             </button>
             <button
               className="toolbar-dropdown-item"
-              data-tooltip="Import a STEP file as a solid body"
+              data-tooltip="Import a STEP file as a solid body in this project"
               onClick={() => handleImportKind(".step,.stp")}
             >
               Import STEP
-            </button>
-            <button
-              className="toolbar-dropdown-item"
-              data-tooltip="Rebuild a Fusion design from the .json the PurpleCAD probe script writes"
-              onClick={() => handleImportKind(".json")}
-            >
-              Import Fusion design
             </button>
             <button
               className="toolbar-dropdown-item"

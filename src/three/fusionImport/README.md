@@ -8,14 +8,14 @@ This is the first version. It rebuilds one real design so far, the box set stand
 
 ## Step One - Dump the Design from Fusion
 
-The script is in `tools/fusion-probe/PurpleCADProbe/`. Fusion wants a script in a folder of the same name, which is why it's a folder with one `.py` and one `.manifest` in it.
+The script is in `tools/fusion-probe/PurpleCADProbe/`. Fusion wants a script in a folder of the same name, which is why it's a folder with one `.py` and one `.manifest` in it. The app ships a copy, and the first time you choose **Import Fusion design** in the **Projects** dialog it shows these steps with a **Put the add-in in my Documents folder** button. That copies the folder to `Documents/PurpleCAD/PurpleCADProbe` and opens it, because on macOS Fusion's folder picker can't open the app bundle to reach the copy inside it. Run it again after updating PurpleCAD and the copy is replaced with the new one. **Don't show this again** skips the steps from then on, and the **?** beside the button shows them anyway.
 
 1. In Fusion, open **Utilities > Scripts and Add-Ins**.
 2. Click **+** and pick the `PurpleCADProbe` folder.
 3. Open the design you want, select **PurpleCADProbe** and run it.
 4. Save the `.json` where you like. A `.step` of the finished design is written beside it.
 
-If you ran an earlier version of the script, run version 4 again on any design with a canvas. Fusion keeps a canvas's picture only as a temporary file while the design is open, so the older dumps point at a file that's probably gone. Version 4 puts the picture inside the `.json` instead, as base64, so the dump grows by the picture's size plus a third: the chess set's 1.09 MB photo adds 1.45 MB.
+If you ran a version of the script older than 4, run the current one again on any design with a canvas. Fusion keeps a canvas's picture only as a temporary file while the design is open, so the older dumps point at a file that's probably gone. Version 4 puts the picture inside the `.json` instead, as base64, so the dump grows by the picture's size plus a third: the chess set's 1.09 MB photo adds 1.45 MB.
 
 You don't have to remember which version wrote a dump. When it isn't the current probe (version 5), the import's alert opens with a line saying which version it was, so a step noted as left out further down may only need the probe run again. A dump from a newer probe than this PurpleCAD knows gets a line too, saying to update PurpleCAD if anything looks wrong. The importer reads version 2 onwards and refuses anything older.
 
@@ -34,7 +34,7 @@ If you keep your dumps in the repo's `fusion-exports/` folder, git ignores them.
 
 ## Step Two - Import It into PurpleCAD
 
-Choose **Load / Import > Import Fusion design** and pick the `.json`. The design opens as a new project named after it, the way a `.pcad` does, so the project you had open is left alone. The name is the one Fusion gives the document ("Box Set Vertical Stand v4"), or the file's name without `-probe` for a dump that doesn't record it. It's built one step at a time, and when it's done an alert lists everything that was left out or approximated. Read that list: it's the only place you'll be told that a constraint wasn't carried over.
+Open the **Projects** dialog, choose **Import Fusion design** and pick the `.json`. (It used to be in **Load / Import**, which now only adds to the project that's open.) The design opens as a new project named after it, the way a `.pcad` does, so the project you had open is left alone. The name is the one Fusion gives the document ("Box Set Vertical Stand v4"), or the file's name without `-probe` for a dump that doesn't record it. It's built one step at a time, and when it's done an alert lists everything that was left out or approximated. Read that list: it's the only place you'll be told that a constraint wasn't carried over.
 
 The same thing is available to an agent as `document.importFusion`:
 
@@ -42,7 +42,7 @@ The same thing is available to an agent as `document.importFusion`:
 await window.__api.call("document.importFusion", { probe, up: "Z" });
 ```
 
-`probe` is the parsed JSON. `up` is the axis your Fusion treats as up, `"Z"` or `"Y"`. It's a preference, not part of the design, so a version 3 probe records the preference as it was when the probe ran, and that's what's used if you leave `up` out. A design made before you changed the preference won't follow it, so if a part arrives lying on its side, which is at least easy to spot, pass `up` yourself. A version 2 dump has no preference recorded and gets Z. The menu always uses the recorded preference. The agent command builds into the current document unless you pass `newProject: true`, which opens a new project named after the design first, as the menu does.
+`probe` is the parsed JSON. `up` is the axis your Fusion treats as up, `"Z"` or `"Y"`. It's a preference, not part of the design, so a version 3 probe records the preference as it was when the probe ran, and that's what's used if you leave `up` out. A design made before you changed the preference won't follow it, so if a part arrives lying on its side, which is at least easy to spot, pass `up` yourself. A version 2 dump has no preference recorded and gets Z. The Projects dialog always uses the recorded preference. The agent command builds into the current document unless you pass `newProject: true`, which opens a new project named after the design first, as the Projects dialog does.
 
 ## What Comes Across
 

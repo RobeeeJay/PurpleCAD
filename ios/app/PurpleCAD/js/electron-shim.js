@@ -26,6 +26,9 @@
     dbLoadProject: (pid) => db("loadProject", pid),
     dbCall: (name, arg) => db("call", { name, arg }),
     openExternal: (url) => handlers.openExternal.postMessage(String(url)),
+    // Fusion doesn't run on an iPad: no add-in to install here, so the import
+    // dialog shows no install button and says to install it on the Mac or PC.
+    installFusionProbe: null,
     onMenuAbout: () => {},
   };
 })();

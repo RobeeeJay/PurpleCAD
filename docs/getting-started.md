@@ -82,7 +82,9 @@ Open the **Save / Export** menu in the Document group:
 - **Save PNG** — a snapshot of the viewport.
 
 The matching **Load / Import** menu opens a `.pcad` document or brings in an STL
-/ STEP file as a body. Full detail in [Importing & Exporting](import-export.md).
+/ STEP file as a body in the project that's open. The **Projects** dialog opens
+a STEP or STL file, or a Fusion design, as a new project instead. Full detail in
+[Importing & Exporting](import-export.md).
 
 ---
 

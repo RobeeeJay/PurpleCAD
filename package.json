@@ -141,6 +141,10 @@
       {
         "from": "build/mcp",
         "to": "mcp"
+      },
+      {
+        "from": "tools/fusion-probe/PurpleCADProbe",
+        "to": "fusion-probe/PurpleCADProbe"
       }
     ]
   },

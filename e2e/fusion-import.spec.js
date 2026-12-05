@@ -1,9 +1,10 @@
 // A Fusion design rebuilt from the probe script's dump, through the agent API
-// and through the Load / Import menu.  The dump is a synthetic one
+// and through the Projects dialog.  The dump is a synthetic one
 // (test-files/fusion-block-probe.json): a 20 x 10 x 5 mm block, its depth a
 // variable, one vertical edge filleted 2 mm -- so the result has an exact
 // volume to check against.
 import fs from "node:fs";
+import path from "node:path";
 import { test, expect } from "./fixtures.js";
 import { launchApp } from "./launch.js";
 import { tip } from "./tip.js";
@@ -56,14 +57,56 @@ test.describe.serial("Fusion import", () => {
     pcadFile = (await exportPartPcad(page, testInfo, "fusion-block")).file;
   });
 
-  // Like a .pcad, a design imported from the menu opens as a new project,
-  // named after it, and leaves the project that was open alone.
-  test("imports through the Load / Import menu into a new project named after the design", async () => {
+  // Like a .pcad, a design imported from the Projects dialog opens as a new
+  // project, named after it, and leaves the project that was open alone.  The
+  // first time, the dialog shows how to install the add-in, whose button
+  // copies it out of the app into Documents (here the run's own folder), since
+  // Fusion's folder picker can't open the app bundle.
+  test("imports from the Projects dialog into a new project named after the design", async ({}, testInfo) => {
     await call("document.new", { discardCurrent: true });
+    // Gone from the toolbar's Load / Import, which adds to the open project.
+    await page.locator(tip("Load / Import")).click();
+    await expect(
+      page.getByRole("button", { name: "Import Fusion design" }),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
     const before = await page.evaluate(() => {
       const s = window.__store.getState();
       return { id: s.activeProjectId, count: s.projects.length };
     });
+    await page
+      .locator(tip("Projects — manage and switch between projects"))
+      .click();
+    const dialogShot = testInfo.outputPath("projects-dialog-imports.png");
+    await page.screenshot({ path: dialogShot, timeout: 15_000 });
+    await testInfo.attach("projects-dialog-imports", {
+      path: dialogShot,
+      contentType: "image/png",
+    });
+    await page.getByRole("button", { name: "Import Fusion design" }).click();
+    const help = page.getByRole("dialog", { name: "Import a Fusion Design" });
+    await expect(help).toBeVisible();
+    await help
+      .getByRole("button", { name: "Put the add-in in my Documents folder" })
+      .click();
+    const copied = help.locator(".fusion-help-status code");
+    await expect(copied).toContainText("PurpleCADProbe");
+    // To look at: the instructions over the Projects dialog.
+    const shot = testInfo.outputPath("fusion-import-help.png");
+    await page.screenshot({ path: shot, timeout: 15_000 });
+    await testInfo.attach("fusion-import-help", {
+      path: shot,
+      contentType: "image/png",
+    });
+    const folder = await copied.textContent();
+    for (const name of ["PurpleCADProbe.py", "PurpleCADProbe.manifest"])
+      expect(
+        fs.existsSync(path.join(folder, name)),
+        `${name} in ${folder}`,
+      ).toBe(true);
+    await help.getByLabel("Don't show this again").check();
+
     const report = new Promise((resolve) =>
       page.once("dialog", async (d) => {
         resolve(d.message());
@@ -71,8 +114,7 @@ test.describe.serial("Fusion import", () => {
       }),
     );
     const chooser = page.waitForEvent("filechooser");
-    await page.locator(tip("Load / Import")).click();
-    await page.getByRole("button", { name: "Import Fusion design" }).click();
+    await help.getByRole("button", { name: "Choose the .json…" }).click();
     await (
       await chooser
     ).setFiles({
@@ -102,6 +144,24 @@ test.describe.serial("Fusion import", () => {
     expect(after.count).toBe(before.count + 1);
     // The fixture predates the recorded name, so the file name is used.
     expect(after.name).toBe("Block");
+
+    // Turned off, the next import goes straight to the picker; "?" still
+    // shows the instructions, and turning the box off there brings them back.
+    await page
+      .locator(tip("Projects — manage and switch between projects"))
+      .click();
+    const second = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Import Fusion design" }).click();
+    await second;
+    await expect(help).toHaveCount(0);
+    await page.getByRole("button", { name: "How to install the Fusion add-in" }).click();
+    await expect(help.getByLabel("Don't show this again")).toBeChecked();
+    await help.getByLabel("Don't show this again").uncheck();
+    await help.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Import Fusion design" }).click();
+    await expect(help).toBeVisible();
+    await help.getByRole("button", { name: "Cancel" }).click();
+    await page.locator(".projects-close").click();
   });
 
   test("cuts a hole, joins a boss from the top face and follows an arc", async () => {
