@@ -196,12 +196,16 @@ describe("planFromProbe", () => {
     );
   });
 
-  // A dimension Fusion reports with no parameter has nothing to hold the
-  // sketch to.  Reading its value anyway threw, and the whole import failed
-  // before its first step.
-  it("leaves out a dimension that has no value, rather than failing", () => {
+  // Fusion can report a driving dimension with no parameter: the edging
+  // stake's wall thicknesses move their lines when edited in Fusion, yet
+  // there is no parameter behind them there either.  Reading the missing
+  // parameter's value threw and failed the whole import; leaving the
+  // dimension out stopped holding the wall.  Its own value holds it now, as a
+  // number, and the alert says there is no variable for it.
+  it("holds a dimension with no parameter at its own value", () => {
     const probe = read("fusion-block-probe.json");
     const sk = probe.timeline[0].entity;
+    // The block's bottom and top edges, 10 mm apart.
     sk.dimensions = [
       {
         type: "adsk::fusion::SketchOffsetDimension",
@@ -215,19 +219,18 @@ describe("planFromProbe", () => {
           entityToken: sk.curves[2].token,
         },
         parameter: null,
+        value: 1,
       },
     ];
     const plan = planFromProbe(probe);
     expect(
       plan.steps[0].constraints,
       JSON.stringify(plan.steps[0].constraints),
-    ).toEqual(
-      expect.not.arrayContaining([
-        expect.objectContaining({ type: "pointLineDistance" }),
-      ]),
+    ).toContainEqual(
+      expect.objectContaining({ type: "pointLineDistance", distance: "10" }),
     );
     expect(plan.report.join("\n")).toMatch(
-      /Sketch1: .*left out: OffsetDimension x1/,
+      /Sketch1: a dimension has no parameter in Fusion, so it is held at 10 mm as a number/,
     );
   });
 

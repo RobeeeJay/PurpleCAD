@@ -97,6 +97,8 @@ export function mapConstraints(
 ) {
   const out = [];
   const dropped = new Map();
+  // Values of dimensions held without a Fusion parameter, for the report.
+  const unnamed = [];
   const drop = (c) =>
     dropped.set(kind(c.type), (dropped.get(kind(c.type)) ?? 0) + 1);
   // A mirror copy is the reflection and nothing else: a constraint on it
@@ -235,9 +237,13 @@ export function mapConstraints(
     const k = kind(d.type);
     let mapped = null;
     if (d.isDriving === false) continue;
-    // Fusion can report a driving dimension with no parameter (the edging
-    // stake has two); there is no value to hold, so it goes in the count.
-    if (!d.parameter) {
+    // Fusion can report a driving dimension with no parameter: the edging
+    // stake's two wall thicknesses move their lines when edited in Fusion,
+    // yet no parameter exists for them there either.  The dimension's own
+    // value holds it instead, as a number.
+    const param =
+      d.parameter ?? (Number.isFinite(d.value) ? { value: d.value } : null);
+    if (!param) {
       drop(d);
       continue;
     }
@@ -262,7 +268,7 @@ export function mapConstraints(
           pointA: a.key,
           shapeBIdx: b.shapeIdx,
           pointB: b.key,
-          distance: formulaOf(d.parameter),
+          distance: formulaOf(param),
         };
     } else if (
       k === "SketchDiameterDimension" ||
@@ -270,7 +276,7 @@ export function mapConstraints(
     ) {
       const r = round(d.entity);
       if (r) {
-        const f = formulaOf(d.parameter);
+        const f = formulaOf(param);
         mapped = {
           type: "distance",
           shapeAIdx: r.shapeIdx,
@@ -292,11 +298,13 @@ export function mapConstraints(
           pointShapeIdx: p.shapeIdx,
           pointKey: p.key,
           lineShapeIdx: l.shapeIdx,
-          distance: formulaOf(d.parameter),
+          distance: formulaOf(param),
         };
     }
-    if (mapped && !onCopy(mapped)) out.push(mapped);
-    else drop(d);
+    if (mapped && !onCopy(mapped)) {
+      out.push(mapped);
+      if (!d.parameter) unnamed.push(formulaOf(param));
+    } else drop(d);
   }
   out.push(...mirrors);
 
@@ -313,6 +321,7 @@ export function mapConstraints(
     constraints: held ? out : [],
     carried: held ? out.length : 0,
     dropped,
+    unnamed: held ? unnamed : [],
     rejected: held
       ? null
       : res.ok

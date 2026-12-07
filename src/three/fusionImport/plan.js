@@ -377,6 +377,10 @@ function sketchStep(entry, toScene, variables, report) {
     report.push(
       `${sk.name}: ${total - [...m.dropped.values()].reduce((a, b) => a + b, 0)} of ${total} constraints and dimensions carried over; left out: ${[...m.dropped].map(([k, n]) => `${k.replace(/^Sketch|Constraint$/g, "")} x${n}`).join(", ")}`,
     );
+  if (m.unnamed.length)
+    report.push(
+      `${sk.name}: ${m.unnamed.length === 1 ? "a dimension has" : `${m.unnamed.length} dimensions have`} no parameter in Fusion, so ${m.unnamed.length === 1 ? "it is" : "they are"} held at ${m.unnamed.map((v) => `${v} mm`).join(", ")} as a number, with no variable to change`,
+    );
   return {
     kind: "sketch",
     name: sk.name,
