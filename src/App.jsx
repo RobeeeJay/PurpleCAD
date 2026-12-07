@@ -11,6 +11,7 @@ import SettingsDialog from "./components/SettingsDialog";
 import AboutDialog from "./components/AboutDialog";
 import UpdateNotice from "./components/UpdateNotice";
 import WelcomeDialog from "./components/WelcomeDialog";
+import ImportReportDialog from "./components/ImportReportDialog";
 import ProjectDialog from "./components/ProjectDialog";
 import TextDialog from "./components/TextDialog";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
@@ -174,6 +175,7 @@ function App() {
       <AboutDialog />
       <UpdateNotice />
       <WelcomeDialog />
+      <ImportReportDialog />
       <ProjectDialog />
       <TextDialog />
       <ShortcutsOverlay />

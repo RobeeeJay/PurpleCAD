@@ -107,12 +107,6 @@ test.describe.serial("Fusion import", () => {
       ).toBe(true);
     await help.getByLabel("Don't show this again").check();
 
-    const report = new Promise((resolve) =>
-      page.once("dialog", async (d) => {
-        resolve(d.message());
-        await d.accept();
-      }),
-    );
     const chooser = page.waitForEvent("filechooser");
     await help.getByRole("button", { name: "Choose the .json…" }).click();
     await (
@@ -122,12 +116,16 @@ test.describe.serial("Fusion import", () => {
       mimeType: "application/json",
       buffer: Buffer.from(probe),
     });
-    const message = await report;
-    expect(message).toMatch(/^Rebuilt 3 steps of the Fusion design\./);
-    // The fixture is a version 2 dump, and the alert says so.
-    expect(message).toContain(
+    const report = page.getByRole("dialog", {
+      name: "Rebuilt 3 steps of the Fusion design.",
+    });
+    await expect(report).toBeVisible({ timeout: 60_000 });
+    // The fixture is a version 2 dump, and the report says so.
+    await expect(report).toContainText(
       "This dump was written by version 2 of the PurpleCAD probe",
     );
+    await report.getByRole("button", { name: "OK" }).click();
+    await expect(report).toHaveCount(0);
     const names = await page.evaluate(() =>
       window.__store.getState().items.map((i) => i.name),
     );
@@ -162,6 +160,50 @@ test.describe.serial("Fusion import", () => {
     await expect(help).toBeVisible();
     await help.getByRole("button", { name: "Cancel" }).click();
     await page.locator(".projects-close").click();
+  });
+
+  // The report was a native alert, which grows with its text: a design with
+  // dozens of notes pushed it, OK button and all, off the bottom of the
+  // screen.  It is held to the window now and its notes scroll.
+  test("a long import report stays on screen with its OK button", async () => {
+    const notes = Array.from(
+      { length: 80 },
+      (_, k) =>
+        `Fillet${k + 1}: not imported yet, because an edge it rounds is not found in the rebuilt body.`,
+    );
+    await page.evaluate(
+      (notes) =>
+        window.__store.getState().showImportReport({
+          title: "The Fusion import stopped after 12 steps.",
+          notes,
+        }),
+      notes,
+    );
+    const report = page.getByRole("dialog", {
+      name: "The Fusion import stopped after 12 steps.",
+    });
+    await expect(report).toBeVisible();
+    const view = await page.evaluate(() => ({
+      w: window.innerWidth,
+      h: window.innerHeight,
+    }));
+    const box = await report.boundingBox();
+    expect(box.y, `dialog top, window ${view.h}px`).toBeGreaterThanOrEqual(0);
+    expect(
+      box.y + box.height,
+      `dialog bottom, window ${view.h}px`,
+    ).toBeLessThanOrEqual(view.h);
+    const ok = report.getByRole("button", { name: "OK" });
+    const okBox = await ok.boundingBox();
+    expect(
+      okBox.y + okBox.height,
+      `OK button bottom, window ${view.h}px`,
+    ).toBeLessThanOrEqual(view.h);
+    // Every note is still there to read, by scrolling.
+    await report.getByText("Fillet80:").scrollIntoViewIfNeeded();
+    await expect(report.getByText("Fillet80:")).toBeInViewport();
+    await ok.click();
+    await expect(report).toHaveCount(0);
   });
 
   test("cuts a hole, joins a boss from the top face and follows an arc", async () => {

@@ -71,15 +71,14 @@ const ProjectsDialog = () => {
       const result = await executeFusionPlan(plan);
       const built = new Set(result.built.map((b) => b.step)).size;
       // A report of several lines, which the 4-second toast is too small
-      // and too alarming for.
-      alert(
-        [
-          result.ok
-            ? `Rebuilt ${built} steps of the Fusion design.`
-            : `The Fusion import stopped after ${built} steps.`,
-          ...result.notes,
-        ].join("\n\n"),
-      );
+      // and too alarming for, and a native alert too tall for when there
+      // are many.
+      useStore.getState().showImportReport({
+        title: result.ok
+          ? `Rebuilt ${built} steps of the Fusion design.`
+          : `The Fusion import stopped after ${built} steps.`,
+        notes: result.notes,
+      });
     } catch (err) {
       console.error("Fusion import failed:", err);
       alert("Import failed: " + err.message);
