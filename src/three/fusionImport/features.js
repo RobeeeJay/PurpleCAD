@@ -194,6 +194,84 @@ export function extrudeStep(
   };
 }
 
+// A loft as PurpleCAD's Loft tool makes one: between two closed regions on
+// two sketches.  Fusion lets a section be several adjacent profiles at once
+// (the Glow Worm holder's ramps loft 2 into 5); together they bound a single
+// region of the sketch, so a section is planned as that region's area and
+// centre, and the executor finds it like an extrude's profile.
+export function loftStep(entry, bodies, report) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const op = OPERATIONS[f.operation];
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  if (!op) return skip("only new-body, join and cut lofts are imported");
+  if (f.isSolid === false) return skip("it makes a surface, not a solid");
+  if (f.isClosed) return skip("it closes back on its first section");
+  if (items(f.centerLineOrRails).length)
+    return skip("it follows a centre line or rails");
+  const cut =
+    shortOf(f.loftSections, "sections") ??
+    shortOf(entry.entity.bodies, "bodies");
+  if (cut) return skip(cut);
+  const sections = items(f.loftSections);
+  if (sections.length !== 2)
+    return skip(
+      `it has ${sections.length} sections, and PurpleCAD lofts between two`,
+    );
+  const planned = [];
+  for (const s of sections) {
+    // A held end bends the loft towards a direction PurpleCAD can't give.
+    const end = kind(s.endCondition?.type);
+    if (end && end !== "LoftFreeEndCondition")
+      return skip(`a section's end is held (${end})`);
+    const short = shortOf(s.entity, "profiles");
+    if (short) return skip(short);
+    const profiles = items(s.entity);
+    const other = profiles.find((p) => kind(p.type) !== "Profile");
+    if (!profiles.length || other)
+      return skip(
+        `a section is a ${kind(other?.type) || "nothing"} rather than profiles`,
+      );
+    if (new Set(profiles.map((p) => p.sketch)).size !== 1)
+      return skip("a section's profiles are not all from one sketch");
+    const area = profiles.reduce((a, p) => a + p.area, 0);
+    planned.push({
+      sketch: profiles[0].sketch,
+      // Each on its own too, for a sketch that offers only the pieces.
+      profiles: profiles.map((p) => ({
+        area: p.area,
+        centroid: p.centroid.slice(0, 2),
+      })),
+      area,
+      centroid: [0, 1].map(
+        (k) => profiles.reduce((a, p) => a + p.area * p.centroid[k], 0) / area,
+      ),
+    });
+  }
+  if (planned[0].sketch === planned[1].sketch)
+    return skip("both its sections are in one sketch");
+  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
+  // As for an extrude: the bodies Fusion was told to work on, else the ones
+  // it reports afterwards.
+  const participants = Array.isArray(f.participantBodies)
+    ? f.participantBodies.map((b) => b.name).filter(Boolean)
+    : [];
+  const targets = participants.length ? participants : bodyNames;
+  if (op !== "new") {
+    const missing = targets.filter((b) => !bodies.has(b));
+    if (!targets.length || missing.length)
+      return skip(`its body ${missing.join(", ")} was not imported`);
+    if (targets.length !== 1)
+      return skip(`it ${op}s ${targets.length} bodies at once`);
+  } else if (bodyNames.length !== 1)
+    return skip(`it makes ${bodyNames.length} bodies`);
+  for (const b of bodyNames) bodies.add(b);
+  return { kind: "loft", name, op, bodyNames, targets, sections: planned };
+}
+
 // A fillet edge set: each Fusion edge as two points ON it (the ends of a
 // straight edge, or an end and the middle of a curved one), and each face as
 // a point on it with its normal.  World frame, scene units.

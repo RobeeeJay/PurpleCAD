@@ -20,6 +20,7 @@ import {
   copyStep,
   extrudeStep,
   kind,
+  loftStep,
   moveStep,
 } from "./features.js";
 
@@ -570,6 +571,9 @@ export function planFromProbe(probe, { up } = {}) {
         sketchTexts,
         report,
       );
+      if (s) steps.push(s);
+    } else if (k === "LoftFeature") {
+      const s = loftStep(entry, bodies, report);
       if (s) steps.push(s);
     } else if (k === "FilletFeature")
       steps.push(...bevelSteps(entry, bodies, toScene, report));

@@ -1484,7 +1484,12 @@ sources are picked) that reuses the creation UI.
   instead (`arrangementFaces`: half-edge tracing, linear); below it the output
   is unchanged, because saved extrudes are matched against it, unions
   included. Region finding runs on EVERY sketch change, so anything slow here
-  is paid per nudge. Also: a line is divided where another CROSSES it
+  is paid per nudge. Past the limit, a region that is SEVERAL faces together
+  is no region at all; a profile that needs one (a Fusion loft section of
+  five profiles in a 31-shape sketch) records the shapes bounding its faces
+  (`withinShapes`) and `extrudeWithLivePolygon` re-finds it among those alone
+  (`csgUtils.js#regionsAmong`), falling back to the whole sketch once they no
+  longer bound it. Also: a line is divided where another CROSSES it
   (`lineCrossIntersect`) AND where another non-parallel line ENDS on it
   (`lineEndsOnLine`, a T-junction). Crossings alone used to be the rule, so a
   line drawn from one side of a rectangle to the other, ending on both, made
