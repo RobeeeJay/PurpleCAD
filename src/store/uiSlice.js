@@ -317,7 +317,7 @@ export const createUiSlice = (set, get) => ({
   // The tool phase machines and the view/settings actions live in sibling
   // slices -- this file keeps the selection, solo and busy-counter core.
   ...createUiModifyToolsSlice(set, get),
-  ...createUiConstructToolsSlice(set),
+  ...createUiConstructToolsSlice(set, get),
   ...createUiViewSettingsSlice(set),
 
   // Cancel every in-progress tool operation (used when a new tool is selected).

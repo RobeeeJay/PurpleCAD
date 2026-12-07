@@ -15,30 +15,35 @@ import { MM_PER_UNIT } from "../three/sceneObjects.js";
 
 // Create a Plane object from a base frame (a selected sketch's plane, or the
 // default XY), adjusting its rotation (degrees per axis) and an offset along the
-// plane normal, with a live preview.  Confirm adds a `plane` item.
+// plane normal, with a live preview.  Confirm adds a `plane` item, which keeps
+// the base and adjustments so its timeline Edit can reopen them.
 const PlaneDialog = () => {
   const planeTool = useStore((s) => s.planeTool);
   const cancelPlaneTool = useStore((s) => s.cancelPlaneTool);
   const updatePlaneTool = useStore((s) => s.updatePlaneTool);
   const setPlanePickActive = useStore((s) => s.setPlanePickActive);
+  const planePickActive = useStore((s) => s.planePickActive);
   const variables = useStore((s) => s.variables);
   const addItem = useStore((s) => s.addItem);
+  const updateCreatedEntry = useStore((s) => s.updateCreatedEntry);
 
   const [rx, setRx] = useState("0");
   const [ry, setRy] = useState("0");
   const [rz, setRz] = useState("0");
   const [offset, setOffset] = useState("0");
 
-  const open = !!planeTool?.base;
+  // An Edit keeps the tool while a new base is picked, so it hides instead.
+  const open = !!planeTool?.base && !planePickActive;
+  const editing = planeTool?.editEntryId != null;
 
   useEffect(() => {
     if (open) {
-      setRx("0");
-      setRy("0");
-      setRz("0");
-      setOffset("0");
+      setRx(String(planeTool.rot?.x ?? 0));
+      setRy(String(planeTool.rot?.y ?? 0));
+      setRz(String(planeTool.rot?.z ?? 0));
+      setOffset(String(planeTool.offset ?? 0));
     }
-  }, [open]);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rxv = evalValue(rx, variables);
   const ryv = evalValue(ry, variables);
@@ -81,6 +86,20 @@ const PlaneDialog = () => {
   const confirm = () => {
     if (!valid) return;
     const { position, rotation } = finalFrame();
+    // In the dialog's own terms -- display-frame degrees and mm -- so an Edit
+    // shows what was typed.
+    const planeInputs = {
+      base: planeTool.base,
+      rot: { x: rxv, y: ryv, z: rzv },
+      offset: offv,
+    };
+    if (editing) {
+      updateCreatedEntry(planeTool.editEntryId, {
+        item: { position, rotation, planeInputs },
+      });
+      close();
+      return;
+    }
     const id = maxItemId(useStore.getState().history) + 1;
     addItem({
       id,
@@ -90,6 +109,7 @@ const PlaneDialog = () => {
       position,
       rotation,
       scale: { x: 1, y: 1, z: 1 },
+      planeInputs,
     });
     useStore.getState().selectItem?.(id);
     close();
@@ -111,14 +131,18 @@ const PlaneDialog = () => {
   };
   const startPick = (mode) => {
     useStore.getState()._cameraControls?.clearPlanePreview?.();
-    cancelPlaneTool();
+    // An Edit keeps its tool (and the step it edits) through the pick.
+    if (!editing) cancelPlaneTool();
     setPlanePickActive(mode);
   };
 
   return (
     <>
       <div className="sketch-placement-hint">
-        Set the plane options, then Confirm · Esc to cancel
+        {editing
+          ? "Change the plane options, then Update"
+          : "Set the plane options, then Confirm"}{" "}
+        · Esc to cancel
       </div>
       <div className="sketch-distance-input-overlay" style={BAR_STYLE}>
         <Field
@@ -225,10 +249,16 @@ const PlaneDialog = () => {
           type="button"
           onClick={confirm}
           disabled={!valid}
-          data-tooltip={valid ? "Create the plane" : "Enter valid values"}
+          data-tooltip={
+            !valid
+              ? "Enter valid values"
+              : editing
+                ? "Update the plane"
+                : "Create the plane"
+          }
           style={barBtn(true, !valid)}
         >
-          Create
+          {editing ? "Update" : "Create"}
         </button>
       </div>
     </>

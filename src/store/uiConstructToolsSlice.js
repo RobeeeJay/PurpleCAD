@@ -1,11 +1,39 @@
 // Phase machines for the tools that CREATE or place geometry -- box,
 // measure, plane, 3D pattern, mirror, boolean, project, split, point-to-point
-// and sweep/loft.  Pure pick/param bookkeeping: none of these need `get`,
-// they only ever replace their own slot.
+// and sweep/loft.  Pick/param bookkeeping that replaces its own slot; `get`
+// is only for the timeline Edits, which move the timeline as they open and
+// close.
 
 import { TOOL_RESET_PATCH } from "./uiToolReset.js";
 
-export const createUiConstructToolsSlice = (set) => ({
+// A timeline Edit of a step that makes bodies opens its tool on the step
+// BEFORE it, so the view shows that step's inputs rather than the result
+// being changed.  Confirming lands back on the edited step
+// (updateCreatedEntry); returns the step's instruction, or null.
+const openOnStepBefore = (get, entryId, isKind) => {
+  const { history, restoreToHistory } = get();
+  const idx = history.findIndex((h) => h.id === entryId);
+  const inst = history[idx]?.instruction;
+  if (idx < 1 || !isKind(inst)) return null;
+  restoreToHistory(history[idx - 1].id);
+  return inst;
+};
+
+// ...and a cancel puts the user back on it.  After a confirm the timeline is
+// already there (null when it is the tip), so this does nothing.
+const leaveEdit = (get, tool) => {
+  const { activeHistoryId, restoreToHistory } = get();
+  if (
+    tool?.editEntryId != null &&
+    activeHistoryId != null &&
+    activeHistoryId !== tool.editEntryId
+  )
+    restoreToHistory(tool.editEntryId);
+};
+
+const recipeOf = (inst) => inst?.type === "create" && inst.item?.regenerator;
+
+export const createUiConstructToolsSlice = (set, get) => ({
   openBoxDialog: (id) => set({ boxDialog: { id } }),
   openBoxCreate: (type, position) =>
     set({ boxDialog: { create: { type, position } } }),
@@ -26,16 +54,48 @@ export const createUiConstructToolsSlice = (set) => ({
   clearMeasurePicks: () =>
     set((s) => (s.measureTool ? { measureTool: { picks: [] } } : {})),
   setPlanePickActive: (v) => set({ planePickActive: v || false }),
+  // A base picked by 3 points or a face during an Edit stays that Edit.
   startPlaneTool: (base) =>
-    set({
+    set((state) => ({
       ...TOOL_RESET_PATCH,
-      planeTool: { base, rot: { x: 0, y: 0, z: 0 }, offset: 0 },
-    }),
+      planeTool: {
+        base,
+        rot: { x: 0, y: 0, z: 0 },
+        offset: 0,
+        ...(state.planeTool?.editEntryId != null && {
+          editEntryId: state.planeTool.editEntryId,
+        }),
+      },
+    })),
   updatePlaneTool: (partial) =>
     set((state) =>
       state.planeTool ? { planeTool: { ...state.planeTool, ...partial } } : {},
     ),
-  cancelPlaneTool: () => set({ planeTool: null }),
+  cancelPlaneTool: () => {
+    leaveEdit(get, get().planeTool);
+    set({ planeTool: null });
+  },
+  // A plane remembers the base and adjustments it was made from
+  // (`planeInputs`); one from before that starts from where it is.
+  beginPlaneEdit: (entryId) => {
+    const inst = openOnStepBefore(
+      get,
+      entryId,
+      (i) => i?.type === "create" && i.item?.type === "plane",
+    );
+    if (!inst) return;
+    const it = inst.item;
+    const saved = it.planeInputs;
+    set({
+      ...TOOL_RESET_PATCH,
+      planeTool: {
+        base: saved?.base ?? { position: it.position, rotation: it.rotation },
+        rot: saved?.rot ?? { x: 0, y: 0, z: 0 },
+        offset: saved?.offset ?? 0,
+        editEntryId: entryId,
+      },
+    });
+  },
   // Mirror / circular / rectangular patterns all act on whole objects, so they
   // lock the selection widget to Object mode while active.
   startPattern3d: (v) =>
@@ -50,12 +110,52 @@ export const createUiConstructToolsSlice = (set) => ({
         ? { pattern3dTool: { ...state.pattern3dTool, ...partial } }
         : {},
     ),
-  cancelPattern3d: () =>
+  cancelPattern3d: () => {
+    leaveEdit(get, get().pattern3dTool);
     set({
       pattern3dTool: null,
       circularAxisPick: false,
       selectionOverride: null,
-    }),
+    });
+  },
+  // A circular or rectangular pattern reopens Pattern3dDialog, a mirror
+  // MirrorDialog, each seeded from the step's recipe.
+  beginPatternEdit: (entryId) => {
+    const inst = openOnStepBefore(get, entryId, (i) =>
+      ["circular", "rectangular", "mirror"].includes(
+        recipeOf(i)?.kind === "pattern3d" && recipeOf(i).patternType,
+      ),
+    );
+    if (!inst) return;
+    const r = inst.item.regenerator;
+    if (r.patternType === "mirror") {
+      set({
+        ...TOOL_RESET_PATCH,
+        mirror3dTool: {
+          editEntryId: entryId,
+          objectIds: [r.sourceId],
+          planeId: r.planeId,
+        },
+        selectionOverride: ["object"],
+        selectedId: r.sourceId,
+        selectedIds: [r.sourceId],
+      });
+      return;
+    }
+    set({
+      ...TOOL_RESET_PATCH,
+      pattern3dTool: {
+        editEntryId: entryId,
+        recipe: r,
+        patternType: r.patternType,
+        sourceId: r.sourceId,
+        ...(r.patternType === "circular" && {
+          axis: { origin: r.axisOrigin, dir: r.axisDir },
+        }),
+      },
+      selectionOverride: ["object"],
+    });
+  },
   setCircularAxisPick: (v) => set({ circularAxisPick: !!v }),
   startMirror3d: (seed) =>
     set({
@@ -63,7 +163,10 @@ export const createUiConstructToolsSlice = (set) => ({
       mirror3dTool: seed || {},
       selectionOverride: ["object"],
     }),
-  cancelMirror3d: () => set({ mirror3dTool: null, selectionOverride: null }),
+  cancelMirror3d: () => {
+    leaveEdit(get, get().mirror3dTool);
+    set({ mirror3dTool: null, selectionOverride: null });
+  },
 
   startBooleanTool: (operation) =>
     set({
@@ -72,13 +175,44 @@ export const createUiConstructToolsSlice = (set) => ({
       selectionOverride: ["object"],
       additiveObjectPick: true,
     }),
-  cancelBooleanTool: () =>
+  cancelBooleanTool: () => {
+    leaveEdit(get, get().booleanTool);
     set({
       booleanTool: null,
       selectionOverride: null,
       additiveObjectPick: false,
       booleanCutIds: [],
-    }),
+    });
+  },
+  // The inputs come selected, target first, as the dialog seeds from them.
+  beginBooleanEdit: (entryId) => {
+    const inst = openOnStepBefore(
+      get,
+      entryId,
+      (i) => recipeOf(i)?.kind === "boolean",
+    );
+    if (!inst) return;
+    const r = inst.item.regenerator;
+    set({
+      ...TOOL_RESET_PATCH,
+      booleanTool: {
+        operation: r.op,
+        editEntryId: entryId,
+        inputIds: r.inputIds,
+      },
+      selectionOverride: ["object"],
+      additiveObjectPick: true,
+      selectedId: r.inputIds[0],
+      selectedIds: [...r.inputIds],
+    });
+  },
+  // An Edit can change the operation; `inputIds` carries the picks across.
+  setBooleanOperation: (operation, inputIds) =>
+    set((state) =>
+      state.booleanTool
+        ? { booleanTool: { ...state.booleanTool, operation, inputIds } }
+        : {},
+    ),
   setAdditiveObjectPick: (v) => set({ additiveObjectPick: !!v }),
   setBooleanCutIds: (ids) => set({ booleanCutIds: [...ids] }),
   startProjectTool: () =>
@@ -107,8 +241,36 @@ export const createUiConstructToolsSlice = (set) => ({
     set((state) =>
       state.splitTool ? { splitTool: { ...state.splitTool, ...partial } } : {},
     ),
-  cancelSplit3d: () =>
-    set({ splitTool: null, splitPick: null, toolError: null }),
+  cancelSplit3d: () => {
+    leaveEdit(get, get().splitTool);
+    set({ splitTool: null, splitPick: null, toolError: null });
+  },
+  // Only a plane cut has a recipe to edit; separating a union's pieces has
+  // nothing to change.
+  beginSplitEdit: (entryId) => {
+    const inst = openOnStepBefore(
+      get,
+      entryId,
+      (i) =>
+        i?.type === "createGroup" &&
+        i.items?.[0]?.regenerator?.kind === "split",
+    );
+    if (!inst) return;
+    const r = inst.items[0].regenerator;
+    const source = get().items.find((i) => i.id === r.sourceId);
+    set({
+      ...TOOL_RESET_PATCH,
+      splitTool: {
+        editEntryId: entryId,
+        objectId: r.sourceId,
+        objectName: source?.name ?? null,
+        cutFrame: r.plane,
+        cutLabel: "as before",
+        consumed: [r.sourceId],
+      },
+      splitPick: null,
+    });
+  },
   setSplitPick: (v) => set({ splitPick: v || null }),
 
   startPointToPointTool: () =>

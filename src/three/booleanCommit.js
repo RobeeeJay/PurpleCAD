@@ -53,3 +53,51 @@ export async function commitBoolean(ordered, operation, { keepTools } = {}) {
     .consumeItems((keepTools ? [target] : ordered).map((i) => i.id));
   return id;
 }
+
+// The timeline Edit of a Boolean step: re-run it on `ordered` with
+// `operation` and rewrite the step in place, keeping its body's id so later
+// steps build on the edited result.  An input it no longer uses comes back;
+// a Combine that kept its tools keeps them.  Returns the body's id, or null
+// when the Boolean produced nothing.
+export async function updateBoolean(entryId, ordered, operation) {
+  const printPrecision = activePrecision();
+  const result = await withCommitGuard(() =>
+    performCsg({
+      selectedItems: ordered,
+      operation,
+      printPrecision,
+      allItems: useStore.getState().items,
+    }),
+  );
+  if (!result?.geometryData?.positions?.length) return null;
+  const s = useStore.getState();
+  const entry = s.history.find((h) => h.id === entryId);
+  const old = entry.instruction.item;
+  const oldInputs = old.regenerator.inputIds;
+  const hidden = new Set(entry.hiddenIds || []);
+  const keptTools =
+    oldInputs.length > 1 && oldInputs.slice(1).every((id) => !hidden.has(id));
+  const target = ordered[0];
+  s.updateCreatedEntry(entryId, {
+    item: {
+      position: result.position,
+      geometryData: result.geometryData,
+      regenerator: {
+        kind: "boolean",
+        op: operation,
+        inputIds: ordered.map((i) => i.id),
+        originalCenter: result.position,
+        regeneratedAt: printPrecision,
+      },
+      // Named and coloured after the body it replaces, as when it was made;
+      // a rename is kept unless that body is a different one now.
+      ...(target.id !== oldInputs[0] && {
+        name: target.name,
+        material: target.material,
+      }),
+    },
+    consumes: (keptTools ? [target] : ordered).map((i) => i.id),
+    consumed: oldInputs,
+  });
+  return old.id;
+}

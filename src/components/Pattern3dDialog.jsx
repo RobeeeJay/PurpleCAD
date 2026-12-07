@@ -27,7 +27,8 @@ const SOLID_TYPES = [
 // Parameters for a circular or rectangular 3D pattern, with a live preview.
 // Circular tiles `count` copies over `angle` about the plane's normal axis;
 // rectangular tiles a countX×countY grid along the world X/Y axes.  Confirm adds
-// a pattern3d regenerator item that tracks the source.
+// a pattern3d regenerator item that tracks the source; a timeline Edit opens
+// with the step's recipe (`tool.recipe`) and updates that step instead.
 const Pattern3dDialog = () => {
   const tool = useStore((s) => s.pattern3dTool);
   const cancelPattern3d = useStore((s) => s.cancelPattern3d);
@@ -39,10 +40,12 @@ const Pattern3dDialog = () => {
   const items = useStore((s) => s.items);
   const variables = useStore((s) => s.variables);
   const addItem = useStore((s) => s.addItem);
+  const updateCreatedEntry = useStore((s) => s.updateCreatedEntry);
   const printPrecision = useStore(activePrecision);
 
   const open = !!tool;
   const circular = tool?.patternType === "circular";
+  const editing = tool?.editEntryId != null;
 
   // Object-pick phase: true while a click in the view should choose the source
   // object to pattern.  Auto-armed when the tool opens with nothing picked.
@@ -76,7 +79,9 @@ const Pattern3dDialog = () => {
   const [dz, setDz] = useState("50");
 
   useEffect(() => {
-    if (open) {
+    if (!open) return;
+    const r = tool.recipe;
+    if (!r) {
       setCount("4");
       setAngle("360");
       setAxialOffset("0");
@@ -86,8 +91,24 @@ const Pattern3dDialog = () => {
       setDy("50");
       setCountZ("1");
       setDz("50");
+      return;
     }
-  }, [open]);
+    // The recipe is stored as build() makes it: radians, scene units, and the
+    // grid in the internal frame.  Rounded so a stored 2*pi reads as 360.
+    const show = (v) => String(Number(v.toFixed(9)));
+    if (r.patternType === "circular") {
+      setCount(String(r.count));
+      setAngle(show((r.angleRad * 180) / Math.PI));
+      setAxialOffset(show((r.axialOffset ?? 0) * MM_PER_UNIT));
+      return;
+    }
+    setCountX(String(r.countX));
+    setDx(show(r.dx * MM_PER_UNIT));
+    setCountY(String(r.countZ));
+    setDy(show(-r.dz * MM_PER_UNIT));
+    setCountZ(String(r.countY));
+    setDz(show(r.dy * MM_PER_UNIT));
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const countV = evalValue(count, variables);
   const angleV = evalValue(angle, variables);
@@ -263,21 +284,36 @@ const Pattern3dDialog = () => {
       return;
     }
     const source = items.find((i) => i.id === tool.sourceId);
+    const name = `${circular ? "Circular" : "Grid"} of ${source?.name ?? "object"}`;
+    const regenerator = {
+      ...args.regenerator,
+      centerOffset: result.centerOffset,
+      regeneratedAt: printPrecision,
+    };
+    if (editing) {
+      updateCreatedEntry(tool.editEntryId, {
+        item: {
+          position: result.position,
+          geometryData: result.geometryData,
+          regenerator,
+          // A rename is kept unless the pattern now repeats something else.
+          ...(tool.sourceId !== tool.recipe.sourceId && { name }),
+        },
+      });
+      close();
+      return;
+    }
     const id = maxItemId(useStore.getState().history) + 1;
     addItem({
       id,
-      name: `${circular ? "Circular" : "Grid"} of ${source?.name ?? "object"}`,
+      name,
       type: "csg",
       children: [],
       position: result.position,
       rotation: { x: 0, y: 0, z: 0 },
       scale: { x: 1, y: 1, z: 1 },
       geometryData: result.geometryData,
-      regenerator: {
-        ...args.regenerator,
-        centerOffset: result.centerOffset,
-        regeneratedAt: printPrecision,
-      },
+      regenerator,
     });
     useStore.getState().selectItem?.(id);
     close();
@@ -304,7 +340,7 @@ const Pattern3dDialog = () => {
       <div className="sketch-placement-hint">
         {pickSource
           ? "Click the object to pattern in the view"
-          : `Set the ${circular ? "circular" : "rectangular"} pattern options, then Confirm`}{" "}
+          : `${editing ? "Change" : "Set"} the ${circular ? "circular" : "rectangular"} pattern options, then ${editing ? "Update" : "Create"}`}{" "}
         · Esc to cancel
       </div>
       <div className="sketch-distance-input-overlay" style={BAR_STYLE}>
@@ -421,10 +457,16 @@ const Pattern3dDialog = () => {
           type="button"
           onClick={confirm}
           disabled={!valid}
-          data-tooltip={valid ? "Create the pattern" : "Enter valid values"}
+          data-tooltip={
+            !valid
+              ? "Enter valid values"
+              : editing
+                ? "Update the pattern"
+                : "Create the pattern"
+          }
           style={barBtn(true, !valid)}
         >
-          Create
+          {editing ? "Update" : "Create"}
         </button>
       </div>
     </>

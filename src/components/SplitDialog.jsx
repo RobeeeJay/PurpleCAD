@@ -10,7 +10,9 @@ import { maxItemId } from "../store/internals.js";
 // Split dialog: a guided flow with no pre-selection.  Pick the object to split,
 // then pick the cut — a Plane/sketch or any solid face (its plane).  Confirm
 // slices the object into two separate objects and hides the original.  The
-// active "Select …" button decides what a viewport click picks.
+// active "Select …" button decides what a viewport click picks.  A timeline
+// Edit reopens it with the step's object and cut, and re-cuts that step's two
+// pieces in place.
 const SplitDialog = () => {
   const splitTool = useStore((s) => s.splitTool);
   const splitPick = useStore((s) => s.splitPick);
@@ -18,6 +20,7 @@ const SplitDialog = () => {
   const cancelSplit3d = useStore((s) => s.cancelSplit3d);
   const items = useStore((s) => s.items);
   const splitIntoParts = useStore((s) => s.splitIntoParts);
+  const updateCreatedEntry = useStore((s) => s.updateCreatedEntry);
   const setToolError = useStore((s) => s.setToolError);
   const printPrecision = useStore(activePrecision);
 
@@ -29,7 +32,8 @@ const SplitDialog = () => {
   useEscapeKey(open, close);
   if (!open) return null;
 
-  const { objectId, objectName, cutFrame, cutLabel } = splitTool;
+  const { objectId, objectName, cutFrame, cutLabel, editEntryId } = splitTool;
+  const editing = editEntryId != null;
   const valid = objectId != null && !!cutFrame;
 
   const confirm = async () => {
@@ -94,8 +98,27 @@ const SplitDialog = () => {
       ...recipe(i === 0 ? "a" : "b", p.position),
       ...(bodyMaterial && { material: bodyMaterial }),
     });
+    const parts = [part(result.partA, 0), part(result.partB, 1)];
+    if (editing) {
+      // The pieces keep their ids, so later steps build on the re-cut ones,
+      // and their names unless the body cut is a different one now.  A
+      // mesh-fallback cut has no recipe, so the old one must not stay.
+      const sameBody = objectId === splitTool.consumed[0];
+      updateCreatedEntry(editEntryId, {
+        items: parts.map(({ id, name, ...p }) => ({
+          ...p,
+          regenerator: p.regenerator,
+          ...(!sameBody && { name }),
+        })),
+        splitFrom: target.id,
+        consumes: [target.id],
+        consumed: splitTool.consumed,
+      });
+      close();
+      return;
+    }
     // One "Split" step: both halves, with the original hidden from it on.
-    splitIntoParts(target.id, [part(result.partA, 0), part(result.partB, 1)]);
+    splitIntoParts(target.id, parts);
     close();
   };
 
@@ -134,10 +157,16 @@ const SplitDialog = () => {
           type="button"
           onClick={confirm}
           disabled={!valid}
-          data-tooltip={valid ? "Split the object" : "Pick an object and a cut"}
+          data-tooltip={
+            !valid
+              ? "Pick an object and a cut"
+              : editing
+                ? "Update the split"
+                : "Split the object"
+          }
           style={barBtn(true, !valid)}
         >
-          Split
+          {editing ? "Update" : "Split"}
         </button>
       </div>
       <ToolErrorLine />

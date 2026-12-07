@@ -1318,6 +1318,15 @@ re-opens the SAME UI — never a create-only flow.
   seeded from the frozen recipe, plus **Retarget** where a source can be
   re-picked. Editing updates the entry IN PLACE (`updateHoleEntry`,
   `updatePushPullParams`, `retarget*Entry`) — no new timeline step.
+- **A step that MAKES bodies edits the same way** (pattern, mirror, Boolean,
+  plane-cut Split, Plane): `begin*Edit` (uiConstructToolsSlice) opens the
+  dialog on the step BEFORE, seeded from the recipe, and Update calls
+  `updateCreatedEntry`, which keeps every body's id so later steps still name
+  it. A step that consumes its inputs passes `consumes` and `consumed`: an
+  input no longer used comes back from that step on, a new one is hidden. A
+  Plane keeps the base and adjustments it was made from (`planeInputs`), or
+  the Edit could only start from where it ended up. Sketches drawn on a plane
+  copy its frame, so moving the plane does not move them.
 - **Sketch-value edits mirror this too.** A dimension / offset / chamfer size
   opens the shared distance-input overlay (`SketchOverlays.jsx`); double-clicking
   the committed constraint re-opens the same input seeded from its stored value,
