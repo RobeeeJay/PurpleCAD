@@ -196,6 +196,41 @@ describe("planFromProbe", () => {
     );
   });
 
+  // A dimension Fusion reports with no parameter has nothing to hold the
+  // sketch to.  Reading its value anyway threw, and the whole import failed
+  // before its first step.
+  it("leaves out a dimension that has no value, rather than failing", () => {
+    const probe = read("fusion-block-probe.json");
+    const sk = probe.timeline[0].entity;
+    sk.dimensions = [
+      {
+        type: "adsk::fusion::SketchOffsetDimension",
+        isDriving: true,
+        line: {
+          type: "adsk::fusion::SketchLine",
+          entityToken: sk.curves[0].token,
+        },
+        entityTwo: {
+          type: "adsk::fusion::SketchLine",
+          entityToken: sk.curves[2].token,
+        },
+        parameter: null,
+      },
+    ];
+    const plan = planFromProbe(probe);
+    expect(
+      plan.steps[0].constraints,
+      JSON.stringify(plan.steps[0].constraints),
+    ).toEqual(
+      expect.not.arrayContaining([
+        expect.objectContaining({ type: "pointLineDistance" }),
+      ]),
+    );
+    expect(plan.report.join("\n")).toMatch(
+      /Sketch1: .*left out: OffsetDimension x1/,
+    );
+  });
+
   // Fusion's symmetry constraint pairs single points; PurpleCAD's mirror
   // copies whole shapes.  A line and an arc held symmetric end for end about
   // a centre line become mirror copies.  Both copies run the other way from

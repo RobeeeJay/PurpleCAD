@@ -235,6 +235,12 @@ export function mapConstraints(
     const k = kind(d.type);
     let mapped = null;
     if (d.isDriving === false) continue;
+    // Fusion can report a driving dimension with no parameter (the edging
+    // stake has two); there is no value to hold, so it goes in the count.
+    if (!d.parameter) {
+      drop(d);
+      continue;
+    }
     if (k === "SketchLinearDimension") {
       const a = point(d.entityOne);
       const b = point(d.entityTwo);
