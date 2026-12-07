@@ -780,6 +780,19 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   spread out. And measure its results with an adaptive volume
   (`shapeVolume(id, eps)`): the default integration read a ruled result
   0.5 mm3 off a fine mesh, which looked like a construction error for an hour.
+- **A chamfer or fillet exactly as wide as a flat face beside its edge takes
+  that face whole, and OCC refuses it** -- MakeChamfer and MakeFillet have to
+  leave some of every face. Fusion does it routinely: the Glow Worm holder
+  chamfers its 5 mm overhang lips by 5 mm (wall to lip edge, so they print
+  without support) and rounds its 4 mm base plate by 4 mm. When both refuse,
+  `BevelThroughFace` (occ_bevel.cc) builds the piece itself -- the triangle,
+  or the square less a quarter disc, between the edge, the taken face's far
+  edge and the line `d` across the other face -- and fuses it on at an inside
+  corner or cuts it away at an outside one. Each edge's piece runs its whole
+  length, so rounds meeting at a sharp corner come out mitred, as Fusion's
+  do (`bevelThroughFace.test.js` checks the corner's volume to 1e-6).
+  Straight edges between flat faces only, and a fillet's taken face must end
+  square to the edge; anything else is still refused.
 - **A hook placed after a component's early `return null` blanks the whole
   app.** The chamfer dialog's bevel-limit `useMemo` went below its "tool
   closed" return; opening the tool added a hook, React threw, and six e2e
