@@ -1676,4 +1676,43 @@ describe("curves that end on or cross other curves", () => {
     const t = Math.PI / 2; // the cap's angle at (0, -1): chord of length 2
     expectRegion(shapes, Math.PI / 2 - (R * R * (t - Math.sin(t))) / 2);
   });
+
+  // A Fusion spline imports as beziers, and the label cog's end on circles'
+  // rims; nothing divided a curve where a bezier ended on it, so its lobes
+  // had no region.  The arch below runs from (-a, y0) to (a, y0) with both
+  // control points h above its ends: x' = 12 a t(1-t) and y - y0 =
+  // 3 h t(1-t), so it encloses 36 a h / 30 = 1.2 a h with its chord.
+  const arch = (y0, a = 0.6, h = 1) => ({
+    type: "bezier",
+    p0: { x: -a, y: y0 },
+    p1: { x: -a, y: y0 + h },
+    p2: { x: a, y: y0 + h },
+    p3: { x: a, y: y0 },
+  });
+  const archArea = 1.2 * 0.6 * 1;
+  const capOverChord = () => {
+    const t = 2 * Math.asin(0.6);
+    return (t - Math.sin(t)) / 2;
+  };
+
+  it("a bezier ending on a circle divides the circle", () => {
+    // The arch's ends sit on a unit circle at y = 0.8; the region is the arch
+    // less the circle's cap above that chord.
+    const shapes = [{ type: "circle", cx: 0, cy: 0, r: 1 }, arch(0.8)];
+    expectRegion(shapes, archArea - capOverChord());
+  });
+
+  it("a bezier ending on an arc divides the arc", () => {
+    const shapes = [
+      { type: "arc", cx: 0, cy: 0, r: 1, startAngle: 0, endAngle: Math.PI },
+      { type: "line", x1: -1, y1: 0, x2: 1, y2: 0 },
+      arch(0.8),
+    ];
+    expectRegion(shapes, archArea - capOverChord());
+  });
+
+  it("a bezier ending partway along a line divides the line", () => {
+    const shapes = [{ type: "line", x1: -2, y1: 0, x2: 2, y2: 0 }, arch(0)];
+    expectRegion(shapes, archArea);
+  });
 });

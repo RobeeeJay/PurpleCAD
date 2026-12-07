@@ -1481,7 +1481,11 @@ sources are picked) that reuses the creation UI.
   line divides the line as a T. Until then arcs were never divided at all and
   a line ending exactly on a circle didn't divide it, so a Fusion medal's hook
   (a leg crossing an arc over a hole) had no region; the import's area-only
-  match then extruded the hole as a disc instead. And a loop inside
+  match then extruded the hole as a disc instead. A BEZIER ending on a
+  line, circle or arc divides it too (`bezierEndsOn`): a Fusion spline
+  imports as beziers, and the label cog's end on circles' rims, so its lobes
+  had no region. A bezier is never divided itself -- a curve ending or
+  crossing partway along one still makes no region. And a loop inside
   another is its HOLE only when strictly inside: the parts either side of
   such a line touch the outline they tile, and as holes they left the outer
   loop a region of no area that OCC built into a broken prism -- fused with

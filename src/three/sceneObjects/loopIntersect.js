@@ -100,6 +100,34 @@ export function roundOnRound(a, b, eps) {
   return out;
 }
 
+// Where a bezier's ends (`p0`, `p3`) land partway along a line or a circle or
+// arc, which then divides there: a line at `t` (a T, as in lineEndsOnLine), a
+// round at `angle`.  A Fusion spline imports as beziers whose ends sit on a
+// circle's rim (the label cog's lobes), and undivided the circle closed no
+// loop with them.  The bezier itself is never divided.
+export function bezierEndsOn(bezier, target, eps) {
+  const out = [];
+  const ends = [bezier.p0, bezier.p3];
+  if (target.type !== "line") {
+    for (const { x, y } of ends)
+      if (onCurve(target, x, y, eps))
+        out.push({ angle: angleOn(target, x, y, eps), x, y });
+    return out;
+  }
+  const dx = target.x2 - target.x1,
+    dy = target.y2 - target.y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-12) return out;
+  for (const { x, y } of ends) {
+    const t = ((x - target.x1) * dx + (y - target.y1) * dy) / (len * len);
+    if (t * len <= eps || (1 - t) * len <= eps) continue;
+    if (Math.abs((x - target.x1) * dy - (y - target.y1) * dx) / len > eps)
+      continue;
+    out.push({ t, x: target.x1 + t * dx, y: target.y1 + t * dy });
+  }
+  return out;
+}
+
 export function uniqueSortedNums(arr, eps) {
   const s = [...arr].sort((a, b) => a - b);
   return s.filter((v, i) => i === 0 || v - s[i - 1] > eps);
