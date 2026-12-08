@@ -11,6 +11,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { execFileSync } from "node:child_process";
 import { contentFrom, toolName, toolsFrom } from "../../../mcp/tools.mjs";
+import { budget } from "../../testBudget.js";
 
 const require = createRequire(import.meta.url);
 const { startApiServer } = require("../../../electron/apiServer.cjs");
@@ -19,7 +20,9 @@ const SHIM = fileURLToPath(
 );
 
 // Spawning node and the SDK takes a second or two, against vitest's 5s.
-const SPAWN_TIMEOUT = 30_000;
+// Scaled like the OCC tests: building and spawning the bundle took the Intel
+// Mac release job past a flat 30 s.
+const SPAWN_TIMEOUT = budget(30_000);
 
 const cleanups = [];
 afterEach(async () => {
