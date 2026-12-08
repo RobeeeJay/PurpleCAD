@@ -161,6 +161,7 @@ This note said the cause was "not yet found", and then that it "fits OCC orderin
 OCC 8 hashes a shape by the address of its `TShape` (`std::hash<TopoDS_Shape>` in `TopoDS_Shape.hxx`), so walking a map of shapes visits them in an order set by where they happen to sit in memory, and the offset code (`BRepOffset_MakeOffset`) walks such maps. The shell is the one op that shows it:
 
 - Recording every OCC call of a counterbore-lid recalc through the bridge and replaying each four times, on fresh copies of its input read from the same BREP text, gave byte-identical results for all 94 extrudes, 166 transforms, 19 Booleans, 11 tessellations and 5 fillets. Only the 2 shells differed. Push/pull and the emboss path (circle-sketch-move, emboss-shift) were identical too, and so was a draft on a holed block.
+- The other ops that run on OCC's offset code were replayed later, eight times each on fresh copies: push/pull of a top and a side together (the case that offsets faces with `BRepOffset_MakeOffset`, as the shell does), pushed in and pulled out, a full round of a ring's top and a thread groove. Each gave one mesh. I checked that the push/pulls and the round really changed the body (16.00 to 16.62 and 15.42; 1.00531 to 0.98374) rather than handing back their input, and `shell.test.js` keeps the first two as guards; made to differ by 1e-6 a build, the guard reports 8 meshes from 8.
 - Shelling one input object over and over gave the same result every time; shelling fresh copies of it didn't. So what changed was the input's addresses, not its content or its order.
 - The fillets downstream depend only on their input's order: the same BREP text always filleted the same way, but the four runs' differently ordered shells gave the lid's fillet three different meshes, 3825 or 3831 floats.
 
@@ -195,5 +196,4 @@ An earlier draft of this section, never committed, said circle-sketch-move's fir
 
 ## Future Work
 
-- **Other ops built on OCC's offset code.** The shell is the only one found to vary, but only the ops in five test documents and a few synthetic bodies were replayed. An op that does vary would show up as the guard failing on its rebuilt step.
 - **Remembering results by signature.** With input signatures in place, a step's solid could be cached under its signature rather than its entry id. Undo, redo and setting a value back would then find the old result instead of rebuilding it. That's a bigger change to `solidCache.js` and isn't needed for the rule itself.

@@ -559,8 +559,9 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   shell's faces by centroid and area (`InFixedFaceOrder`, occ_modify.cc).
   To test an op, replay it on FRESH copies of one input (`shapeFromBrep` of
   the same text): repeating it on the same object is always repeatable and
-  proves nothing. Booleans, fillets, chamfers, extrudes, push/pull, draft
-  and tessellation were replayed and don't vary (`shell.test.js`,
+  proves nothing. Booleans, fillets, chamfers, extrudes, push/pull (also of
+  faces offset together), draft, full round, thread and tessellation were
+  replayed and don't vary (`shell.test.js`,
   `docs/dependency-recalc-plan.md`).
 - OCC 8.0.0 removed `TopTools_ListIteratorOfListOfShape.hxx`. Iterate
   `TopTools_ListOfShape` (an `NCollection_List`) with a range-based `for` loop
