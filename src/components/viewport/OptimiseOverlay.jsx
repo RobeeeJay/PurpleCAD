@@ -207,11 +207,15 @@ export default function OptimiseOverlay() {
       )}
       {result && !running && (
         <button
-          data-tooltip="Keep the optimised shape as a new body, leaving the original as it was"
+          data-tooltip={
+            tool.editEntryId != null
+              ? "Replace the body this step made with the optimised shape"
+              : "Keep the optimised shape as a new body, leaving the original as it was"
+          }
           style={barBtn(true)}
           onClick={apply}
         >
-          Apply (
+          {tool.editEntryId != null ? "Update" : "Apply"} (
           {Math.round((result.keptElements / result.designElements) * 100)}%
           kept)
         </button>
@@ -229,7 +233,11 @@ export default function OptimiseOverlay() {
         Reset picks
       </button>
       <button
-        data-tooltip="Close without keeping the result"
+        data-tooltip={
+          tool.editEntryId != null
+            ? "Close and leave the step as it was"
+            : "Close without keeping the result"
+        }
         style={barBtn(false)}
         onClick={cancel}
       >

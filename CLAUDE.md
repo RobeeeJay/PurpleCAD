@@ -1272,6 +1272,16 @@ Established landmines (each was a real bug — extend this list, never shrink it
   load (`backfillSplitRecipes`: the plane both pieces have a face in, facing
   each other, checked to separate them). Mesh-fallback splits get none
   (`splitResolution.test.js`).
+- **A combined body's `originalCenter` must follow its anchor on every
+  recalc.** `performCsg` makes the mesh local to its FIRST input's brush
+  position, and the recalc stored that as the body's `position` -- but left
+  `regenerator.originalCenter`, by which `buildItemShapeLocal` localises the
+  OCC rebuild, at its value from creation. Move the first input (a sketch
+  edit moving a fused extrude's first prism) and the drawn body was right
+  while the rebuilt one was shifted whole by the move, so the next chamfer,
+  shell or boolean worked on a body that wasn't where it was drawn.
+  `regenerateItems.js` now stores the new anchor for `boolean`,
+  `extrudeUnion` and `extrudeCut` (`extrudeUnion.test.js`).
 - **Frozen sources nest — NEVER let dense meshes ride the chain.** Each op's
   `regenerator.source` snapshot contains the prior item INCLUDING its
   `geometryData` and ITS nested source… stacking ops on one body stores
@@ -1331,6 +1341,26 @@ re-opens the SAME UI — never a create-only flow.
   seeded from the frozen recipe, plus **Retarget** where a source can be
   re-picked. Editing updates the entry IN PLACE (`updateHoleEntry`,
   `updatePushPullParams`, `retarget*Entry`) — no new timeline step.
+- **A step that MAKES bodies edits the same way** (pattern, mirror, Boolean,
+  plane-cut Split, Plane, generative design): `begin*Edit`
+  (uiConstructToolsSlice; `beginOptimiseEdit` in stressSlice) opens the
+  dialog on the step BEFORE, seeded from the recipe, and Update calls
+  `updateCreatedEntry`, which keeps every body's id so later steps still name
+  it. A step that consumes its inputs passes `consumes` and `consumed`: an
+  input no longer used comes back from that step on, a new one is hidden. A
+  Plane keeps the base and adjustments it was made from (`planeInputs`), or
+  the Edit could only start from where it ended up.
+  **Sketches on an edited Plane move with it** (`carrySketchesWithPlane`,
+  `planeSketches.js`). This note used to say they did not, which was the
+  behaviour, not a rule: a sketch clicked onto a plane keeps a COPY of the
+  frame (it only records the plane as `hostSolidId`), and so does everything
+  made from it -- an extrude's frame, a fused extrude's prisms in
+  `extrudeDefs`, an emboss's profiles, and every frozen `source` snapshot of
+  them. The Plane Edit gives each of those copies the plane's own rigid move,
+  and moves later `transform` steps of the sketch and its extrudes (absolute
+  poses, which would otherwise put a body back). A step built on such an
+  extrude needs nothing more: its snapshot moved, and the recalc re-anchors
+  its position (`planeSketches.test.js`, shells and a fused boss included).
 - **Sketch-value edits mirror this too.** A dimension / offset / chamfer size
   opens the shared distance-input overlay (`SketchOverlays.jsx`); double-clicking
   the committed constraint re-opens the same input seeded from its stored value,

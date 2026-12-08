@@ -1,5 +1,6 @@
 // Timeline entry EDITS: re-open a committed step (chamfer, push/pull, shell,
-// hole, emboss, texture, draft, revolve, pipe, loft) and update it IN PLACE
+// hole, emboss, texture, draft, revolve, pipe, loft, and the steps that make
+// bodies: pattern, mirror, boolean, split, plane) and update it IN PLACE
 // rather than appending a new step — the create+edit symmetry every output-
 // producing tool follows.  Each of these rewrites the entry, relinks the
 // source chain and forward-invalidates, so a later step never keeps building
@@ -11,7 +12,10 @@ import {
   saveTimeline,
   withUndo,
   commitEntryEdit,
+  hideIdsFrom,
+  showIdsFrom,
 } from "./internals.js";
+import { carrySketchesWithPlane } from "../three/planeSketches.js";
 // Change a committed step's parameters from its timeline Edit: mark the
 // regenerator dirty and clear its geometry so the regen orchestrator rebuilds
 // it, then relink so later steps build on the edited result.  Shared by the
@@ -52,6 +56,76 @@ function withEditedParams(state, entryId, kind, params) {
     withUndo(state),
   );
 }
+
+// Rewrite the bodies a CREATE or createGroup step makes, in place: each keeps
+// its id, so later steps that name it build on the edited body.  `item`
+// merges onto a create's item, `items` onto a group's by position.  A step
+// that consumes its inputs (a Boolean, a Split) passes `consumes`, the ids it
+// hides now, and `consumed`, the ones it used before: an input it no longer
+// uses comes back from this step on, a new one is hidden from it on.  `land`
+// shows the edited step afterwards, for the edits that open on the step
+// before it.
+function withEditedCreate(state, entryId, kind, patch, land) {
+  const idx = state.history.findIndex((h) => h.id === entryId);
+  const entry = state.history[idx];
+  const inst = entry?.instruction;
+  if (!entry || !kind(inst)) return {};
+  const merge = (old, p) => ({ ...old, ...p, id: old.id });
+  const instruction = patch.items
+    ? {
+        ...inst,
+        items: inst.items.map((it, k) => merge(it, patch.items[k])),
+        ...(patch.splitFrom != null && { splitFrom: patch.splitFrom }),
+      }
+    : { ...inst, item: merge(inst.item, patch.item) };
+  let newHistory = state.history.map((h, i) =>
+    i === idx ? { ...h, instruction } : h,
+  );
+  // A plane's sketches, and the bodies made from them, go where it goes.
+  if (inst.item?.type === "plane")
+    newHistory = carrySketchesWithPlane(state.history, newHistory, idx);
+  if (patch.consumes) {
+    const hiddenBefore = new Set(state.history[idx - 1]?.hiddenIds || []);
+    const hiddenHere = new Set(entry.hiddenIds || []);
+    const freed = (patch.consumed || []).filter(
+      (id) =>
+        hiddenHere.has(id) &&
+        !hiddenBefore.has(id) &&
+        !patch.consumes.includes(id),
+    );
+    newHistory = showIdsFrom(newHistory, idx, freed);
+    newHistory = hideIdsFrom(newHistory, idx, patch.consumes);
+  }
+  // Editing an upstream op must re-point downstream sources (an emboss on a
+  // chamfer rebuilds against the edited chamfer, not its stale snapshot).
+  const relinked = commitEntryEdit(newHistory, entryId);
+  // null = the tip, matching restoreToHistory's convention.
+  const newActive = land
+    ? idx === relinked.length - 1
+      ? null
+      : entryId
+    : state.activeHistoryId;
+  const activeIdx =
+    newActive != null
+      ? relinked.findIndex((h) => h.id === newActive)
+      : relinked.length - 1;
+  const items = replayUpTo(
+    relinked,
+    activeIdx !== -1 ? activeIdx : relinked.length - 1,
+  );
+  saveTimeline(relinked, newActive);
+  return Object.assign(
+    {
+      items,
+      history: withOrphanFlags(relinked),
+      activeHistoryId: newActive,
+    },
+    withUndo(state),
+  );
+}
+
+const createdWith = (regenKind) => (inst) =>
+  inst?.type === "create" && inst.item?.regenerator?.kind === regenKind;
 
 export const createHistoryEntryEditsSlice = (set) => ({
   // Update the amount / angleRad on an existing chamfer-or-fillet history
@@ -406,92 +480,49 @@ export const createHistoryEntryEditsSlice = (set) => ({
   // used by the sweep retarget confirm.  `patches` carries the new regenerator,
   // geometryData and position to merge onto the CREATE entry's item.
   retargetRevolveEntry: (entryId, patches) =>
-    set((state) => {
-      const newHistory = state.history.map((entry) => {
-        if (entry.id !== entryId) return entry;
-        const inst = entry.instruction;
-        if (inst?.type !== "create") return entry;
-        if (inst.item?.regenerator?.kind !== "revolve") return entry;
-        return {
-          ...entry,
-          instruction: { ...inst, item: { ...inst.item, ...patches } },
-        };
-      });
-      // Editing an upstream op must re-point downstream sources (an emboss on a
-      // chamfer rebuilds against the edited chamfer, not its stale snapshot).
-      const relinked = commitEntryEdit(newHistory, entryId);
-      const activeIdx =
-        state.activeHistoryId != null
-          ? relinked.findIndex((h) => h.id === state.activeHistoryId)
-          : relinked.length - 1;
-      const items = replayUpTo(
-        relinked,
-        activeIdx !== -1 ? activeIdx : relinked.length - 1,
-      );
-      saveTimeline(relinked, state.activeHistoryId);
-      return Object.assign(
-        { items, history: withOrphanFlags(relinked) },
-        withUndo(state),
-      );
-    }),
+    set((state) =>
+      withEditedCreate(
+        state,
+        entryId,
+        createdWith("revolve"),
+        { item: patches },
+        false,
+      ),
+    ),
   // Pipe and loft are CREATE entries like revolve, but with no editable
   // parameters — only re-picking their inputs.  Mirrors retargetRevolveEntry.
   retargetPipeEntry: (entryId, patches) =>
-    set((state) => {
-      const newHistory = state.history.map((entry) => {
-        if (entry.id !== entryId) return entry;
-        const inst = entry.instruction;
-        if (inst?.type !== "create") return entry;
-        if (inst.item?.regenerator?.kind !== "pipe") return entry;
-        return {
-          ...entry,
-          instruction: { ...inst, item: { ...inst.item, ...patches } },
-        };
-      });
-      // Editing an upstream op must re-point downstream sources (an emboss on a
-      // chamfer rebuilds against the edited chamfer, not its stale snapshot).
-      const relinked = commitEntryEdit(newHistory, entryId);
-      const activeIdx =
-        state.activeHistoryId != null
-          ? relinked.findIndex((h) => h.id === state.activeHistoryId)
-          : relinked.length - 1;
-      const items = replayUpTo(
-        relinked,
-        activeIdx !== -1 ? activeIdx : relinked.length - 1,
-      );
-      saveTimeline(relinked, state.activeHistoryId);
-      return Object.assign(
-        { items, history: withOrphanFlags(relinked) },
-        withUndo(state),
-      );
-    }),
+    set((state) =>
+      withEditedCreate(
+        state,
+        entryId,
+        createdWith("pipe"),
+        { item: patches },
+        false,
+      ),
+    ),
   retargetLoftEntry: (entryId, patches) =>
-    set((state) => {
-      const newHistory = state.history.map((entry) => {
-        if (entry.id !== entryId) return entry;
-        const inst = entry.instruction;
-        if (inst?.type !== "create") return entry;
-        if (inst.item?.regenerator?.kind !== "loft") return entry;
-        return {
-          ...entry,
-          instruction: { ...inst, item: { ...inst.item, ...patches } },
-        };
-      });
-      // Editing an upstream op must re-point downstream sources (an emboss on a
-      // chamfer rebuilds against the edited chamfer, not its stale snapshot).
-      const relinked = commitEntryEdit(newHistory, entryId);
-      const activeIdx =
-        state.activeHistoryId != null
-          ? relinked.findIndex((h) => h.id === state.activeHistoryId)
-          : relinked.length - 1;
-      const items = replayUpTo(
-        relinked,
-        activeIdx !== -1 ? activeIdx : relinked.length - 1,
-      );
-      saveTimeline(relinked, state.activeHistoryId);
-      return Object.assign(
-        { items, history: withOrphanFlags(relinked) },
-        withUndo(state),
-      );
-    }),
+    set((state) =>
+      withEditedCreate(
+        state,
+        entryId,
+        createdWith("loft"),
+        { item: patches },
+        false,
+      ),
+    ),
+  // The timeline Edit of a step that makes bodies: a pattern or mirror, a
+  // Boolean, a plane-cut Split, a Plane.  Each dialog opens on the step
+  // before (begin*Edit in uiConstructToolsSlice) and hands back the rebuilt
+  // bodies; see withEditedCreate for `patch`.
+  updateCreatedEntry: (entryId, patch) =>
+    set((state) =>
+      withEditedCreate(
+        state,
+        entryId,
+        (inst) => inst?.type === (patch.items ? "createGroup" : "create"),
+        patch,
+        true,
+      ),
+    ),
 });

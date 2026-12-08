@@ -25,7 +25,8 @@ const isPlane = (item) => item && PLANE_TYPES.includes(item.type);
 // 3D view / objects list, then confirm.  Each mirrored object becomes a
 // regenerator clone that tracks its source.  Object/plane picking reuses the
 // normal viewport selection — the active "Select …" button decides whether a
-// click captures objects or the plane.
+// click captures objects or the plane.  A timeline Edit reopens it on one
+// mirror step: its one object and its plane, updated in place.
 const MirrorDialog = () => {
   const mirror3dTool = useStore((s) => s.mirror3dTool);
   const cancelMirror3d = useStore((s) => s.cancelMirror3d);
@@ -33,32 +34,42 @@ const MirrorDialog = () => {
   const setSelection = useStore((s) => s.setSelection);
   const items = useStore((s) => s.items);
   const addItem = useStore((s) => s.addItem);
+  const updateCreatedEntry = useStore((s) => s.updateCreatedEntry);
   const printPrecision = useStore(activePrecision);
 
   const open = !!mirror3dTool;
+  const editing = mirror3dTool?.editEntryId != null;
+  // A mirror step makes one body, so an Edit holds one object: the last
+  // picked replaces it.
+  const objectsFrom = (ids) => (editing ? ids.slice(-1) : ids);
 
   const [objectIds, setObjectIds] = useState([]);
   const [planeId, setPlaneId] = useState(null);
   // Which set the next viewport click contributes to.
   const [pick, setPick] = useState("objects");
 
-  // Seed from the current selection when the dialog opens.
+  // Seed from the current selection when the dialog opens -- an Edit's from
+  // its step, whose object comes selected.
   useEffect(() => {
     if (!open) return;
     const sel = useStore.getState().selectedIds;
     const its = useStore.getState().items;
     const find = (id) => its.find((i) => i.id === id);
-    setObjectIds(sel.filter((id) => isSolid(find(id))));
-    setPlaneId(sel.find((id) => isPlane(find(id))) ?? null);
+    setObjectIds(objectsFrom(sel.filter((id) => isSolid(find(id)))));
+    setPlaneId(
+      editing
+        ? mirror3dTool.planeId
+        : (sel.find((id) => isPlane(find(id))) ?? null),
+    );
     setPick("objects");
-  }, [open]);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Capture viewport selection changes into whichever set is being picked.
   useEffect(() => {
     if (!open) return;
     const find = (id) => items.find((i) => i.id === id);
     if (pick === "objects") {
-      setObjectIds(selectedIds.filter((id) => isSolid(find(id))));
+      setObjectIds(objectsFrom(selectedIds.filter((id) => isSolid(find(id)))));
     } else if (pick === "plane") {
       const pl = selectedIds.find((id) => isPlane(find(id)));
       if (pl != null) setPlaneId(pl);
@@ -152,6 +163,30 @@ const MirrorDialog = () => {
       alert("Mirror produced nothing.");
       return;
     }
+    if (editing) {
+      const [{ sourceId, result }] = results;
+      const source = items.find((i) => i.id === sourceId);
+      updateCreatedEntry(mirror3dTool.editEntryId, {
+        item: {
+          position: result.position,
+          geometryData: result.geometryData,
+          regenerator: {
+            kind: "pattern3d",
+            patternType: "mirror",
+            sourceId,
+            planeId,
+            centerOffset: result.centerOffset,
+            regeneratedAt: printPrecision,
+          },
+          // A rename is kept unless it now mirrors something else.
+          ...(sourceId !== mirror3dTool.objectIds[0] && {
+            name: `Mirror of ${source?.name ?? "object"}`,
+          }),
+        },
+      });
+      close();
+      return;
+    }
     let lastId = null;
     for (const { sourceId, result } of results) {
       const source = items.find((i) => i.id === sourceId);
@@ -191,8 +226,10 @@ const MirrorDialog = () => {
   return (
     <>
       <div className="sketch-placement-hint">
-        Click objects / a plane in the view (shift-click to add) · the lit
-        button is what your clicks pick · Esc to cancel
+        {editing
+          ? "Click an object or a plane in the view to change it"
+          : "Click objects / a plane in the view (shift-click to add)"}{" "}
+        · the lit button is what your clicks pick · Esc to cancel
       </div>
       <div className="sketch-distance-input-overlay" style={BAR_STYLE}>
         <button
@@ -224,11 +261,15 @@ const MirrorDialog = () => {
           onClick={confirm}
           disabled={!valid}
           data-tooltip={
-            valid ? "Create the mirror" : "Pick objects and a plane"
+            !valid
+              ? "Pick objects and a plane"
+              : editing
+                ? "Update the mirror"
+                : "Create the mirror"
           }
           style={barBtn(true, !valid)}
         >
-          Confirm
+          {editing ? "Update" : "Confirm"}
         </button>
       </div>
     </>

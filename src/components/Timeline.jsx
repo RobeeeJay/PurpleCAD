@@ -121,6 +121,46 @@ const loftInfo = (entry) => {
   return { itemId: inst.item.id };
 };
 
+// Steps that make bodies from a recipe a dialog can reopen: a pattern or
+// mirror, a Boolean, a plane-cut Split, a Plane.  Each names the store action
+// that opens its Edit and what the button says.
+const createdEditInfo = (entry) => {
+  const inst = entry?.instruction;
+  const r = inst?.type === "create" ? inst.item?.regenerator : null;
+  if (
+    r?.kind === "pattern3d" &&
+    ["circular", "rectangular", "mirror"].includes(r.patternType)
+  )
+    return {
+      begin: "beginPatternEdit",
+      tooltip:
+        r.patternType === "mirror"
+          ? "Edit mirror — object / plane"
+          : "Edit pattern — object / count / spacing",
+    };
+  if (r?.kind === "boolean")
+    return {
+      begin: "beginBooleanEdit",
+      tooltip: "Edit Boolean — operation / objects",
+    };
+  if (inst?.type === "create" && inst.item?.type === "plane")
+    return {
+      begin: "beginPlaneEdit",
+      tooltip: "Edit plane — base / rotation / offset",
+    };
+  if (
+    inst?.type === "createGroup" &&
+    inst.items?.[0]?.regenerator?.kind === "split"
+  )
+    return { begin: "beginSplitEdit", tooltip: "Edit split — object / cut" };
+  if (inst?.type === "create" && inst.item?.optimisedFrom)
+    return {
+      begin: "beginOptimiseEdit",
+      tooltip: "Edit generative design — faces / force / budget",
+    };
+  return null;
+};
+
 // A chamfer/fillet/push-pull whose regen couldn't rebuild after the geometry
 // changed (the selected edge/face vanished or OCC rejected it).  The step keeps
 // its stale mesh and is flagged bad until the user retargets / re-applies it.
@@ -709,6 +749,18 @@ const Timeline = () => {
                   }}
                 >
                   <SvgIcon name="retarget-loft" size={14} />
+                </button>
+              )}
+              {createdEditInfo(entry) && (
+                <button
+                  className="timeline-action-btn"
+                  data-tooltip={createdEditInfo(entry).tooltip}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    useStore.getState()[createdEditInfo(entry).begin](entry.id);
+                  }}
+                >
+                  <EditIcon />
                 </button>
               )}
               {canDelete(index) && (

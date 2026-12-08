@@ -3,7 +3,7 @@ import { useStore } from "../store";
 import { useEscapeKey, useDebouncedPreview } from "./inputs.jsx";
 import { BAR_STYLE, barBtn, pickBtn } from "./viewport/overlayBar.js";
 import { performCsg } from "../three/occClient.js";
-import { commitBoolean } from "../three/booleanCommit.js";
+import { commitBoolean, updateBoolean } from "../three/booleanCommit.js";
 import { openMeshNotice } from "../three/importWeld.js";
 import { activePrecision } from "../three/resolution.js";
 
@@ -37,7 +37,9 @@ const OP_LABELS = {
 // Boolean dialog (Union / Difference / Intersection): pick the primary object(s)
 // — and, for a Difference, the cutting objects — by clicking in the 3D view /
 // objects list, then confirm.  Object picking reuses the normal viewport
-// selection; the lit "Select …" button decides which set a click feeds.
+// selection; the lit "Select …" button decides which set a click feeds.  A
+// timeline Edit reopens it on the step's inputs, with the operation
+// switchable, and rewrites that step.
 const BooleanDialog = () => {
   const booleanTool = useStore((s) => s.booleanTool);
   const cancelBooleanTool = useStore((s) => s.cancelBooleanTool);
@@ -45,11 +47,13 @@ const BooleanDialog = () => {
   const setSelection = useStore((s) => s.setSelection);
   const setAdditiveObjectPick = useStore((s) => s.setAdditiveObjectPick);
   const setBooleanCutIds = useStore((s) => s.setBooleanCutIds);
+  const setBooleanOperation = useStore((s) => s.setBooleanOperation);
   const items = useStore((s) => s.items);
   const printPrecision = useStore(activePrecision);
 
   const operation = booleanTool?.operation ?? "union";
   const open = !!booleanTool;
+  const editing = booleanTool?.editEntryId != null;
   const hasSecondary = !!OP_LABELS[operation].secondary;
 
   const [primaryIds, setPrimaryIds] = useState([]);
@@ -59,8 +63,18 @@ const BooleanDialog = () => {
 
   // Seed the primary set from the current selection when the dialog opens, and
   // start with the primary button lit (pre-selected when nothing is picked).
+  // An Edit seeds from its inputs, target first, and splits them afresh when
+  // the operation changes.
   useEffect(() => {
     if (!open) return;
+    if (editing) {
+      const ids = booleanTool.inputIds;
+      setPrimaryIds(hasSecondary ? ids.slice(0, 1) : ids);
+      setSecondaryIds(hasSecondary ? ids.slice(1) : []);
+      setSelection(ids);
+      setPick("primary");
+      return;
+    }
     const sel = useStore.getState().selectedIds;
     const its = useStore.getState().items;
     const solids = sel.filter((id) => isSolid(its.find((i) => i.id === id)));
@@ -206,7 +220,9 @@ const BooleanDialog = () => {
       // against this dialog's own debounced preview cancelling it: a slow
       // fuse (a swept handle onto a spun cup) once landed a 0-triangle body
       // that way, with no error anywhere.
-      const id = await commitBoolean(ordered, operation);
+      const id = editing
+        ? await updateBoolean(booleanTool.editEntryId, ordered, operation)
+        : await commitBoolean(ordered, operation);
       if (id == null) {
         useStore.getState().showNotification(`${opLabel} produced nothing.`);
         return;
@@ -233,6 +249,27 @@ const BooleanDialog = () => {
         remove) · the lit button is what your clicks pick · Esc to cancel
       </div>
       <div className="sketch-distance-input-overlay" style={BAR_STYLE}>
+        {editing &&
+          Object.entries(OP_NAME).map(([op, label]) => (
+            <button
+              key={op}
+              type="button"
+              style={pickBtn(op === operation)}
+              onClick={() =>
+                op !== operation &&
+                setBooleanOperation(op, [...primaryIds, ...secondaryIds])
+              }
+              data-tooltip={`Make this Boolean ${
+                op === "union"
+                  ? "a Union"
+                  : op === "difference"
+                    ? "a Cut"
+                    : "an Intersection"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         <button
           type="button"
           style={pickBtn(pick === "primary")}
@@ -271,14 +308,14 @@ const BooleanDialog = () => {
           disabled={!valid}
           data-tooltip={
             valid
-              ? `Apply ${OP_NAME[operation]}`
+              ? `${editing ? "Update" : "Apply"} ${OP_NAME[operation]}`
               : hasSecondary
                 ? "Pick an object to cut and at least one cutting object"
                 : "Pick at least two objects"
           }
           style={barBtn(true, !valid)}
         >
-          Confirm
+          {editing ? "Update" : "Confirm"}
         </button>
       </div>
     </>

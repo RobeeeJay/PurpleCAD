@@ -1,0 +1,121 @@
+# Recalculating Only What an Edit Reaches
+
+Change the depth of one extrude near the top of a timeline, and the recalc rebuilds every geometry step after it. That includes the chamfer on a completely different body, the texture on the lid, and the Split of an imported STL that took four seconds the first time and takes four seconds again. Not one of those steps reads the extrude you changed. Reordering is worse: drag a step one place up past a step it has nothing to do with, and everything after it rebuilds, although the two could have swapped without anything changing at all.
+
+This note asks whether the timeline could rebuild only the steps an edit actually reaches. It's done by following the dependencies each step already names, a per-entry dependency graph. It measures what that would save on real documents and checks the rule against a real recalc. It ends with a recommendation. Nothing here is implemented yet.
+
+## How It Works Today
+
+Every timeline entry carries a `dirty` flag, and the recalc (`regenerateOrchestrator.js#runRecalcPass`) rebuilds a geometry step when it is dirty. It reuses the step's cached result when it isn't (`entryCacheValid`). Only steps that cost OCC time count as geometry steps here: a Boolean, a fused or cut extrude, a Split, and any modify step that carries a regenerator (chamfer, shell, emboss, texture and the rest). A plain extrude or a primitive is drawn by the scene and costs nothing to "rebuild".
+
+The flag is set by forward invalidation: an edit marks its entry and every entry after it.
+
+- `invalidateEdit` (internals.js) dirties from `firstChangedIndex`, the first entry the edit rewrote.
+- `commitEntryEdit` dirties from the entry after a timeline Edit.
+- `reorderHistory` and `deleteHistoryEntry` dirty from the first index the move or delete touched.
+- `setVariables` dirties from `firstEntryNaming`, the first entry whose strings name a changed variable (or one computed from it).
+
+Two things already keep this from being as bad as it sounds. The recalc only runs up to the step you're looking at, the JIT bound, so steps after it wait until you go there. And a body deleted before anything reads it is skipped (`unseenBeforeDelete`). The invalidation itself is still "everything after this point", though. A `firstChangedIndex` rather than a "mark everything" was the last round of this (see `dirtyFromStep.test.js`); a dependency rule is the next.
+
+## Basic Design: Follow the Ids
+
+A step only ever builds on something it names. The timeline doesn't hold live references; it holds ids. An extrude names its sketch (`profile.sketchId`), and a fused extrude names one per prism (`extrudeDefs[].profile.sketchId`) plus its hosts (`inputIds`). A Boolean names its inputs, and a pattern or mirror its `sourceId` and `planeId`. A Split's pieces name their `sourceId`. A modify step names the body it changes (`itemId`). An emboss names the sketches of its `profiles`. A variable is named in a formula string. And every step writes the ids it creates or changes.
+
+So "does step B depend on step A?" has a mechanical answer, and the whole graph falls out of one forward pass. Here is the rule as the measurements below ran it:
+
+```js
+// reads(e): every id under a key ending "Id"/"Ids" (except id, parentId,
+//   hostSolidId), plus the body a modify/transform/delete acts on, plus the
+//   variables its strings name.
+// writes(e): the ids it creates (create, createGroup) or changes (modify,
+//   transform, delete).
+const tainted = new Set();
+for (let j = first; j < history.length; j++) {
+  if (isRoot(j) || reads(j).some((id) => tainted.has(id))) {
+    markDirty(j);
+    for (const id of writes(j)) tainted.add(id);
+  }
+}
+```
+
+An edited entry is a root. It taints what it writes, and any later step that reads a tainted id rebuilds and taints what *it* writes. A step on the same body as a root is caught by the same rule, since a modify reads the body it changes. `hostSolidId` is left out on purpose: a sketch placed on a face takes a copy of the frame, and the host id is only used when an extrude is made, to pick the body to cut or join, which is then stored as that extrude's `inputIds`. The plane case, where the copy *should* follow, is handled by rewriting the sketch's entry when the plane is edited (`carrySketchesWithPlane`). That makes the sketch a root in its own right.
+
+### Reorders, Inserts and Deletes
+
+An edit has an obvious root. A reorder doesn't: nothing was "changed", only moved. The general version is an input signature per step: the step's own instruction, plus, for each id it reads, which entry last wrote that id before it. A step needs rebuilding exactly when its signature differs between the old order and the new. That covers insert and delete in the same breath. Two steps that share no ids can swap without either signature changing, so the swap rebuilds nothing. Two that do share an id rebuild, along with everything downstream of them. The measurements below use the simpler check for an adjacent swap (do the two steps touch a common id?), which gives the same answer for that case.
+
+## What It Would Save
+
+So is it worth it? I ran the rule over 37 documents: the 27 in `test-files/` and the 10 part documents the e2e suite saves (`test-results/parts/`, from the run on this branch). Fusion imports weren't included, since those files are private. For every create, group or modify step I counted the geometry steps each rule would rebuild, assuming you're viewing the tip. I did the same for every adjacent pair swapped, and for every variable changed.
+
+Over all 37 documents:
+
+| Change | Possible | Steps rebuilt today | By dependency | Saving |
+|---|---|---|---|---|
+| Edit a step | 247 edits | 817 | 555 | 32% |
+| Swap two adjacent steps | 264 swaps | 922 | 396 | 57% |
+| Change a variable | 114 changes | 48 | 44 | 8% |
+
+The saving isn't spread evenly. **24 of the 37 documents save nothing on an edit**: they are one body built up step by step, and every later step really does depend on the edit. The chess pieces, the vase, the medal and most of the emboss and chamfer repro files are like that. All of the gain is in documents with several bodies that are built separately and combined or left apart. Reorders are the bigger win: 122 of the 264 swaps touch nothing in common and would rebuild nothing at all. Variables gain little because `firstEntryNaming` already starts at the first step that names the variable.
+
+### In Time
+
+Step counts treat a 13 ms chamfer and a 4 s Split the same, so I also timed every geometry step in a forced recalc of the eleven documents where the rule makes a difference. That was vitest, forked, on the arm64 Mac, OCC 8.0.2, two runs each, with the rows' "today" and "by dependency" columns being the average over every possible edit or swap in that document:
+
+| Document | Full recalc | Per edit, today | Per edit, by dependency | Per swap, today | Per swap, by dependency | Swaps that rebuild nothing |
+|---|---|---|---|---|---|---|
+| chamfer-fail | 8.2 s | 4.9 s | 2.7 s | 4.6 s | 1.6 s | 5 of 13 |
+| multisystem2 | 8.3 s | 4.1 s | 1.4 s | 4.1 s | 0.6 s | 11 of 13 |
+| oom-crash | 5.4 s | 5.0 s | 1.5 s | 5.4 s | 0.7 s | 18 of 24 |
+| recalc-overload | 8.7 s | 3.8 s | 2.1 s | 4.0 s | 1.3 s | 7 of 18 |
+| slow-updates-after-move | 5.9 s | 5.3 s | 1.4 s | 5.1 s | 0.5 s | 22 of 29 |
+| trophy | 1.8 s | 1.4 s | 1.4 s | 1.5 s | 0.5 s | 7 of 12 |
+| pi3-lid-counterbore | 0.5 s | 0.4 s | 0.2 s | 0.4 s | 0.1 s | 12 of 19 |
+| pi3-base-fillet | 0.3 s | 0.2 s | 0.1 s | 0.2 s | 0.1 s | 8 of 16 |
+| pi3-lid-shell | 0.1 s | 0.07 s | 0.04 s | 0.07 s | 0.02 s | 10 of 16 |
+| project-box | 36 ms | 33 ms | 19 ms | 34 ms | 7 ms | 7 of 10 |
+| circle-sketch-move | 67 ms | 52 ms | 50 ms | 58 ms | 48 ms | 1 of 7 |
+
+Summed over those eleven documents, an average edit goes from 25.3 s of rebuilding to 10.8 s, and an average swap from 25.5 s to 5.4 s. In the documents with an imported mesh, the expensive steps are the Split of the import and the cut or texture on it. The dependency rule mostly stops paying for those when you edit something else.
+
+**These times are each step's FASTER reading of the two runs, not an average.** The two runs did not agree. In five documents a step took between 108 s and 940 s in one run and 2 to 7 s in the other: the import's Split and the cut on it in multisystem2 and chamfer-fail, the cut in recalc-overload, a texture in oom-crash and slow-updates-after-move. Three of those documents had such a step in BOTH runs, just not the same step. Averaging those in would have made every saving look enormous and meant nothing. It's the same kind of swing CLAUDE.md records for `timeline-walk.spec.js` (15.5 minutes against 15 s, same code), and the cause is not yet found. These runs were overnight, which may matter (untested). The step counts above don't have this problem, since they come from the documents and not the clock.
+
+## Checking It Misses Nothing
+
+A rule that rebuilds too much is merely slow. A rule that rebuilds too little leaves a step showing geometry from before the edit, which is the bug class CLAUDE.md spends most of its length on. So the rule needs checking against a real recalc, not just against itself.
+
+The probe loaded each document into the real store, ran a forced recalc and recorded every step's result (an order-free checksum of the mesh, plus the body's position). Then it moved every shape of one sketch 0.37 along the sketch's x, ran a forced recalc again, and listed the steps whose result changed. Every step that changed must be in the rule's set. Only edits where the rule would skip something were tried: 15 sketch edits across six documents (circle-sketch-move, the three Pi 3 case files, project-box, trophy), each run twice.
+
+**No step outside the rule's set changed, in any of the 30 runs.** Some steps inside the set didn't change either (32 in all). That's expected, since a step that depends on the sketch can still come out the same, or fail and keep its old mesh.
+
+What that does NOT cover:
+
+- **Only sketch edits were run.** Feature parameter edits, reorders, deletes and variable changes were analysed statically and not checked against a recalc.
+- **The queen and the rook couldn't be measured.** Their saved documents don't rebuild under vitest: the revolve, whose profile edge lies exactly on its axis, is refused with "the axis may cross the profile". The app reopens both fine in the e2e suite. Not yet found why; it smells like the vitest OCC path and the Electron bridge disagreeing, which CLAUDE.md warns about.
+- **Implicit reads.** The rule only sees dependencies that are written down as ids or variable names. I checked the obvious suspects: a sketch's host (a copy of the frame), projected sketch shapes (copied into the sketch), and a cut's target (stored as `inputIds` when the cut is made). None reads anything live by another route. But "I didn't find one" is not "there isn't one".
+
+## Risks
+
+The failure mode is stale geometry with no error, which is about the worst thing this codebase can do. Three things make it manageable.
+
+The rule fails safe in one direction. An id it reads that isn't really a dependency only costs a rebuild. The only dangerous gap is a dependency with no id. A new op that reads another body without naming it would be exactly that, so the rule wants a test, not just a comment.
+
+The machinery downstream already copes with partial recalcs. The orchestrator rebuilds a dirty step and reuses a clean one today, and its source-refresh logic (`recomputedItems`) works per body, so fewer recomputed steps doesn't break it. `relinkSourceChain` still has to run on every reorder and delete, as now. The dependency rule decides what is dirty; it doesn't replace the relink.
+
+A resolution change still marks everything. That's a different kind of invalidation (every mesh is the wrong density), and the rule leaves it alone.
+
+## Recommendation
+
+Do it, starting with reorders and deletes, where it saves most (57% of steps, and nearly half of all adjacent swaps rebuild nothing). Then edits. Concretely:
+
+1. One pure helper beside `dirtyEntriesFrom` in internals.js, `dirtyDependents(history, roots, vars)`, with the reads/writes extraction above. It needs no stored graph. Deriving it is one pass over the instructions, and storing it would be one more thing to keep in step with the history.
+2. Swap it in at the call sites listed under How It Works Today. Reorder and delete use the input-signature comparison, since they have no single root.
+3. Before it ships, a vitest that does what the probe did, for every document in `test-files/` and a representative set of edits (sketch moves, a parameter edit per op kind, adjacent swaps, deletes): recalc incrementally under the new rule, recalc everything with force, and require identical results. That test is the guard against an implicit read nobody knew about. It is slow, so it belongs with the other heavy OCC tests.
+
+Single-body parts, which are most of what the e2e suite builds, will not get faster. If those are the documents that feel slow, this is the wrong lever, and the time is in the ops themselves.
+
+## Future Work
+
+- **The quarter-hour steps.** Steps that normally take seconds took up to 940 s in one of two runs, eight times across five documents. That swamps anything a smarter invalidation saves, and it's the same unexplained swing `timeline-walk` shows. It deserves its own investigation before anyone tunes the recalc on timings.
+- **Remembering results by signature.** With input signatures in place, a step's solid could be cached under its signature rather than its entry id. Undo, redo and setting a value back would then find the old result instead of rebuilding it. That's a bigger change to `solidCache.js` and isn't needed for the rule itself.
+- **The queen and the rook under vitest.** Until their revolve rebuilds there, documents with a revolve on the axis can't be in the guard test above.
