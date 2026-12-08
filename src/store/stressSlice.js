@@ -20,6 +20,7 @@ import {
   optimiseAsync,
 } from "../three/fea/topologyWorkerClient.js";
 import { maxItemId } from "./internals.js";
+import { openOnStepBefore, leaveEdit } from "./uiConstructToolsSlice.js";
 import { geometrySignature } from "../three/sceneObjects/stressDisplay.js";
 
 // Mechanical properties, which the render materials do not carry: those are
@@ -167,6 +168,32 @@ export const createStressSlice = (set, get) => ({
       optimisePreview: null,
     }),
 
+  // Reopen a generative design step from the timeline: on the step before
+  // it, where its source is still a body, with the picks and settings it ran
+  // with.  Apply then replaces the step's body in place.
+  beginOptimiseEdit: (entryId) => {
+    const inst = openOnStepBefore(
+      get,
+      entryId,
+      (i) => i?.type === "create" && i.item?.optimisedFrom,
+    );
+    if (!inst) return;
+    const { sourceId, fixtures, loadFaces, params } = inst.item.optimisedFrom;
+    set({
+      optimiseTool: {
+        phase: "fixtures",
+        itemId: sourceId,
+        fixtures,
+        loadFaces,
+        params,
+        editEntryId: entryId,
+      },
+      optimiseResult: null,
+      optimiseProgress: null,
+      optimisePreview: null,
+    });
+  },
+
   setOptimisePhase: (phase) =>
     set((s) =>
       s.optimiseTool ? { optimiseTool: { ...s.optimiseTool, phase } } : {},
@@ -206,12 +233,14 @@ export const createStressSlice = (set, get) => ({
 
   cancelOptimiseTool: () => {
     cancelOptimisation();
+    const tool = get().optimiseTool;
     set({
       optimiseTool: null,
       optimiseResult: null,
       optimiseProgress: null,
       optimisePreview: null,
     });
+    leaveEdit(get, tool);
   },
 
   // Run SIMP over the picked load case.  The design space is the body itself,
@@ -337,13 +366,7 @@ export const createStressSlice = (set, get) => ({
       const tool = state.optimiseTool;
       if (!r?.positions?.length || !tool) return {};
       const source = state.items.find((i) => i.id === tool.itemId);
-      const id = maxItemId(state.history) + 1;
-      const item = {
-        id,
-        name: `${source?.name ?? "Body"} optimised`,
-        type: "csg",
-        children: [],
-        parentId: null,
+      const body = {
         position: source?.position ?? { x: 0, y: 0, z: 0 },
         rotation: source?.rotation ?? { x: 0, y: 0, z: 0 },
         scale: source?.scale ?? { x: 1, y: 1, z: 1 },
@@ -353,6 +376,40 @@ export const createStressSlice = (set, get) => ({
           normals: null,
           indices: r.indices ? Array.from(r.indices) : null,
         },
+        // What the run was asked, so the timeline Edit can ask it again.
+        optimisedFrom: {
+          sourceId: tool.itemId,
+          fixtures: tool.fixtures,
+          loadFaces: tool.loadFaces,
+          params: tool.params,
+        },
+      };
+      if (tool.editEntryId != null) {
+        // The step keeps its body's id, and its name unless it now carves
+        // another body.  The source it used before comes back; the one it
+        // uses now is hidden from the step on, as Apply hides it.
+        const step = state.history.find((h) => h.id === tool.editEntryId);
+        const was = step?.instruction?.item?.optimisedFrom?.sourceId;
+        get().updateCreatedEntry(tool.editEntryId, {
+          item: {
+            ...body,
+            ...(was !== tool.itemId && {
+              name: `${source?.name ?? "Body"} optimised`,
+            }),
+          },
+          consumes: source ? [source.id] : [],
+          consumed: was != null ? [was] : [],
+        });
+        return { optimiseResult: null, optimiseTool: null };
+      }
+      const id = maxItemId(state.history) + 1;
+      const item = {
+        id,
+        name: `${source?.name ?? "Body"} optimised`,
+        type: "csg",
+        children: [],
+        parentId: null,
+        ...body,
       };
       get().addItem(item, "Optimised");
       // Hide the blank rather than delete it: the two occupy the same space,

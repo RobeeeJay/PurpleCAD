@@ -1,5 +1,5 @@
 // The timeline Edit of a step that makes bodies -- a pattern or mirror, a
-// Boolean, a plane-cut Split, a Plane.  It opens its dialog on the step
+// Boolean, a plane-cut Split, a Plane, a generative design.  It opens its dialog on the step
 // before, and Update rewrites the step in place: same step, same body ids,
 // later steps rebuilt, and a Boolean's or Split's hidden inputs swapped for
 // the ones it uses now.
@@ -9,6 +9,7 @@ import { create } from "zustand";
 import { replayUpTo } from "../internals.js";
 import { createHistorySlice } from "../historySlice.js";
 import { createUiConstructToolsSlice } from "../uiConstructToolsSlice.js";
+import { createStressSlice } from "../stressSlice.js";
 
 const body = (id, extra = {}) => ({
   id,
@@ -59,6 +60,7 @@ const makeStore = (history, activeHistoryId = null) =>
     redoStack: [],
     ...createHistorySlice(set),
     ...createUiConstructToolsSlice(set, get),
+    ...createStressSlice(set, get),
   }));
 
 const scene = step("h0", { type: "scene_created" });
@@ -355,3 +357,103 @@ describe("a Plane's timeline Edit", () => {
     expect(store.getState().planeTool.editEntryId).toBe(undefined);
   });
 });
+
+describe("a generative design's timeline Edit", () => {
+  const params = {
+    material: "PLA",
+    forceN: 500,
+    direction: [0, 0, -1],
+    resolution: 28,
+    volumeFraction: 0.4,
+    iterations: 25,
+  };
+  const ran = {
+    sourceId: 1,
+    fixtures: [1, 2, 3],
+    loadFaces: [4, 5, 6],
+    params,
+  };
+  // Bodies 1 and 2, and body 3 carved from body 1, which it hides.
+  const history = () => [
+    scene,
+    created("h1", body(1)),
+    created("h2", body(2)),
+    created(
+      "h3",
+      body(3, { name: "Body 1 optimised", optimisedFrom: ran }),
+      [1],
+    ),
+  ];
+  const result = (n) => ({
+    positions: Array.from({ length: n * 9 }, (_, k) => k),
+    indices: Array.from({ length: n * 3 }, (_, k) => k),
+    keptElements: 4,
+    designElements: 10,
+  });
+
+  it("opens on the step before it with the faces and settings it ran with", () => {
+    const store = makeStore(history());
+    store.getState().beginOptimiseEdit("h3");
+    const s = store.getState();
+    // Body 1 is a body again there, to be re-run or re-picked.
+    expect(s.activeHistoryId).toBe("h2");
+    expect(s.optimiseTool).toEqual({
+      phase: "fixtures",
+      itemId: 1,
+      fixtures: ran.fixtures,
+      loadFaces: ran.loadFaces,
+      params,
+      editEntryId: "h3",
+    });
+  });
+
+  it("replaces the step's body in place with the new run", () => {
+    const store = makeStore(history());
+    store.getState().beginOptimiseEdit("h3");
+    store.getState().setOptimiseParams({ volumeFraction: 0.25 });
+    useResult(store, result(5));
+    store.getState().applyOptimisation();
+    const s = store.getState();
+    expect(s.history.map((h) => h.id)).toEqual(["h0", "h1", "h2", "h3"]);
+    const item = s.history[3].instruction.item;
+    expect(item.id).toBe(3);
+    expect(item.name).toBe("Body 1 optimised");
+    expect(item.geometryData.positions.length).toBe(45);
+    expect(item.optimisedFrom.params.volumeFraction).toBe(0.25);
+    expect(s.optimiseTool).toBe(null);
+    expect(s.history[3].hiddenIds).toEqual([1]);
+  });
+
+  // Picking a face on another body starts the load case on that body: the
+  // step now carves it, so it is the one hidden, and the old one is back.
+  it("hides the new source and brings back the old one", () => {
+    const store = makeStore(history());
+    store.getState().beginOptimiseEdit("h3");
+    store
+      .getState()
+      .setOptimiseFaceSelection({ itemId: 2, faceTris: [7, 8, 9] });
+    useResult(store, result(2));
+    store.getState().applyOptimisation();
+    const step = store.getState().history[3];
+    expect(step.hiddenIds).toEqual([2]);
+    expect(step.instruction.item.optimisedFrom.sourceId).toBe(2);
+    expect(step.instruction.item.name).toBe("Body 2 optimised");
+  });
+
+  // The step is the last one, so "back on it" is the tip.
+  it("puts the user back on the step when closed", () => {
+    const store = makeStore(history());
+    store.getState().beginOptimiseEdit("h3");
+    store.getState().cancelOptimiseTool();
+    expect(store.getState().activeHistoryId).toBe(null);
+    expect(store.getState().optimiseTool).toBe(null);
+    expect(store.getState().history[3].instruction.item.optimisedFrom).toBe(
+      ran,
+    );
+  });
+});
+
+// A finished run, as runOptimisation leaves it.
+function useResult(store, r) {
+  store.setState({ optimiseResult: r });
+}

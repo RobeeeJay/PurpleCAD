@@ -1329,7 +1329,8 @@ re-opens the SAME UI — never a create-only flow.
   re-picked. Editing updates the entry IN PLACE (`updateHoleEntry`,
   `updatePushPullParams`, `retarget*Entry`) — no new timeline step.
 - **A step that MAKES bodies edits the same way** (pattern, mirror, Boolean,
-  plane-cut Split, Plane): `begin*Edit` (uiConstructToolsSlice) opens the
+  plane-cut Split, Plane, generative design): `begin*Edit`
+  (uiConstructToolsSlice; `beginOptimiseEdit` in stressSlice) opens the
   dialog on the step BEFORE, seeded from the recipe, and Update calls
   `updateCreatedEntry`, which keeps every body's id so later steps still name
   it. A step that consumes its inputs passes `consumes` and `consumed`: an

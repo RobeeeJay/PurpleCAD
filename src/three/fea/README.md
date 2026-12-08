@@ -113,6 +113,23 @@ edge "climbs without limit as the mesh is refined". That was an artefact of the
 half-voxel placement, not a singularity. Applied correctly it CONVERGES from
 below -- 170, 221, 236, 242, 255 MPa against beam theory's 288.
 
+## Keeping and Editing a Result
+
+Apply adds the shape as a new body and hides the one it was carved from, which
+stays in the tree as the design space for another run. The body records what
+the run was asked as `optimisedFrom`: the source body, both face picks and the
+settings. The timeline Edit reads that back, opening the bar on the step
+before with everything filled in, and Update replaces the step's body in
+place, keeping its id so later steps still build on it. Picking a face on a
+different body there swaps which body the step hides.
+
+A recalculation never re-runs it. A run takes minutes, and a recipe would put
+one on every resolution change, so the result is a mesh with a record rather
+than a regenerator; an upstream change to the source reaches it only when the
+step is edited and run again. The picks are the triangles that were clicked,
+so after such a change they may no longer lie on the body, and Reset picks is
+the way out. Results applied before the record existed have no Edit.
+
 ## Cost
 
 Solve time is dominated by the element count, on a Jacobi-preconditioned

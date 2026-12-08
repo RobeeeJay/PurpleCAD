@@ -153,6 +153,11 @@ const createdEditInfo = (entry) => {
     inst.items?.[0]?.regenerator?.kind === "split"
   )
     return { begin: "beginSplitEdit", tooltip: "Edit split — object / cut" };
+  if (inst?.type === "create" && inst.item?.optimisedFrom)
+    return {
+      begin: "beginOptimiseEdit",
+      tooltip: "Edit generative design — faces / force / budget",
+    };
   return null;
 };
 

@@ -10,7 +10,7 @@ import { TOOL_RESET_PATCH } from "./uiToolReset.js";
 // BEFORE it, so the view shows that step's inputs rather than the result
 // being changed.  Confirming lands back on the edited step
 // (updateCreatedEntry); returns the step's instruction, or null.
-const openOnStepBefore = (get, entryId, isKind) => {
+export const openOnStepBefore = (get, entryId, isKind) => {
   const { history, restoreToHistory } = get();
   const idx = history.findIndex((h) => h.id === entryId);
   const inst = history[idx]?.instruction;
@@ -21,7 +21,7 @@ const openOnStepBefore = (get, entryId, isKind) => {
 
 // ...and a cancel puts the user back on it.  After a confirm the timeline is
 // already there (null when it is the tip), so this does nothing.
-const leaveEdit = (get, tool) => {
+export const leaveEdit = (get, tool) => {
   const { activeHistoryId, restoreToHistory } = get();
   if (
     tool?.editEntryId != null &&

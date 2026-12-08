@@ -245,6 +245,59 @@ test.describe.serial("generative design", () => {
     expect(made.toolClosed).toBe(true);
   });
 
+  test("reopens from the timeline with its load case and updates in place", async () => {
+    test.setTimeout(600_000);
+    const step = () =>
+      page.evaluate(() => {
+        const s = window.__store.getState();
+        const h = s.history.findLast((e) => e.instruction?.item?.optimisedFrom);
+        return {
+          entryId: h.id,
+          steps: s.history.length,
+          id: h.instruction.item.id,
+          keep: h.instruction.item.optimisedFrom.params.volumeFraction,
+          verts: h.instruction.item.geometryData.positions.length / 3,
+        };
+      });
+    const before = await step();
+
+    await page.locator(tip(/^Edit generative design/)).last().click();
+    const bar = page.locator(".sketch-distance-input-overlay");
+    await expect(bar).toBeVisible();
+    // The faces and settings the run used, ready to run again.
+    await expect(bar.locator(tip(/faces that are HELD/))).not.toContainText(
+      "none",
+    );
+    await expect(bar.locator(tip(/force is applied to/))).not.toContainText(
+      "none",
+    );
+    await expect(
+      bar.locator(tip(/How much of the body's volume/)).locator("input"),
+    ).toHaveValue("40");
+
+    await page.evaluate(() =>
+      window.__store
+        .getState()
+        .setOptimiseParams({ volumeFraction: 0.3, iterations: 6 }),
+    );
+    await page.locator(tip(/^Run the optimisation/)).click();
+    await expect
+      .poll(
+        () => page.evaluate(() => !!window.__store.getState().optimiseResult),
+        { timeout: 600000 },
+      )
+      .toBe(true);
+    await page.locator(tip(/Replace the body this step made/)).click();
+    await expect(bar).toHaveCount(0);
+
+    const after = await step();
+    expect(after.steps, "no new step").toBe(before.steps);
+    expect(after.entryId).toBe(before.entryId);
+    expect(after.id).toBe(before.id);
+    expect(after.keep).toBe(0.3);
+    expect(after.verts).toBeGreaterThan(20);
+  });
+
   test("shows the shape after every step, and can stop on one", async () => {
     test.setTimeout(600_000);
     // A run is minutes at any useful detail, so the shape has to be visible
