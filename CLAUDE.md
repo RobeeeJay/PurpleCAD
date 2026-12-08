@@ -454,6 +454,11 @@ args)`.
   points occClient at the bridge (`combinedAnchor.test.js`). Confirm a
   placement finding there before building on it: a "fillet 0.136 off the Pi
   3 lid" was once written up from vitest that the app never showed.
+  The two must agree to the BIT, not to a tolerance: OCC's mesher picks
+  other triangles for a body placed 3e-14 away. csgUtils rotated an
+  extrude's centroid with THREE's quaternion `applyEuler` and the bridge by
+  matrix, and 34 of 37 steps meshed differently; both now use csgUtils'
+  `applyEulerXYZ`, and `recalcPathsAgree.test.js` compares the meshes.
 
 ## Native OCC addon (native/occ-addon)
 

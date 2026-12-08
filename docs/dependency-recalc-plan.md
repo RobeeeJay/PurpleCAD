@@ -181,6 +181,16 @@ Now the bridge brings combined bodies back by `originalCenter`, as occOps does; 
 
 Measured on circle-sketch-move and the three Pi 3 files, a forced recalc's world bounds for every step: the changed bridge matches the old bridge on every step, and so does occOps, which differed from it in nine steps before. `recalcPathsAgree.test.js` now makes that comparison on every run, with var-change-fail added: it recalculates each document through occOps, resets the modules, and recalculates it through the bridge. Without the in-process bake it fails on the Pi 3 base's cut and the union after it. `combinedAnchor.test.js` runs the move test and a load check through the bridge, using a small shim (`bridgeShim.js`) that points `occClient` at it. Restoring the old bridge fails the move test on the first op of each combined body (the result doesn't move); turning the repair off fails the load check on the lids' fillets and shells, at 0.136. The 84-change guard runs through the bridge as well (`dependencyRecalcBridge.test.js`), with the same counts. It costs another 40 s, and with the old bridge it fails on the moved bodies.
 
+### Why the Two Paths Meshed Differently
+
+With the placements agreeing, the meshes still didn't. Of the 37 steps in the five documents that build a mesh, 34 came out with the same bounds under occOps and through the bridge but different triangles. Some had the very same vertices joined into other triangles, and three, near the end of the Pi 3 base and the counterbore lid, had a few vertices more or fewer: 860 against 857, 934 against 930 and 1285 against 1273.
+
+Logging every call into the addon at full precision on both paths, for a forced recalc of circle-sketch-move, gave the same 69 calls in the same order with the same arguments, except for the positions handed to `transformShape`, which differed by at most 3e-14. Those come from `buildBrushTransform`, which places an extrude by its outline's centroid turned by the sketch's rotation. The bridge turns it with a rotation matrix (`applyEulerXYZ`); csgUtils turned it with THREE's `applyEuler`, which goes through a quaternion and rounds differently. That alone is enough: OCC's mesher picks different triangles for bodies placed 3e-14 apart.
+
+csgUtils now turns it with the bridge's arithmetic. occOps already had that function for mapping sketch points, so it moved into csgUtils and both use the one copy. The call logs then match apart from shape ids, and every step of all five documents builds the same mesh on both paths, every coordinate and every index in the same order. `recalcPathsAgree.test.js` checks the meshes now as well as the placements, and with THREE's `applyEuler` put back it fails on those 34 steps.
+
+An earlier draft of this section, never committed, said circle-sketch-move's first union was "39502 floats under occOps and 39769 through the bridge". Those were the lengths of the coordinates written out as text, not counts of floats; the union is 558 vertices on both paths.
+
 ## Future Work
 
 - **Other ops built on OCC's offset code.** The shell is the only one found to vary, but only the ops in five test documents and a few synthetic bodies were replayed. An op that does vary would show up as the guard failing on its rebuilt step.
