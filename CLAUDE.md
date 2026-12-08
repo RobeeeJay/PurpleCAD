@@ -1091,6 +1091,13 @@ Established landmines (each was a real bug — extend this list, never shrink it
   body the chain is unchanged and nothing rebuilds. When adding any new
   timeline mutation, mirror `deleteHistoryEntry`'s tail
   (`reorderRelink.test.js` is the template).
+  A relinked op, and one whose parameters were edited, carries
+  `regenerator.reanchor`, and the recalc places it from scratch: its stored
+  position was measured on the OLD source's frame (or the old result's
+  bounds), and shifting it by how far the new source "moved" shifted it by a
+  frame difference -- the Pi 3 lid's shell sat 2.3 units low after its
+  fillet was deleted, until a Recalculate, which re-anchors any step whose
+  input it rebuilt.
 - **An edit rebuilds only the steps it reaches.** A step only builds on what
   it NAMES -- ids under keys ending `Id`/`Ids` at any depth of its
   instruction (`profile.sketchId`, `inputIds`, `sourceId`, `planeId`, a
@@ -1111,8 +1118,11 @@ Established landmines (each was a real bug — extend this list, never shrink it
   naming its id would be skipped and keep stale geometry, silently.  A new op
   must name every body it reads by an `...Id` key, and
   `dependencyRecalc.test.js` checks on real documents that every step a
-  recalc skips comes out the same from a forced recalc.  A sketch's
-  `hostSolidId` is deliberately not a read (the sketch keeps a copy of the
+  recalc keeps matches a forced recalc's mesh, and every step it rebuilds
+  sits where the forced one puts it.  Not the rebuilt MESH: the counterbore
+  lid's last fillet came out as 3975 or 3978 floats from six forced recalcs
+  of one state in one process, same bounds -- OCC varies run to run there.
+  A sketch's `hostSolidId` is deliberately not a read (the sketch keeps a copy of the
   frame; a plane's sketches are moved by `carrySketchesWithPlane`), nor are a
   sketch's projected shapes (the viewport re-projects them as a sketch edit).
   Compare INSTRUCTIONS, not entries: `withOrphanFlags` copies every entry on

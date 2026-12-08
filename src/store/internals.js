@@ -149,7 +149,12 @@ export const replayUpTo = (history, upToIndex) => {
 // removed chamfer).  Walking the surviving history and re-pointing each source
 // at the live upstream state splices the deleted layer out of the whole chain
 // (nested sources included, since each source is rebuilt from the corrected
-// earlier state).  Marks the re-pointed steps dirty so the recalc rebuilds them.
+// earlier state).  Marks the re-pointed steps dirty so the recalc rebuilds them,
+// and `reanchor` so it places them afresh: an op's stored position was
+// measured against its OLD source, and a relinked source can sit in another
+// frame (a union anchored on its first prism where a fillet was centred on its
+// bounding box), so shifting by how far the source "moved" shifts by the frame
+// difference.
 export const relinkSourceChain = (history, itemId, fromIndex = 0) => {
   let acc = null; // the item's accumulated state as we walk
   let changed = false;
@@ -178,7 +183,12 @@ export const relinkSourceChain = (history, itemId, fromIndex = 0) => {
         const regen = patches.regenerator;
         const newPatches = {
           ...patches,
-          regenerator: { ...regen, source: acc, regeneratedAt: "dirty" },
+          regenerator: {
+            ...regen,
+            source: acc,
+            regeneratedAt: "dirty",
+            reanchor: true,
+          },
         };
         acc = Object.assign({}, acc, newPatches);
         changed = true;

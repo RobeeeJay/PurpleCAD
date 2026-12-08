@@ -33,7 +33,14 @@ function withEditedParams(state, entryId, kind, params) {
         ...inst,
         patches: {
           ...inst.patches,
-          regenerator: { ...r, ...params, regeneratedAt: "dirty" },
+          // A new distance or thickness moves the result's own bounding
+          // box, so its stored position no longer places it.
+          regenerator: {
+            ...r,
+            ...params,
+            regeneratedAt: "dirty",
+            reanchor: true,
+          },
           geometryData: null,
         },
       },
@@ -190,6 +197,7 @@ export const createHistoryEntryEditsSlice = (set) => ({
                 ...r,
                 ...params,
                 regeneratedAt: "dirty",
+                reanchor: true,
               },
               geometryData: null,
             },

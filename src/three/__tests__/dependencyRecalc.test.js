@@ -1,17 +1,21 @@
 // The recalc rebuilds only the steps an edit reaches (store/timelineDeps.js);
 // every other step keeps its cache.  If the rule ever misses a dependency, the
 // step it missed shows geometry from before the edit, with no error.  So each
-// kind of change is made on real documents, and every step the recalc that
-// follows did NOT rebuild must come out the same from a forced recalc of every
-// step.  The documents are the fast ones where the rule skips steps: several
-// bodies built separately (the Pi 3 case's base and lid) and a boolean chain.
+// kind of change is made on real documents, and every step must come out of
+// the recalc that follows the same as from a forced recalc of every step.  The
+// documents are the fast ones where the rule skips steps: several bodies built
+// separately (the Pi 3 case's base and lid) and a boolean chain.
 //
-// Only the skipped steps are compared.  A rebuilt step can already differ from
-// a forced rebuild, under the old every-later-step rule too, which shows the
-// same differences on these documents: a push/pull edited in
-// circle-sketch-move lands 0.03 units off, and deleting the Pi 3 lid's first
-// fillet leaves the shell on it 2.3 units from where Recalculate puts it.
-// Those are the incremental recalc's own, not the rule's.
+// The rebuilt steps are compared too, by where they are rather than by their
+// whole mesh.  They used to differ, under the old every-later-step rule as
+// well: a push/pull edited in circle-sketch-move landed 0.03 units off, and
+// deleting the Pi 3 lid's first fillet left the shell on it 2.3 units below
+// where Recalculate put it.  Both kept a position that no longer placed the
+// step (`reanchor` in regenerateOrchestrator.js).  Their meshes can't be
+// compared: with the counterbore lid's first fillet made smaller, repeated
+// forced recalcs of the SAME state in one process build its last fillet as
+// 3975 or 3978 floats, and the union after it three ways, with identical
+// bounds.  A kept step isn't rebuilt by the recalc, so its mesh must match.
 import { describe, it, expect, beforeAll } from "vitest";
 import fs from "fs";
 import { ensureOcc } from "../occ/init.js";
@@ -44,26 +48,41 @@ async function recalc(force = false) {
   return rebuilt;
 }
 
-// What a step built: an order-free checksum of each mesh (OCC's face order
-// for some ops varies from run to run), its position, and whether it failed.
-const partSig = (p) => {
+// What a step built: its position, whether it failed, and either an
+// order-free checksum of its mesh (OCC's face order for some ops varies from
+// run to run) or, for `placed` only, the mesh's bounds.
+const partSig = (p, placed) => {
   const P = p.geometryData?.positions ?? [];
-  let s = 0;
-  let q = 0;
-  for (const v of P) {
-    s += v;
-    q += v * v;
+  let mesh;
+  if (placed) {
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
+    for (let k = 0; k < P.length; k += 3)
+      for (let a = 0; a < 3; a++) {
+        lo[a] = Math.min(lo[a], P[k + a]);
+        hi[a] = Math.max(hi[a], P[k + a]);
+      }
+    mesh = P.length ? [...lo, ...hi].map((v) => v.toFixed(4)).join(",") : "";
+  } else {
+    let s = 0;
+    let q = 0;
+    for (const v of P) {
+      s += v;
+      q += v * v;
+    }
+    mesh = `${P.length}:${s.toFixed(4)}:${q.toFixed(3)}`;
   }
   const o = p.position ?? {};
   const xyz = [o.x, o.y, o.z].map((v) => (v ?? 0).toFixed(5)).join(",");
   const failed = (p.regenerator ?? {}).regenFailed ? " failed" : "";
-  return `${P.length}:${s.toFixed(4)}:${q.toFixed(3)}@${xyz}${failed}`;
+  return `${mesh}@${xyz}${failed}`;
 };
-const stepSig = (e) => {
+const stepSig = (e, placed = false) => {
   const inst = e.instruction;
-  if (inst.type === "createGroup") return inst.items.map(partSig).join("|");
-  if (inst.type === "create") return partSig(inst.item);
-  if (inst.type === "modify") return partSig(inst.patches);
+  if (inst.type === "createGroup")
+    return inst.items.map((i) => partSig(i, placed)).join("|");
+  if (inst.type === "create") return partSig(inst.item, placed);
+  if (inst.type === "modify") return partSig(inst.patches, placed);
   return inst.type;
 };
 
@@ -76,23 +95,24 @@ async function load(raw) {
   await recalc(true);
 }
 
-// Make `change` and recalc the steps it flags.  Returns the steps that recalc
-// kept whose result a full rebuild changes, and how many steps each rebuilt.
+// Make `change` and recalc the steps it flags.  Returns the steps whose result
+// a full rebuild changes, and how many steps each recalc rebuilt.
 async function compare(raw, change) {
   await load(raw);
   change();
   useStore.setState({ activeHistoryId: null });
   const rebuilt = new Set(await recalc());
-  const kept = st()
-    .history.filter((e) => !rebuilt.has(e.id))
-    .map((e) => [e, stepSig(e)]);
+  const placed = (e) => rebuilt.has(e.id);
+  const incremental = st().history.map((e) => [e, stepSig(e, placed(e))]);
   const all = await recalc(true);
-  const forced = new Map(st().history.map((e) => [e.id, stepSig(e)]));
-  const missed = kept
+  const forced = new Map(
+    st().history.map((e) => [e.id, stepSig(e, placed(e))]),
+  );
+  const missed = incremental
     .filter(([e, sig]) => forced.get(e.id) !== sig)
     .map(
       ([e, sig]) =>
-        `${e.label} ${e.id} kept ${sig}, a full rebuild gives ${forced.get(e.id)}`,
+        `${e.label} ${e.id} ${placed(e) ? "rebuilt" : "kept"} ${sig}, a full rebuild gives ${forced.get(e.id)}`,
     );
   return { missed, rebuilt: rebuilt.size, all: all.length };
 }
