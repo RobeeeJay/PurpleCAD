@@ -8,7 +8,7 @@ import {
   saveTimeline,
   withUndo,
   relinkSourceChain,
-  dirtyEntriesFrom,
+  dirtyReached,
   maxItemId,
   inheritedHiddenIds,
   hideIdsFrom,
@@ -52,12 +52,13 @@ function commitSplit(state, id, parts) {
     ...state.history.slice(insertIdx),
   ];
   // Hide the original from the split step onward so a timeline replay
-  // shows the source before, the pieces after.  Forward-invalidate later
-  // steps too (a mid-timeline split shifts the chain — see modifyItem).
-  const rawHistory = dirtyEntriesFrom(
+  // shows the source before, the pieces after.  Hiding builds nothing, so
+  // only the split itself is reached: its pieces are new, and the original
+  // is still there for any later step that names it.
+  const rawHistory = dirtyReached(
+    state.history,
     hideIdsFrom(inserted, insertIdx, [id]),
-    insertIdx,
-  );
+  ).history;
   const items = replayUpTo(rawHistory, insertIdx);
 
   saveTimeline(rawHistory, newActiveId);
@@ -172,17 +173,18 @@ export const createHistorySlice = (set) => ({
       }
       newEntry.hiddenIds = inheritedHiddenIds(state.history, insertIdx);
 
-      // The new item carries the geometry it was created with, so it stays clean;
-      // only steps AFTER a mid-timeline insert shift and need rebuilding (an
-      // append has nothing after — zero recompute).
-      const rawHistory = dirtyEntriesFrom(
+      // The new item carries the geometry it was created with, so it stays
+      // clean; a new id is named by nothing after it, so a mid-timeline insert
+      // rebuilds nothing either.
+      const rawHistory = dirtyReached(
+        state.history,
         [
           ...state.history.slice(0, insertIdx),
           newEntry,
           ...state.history.slice(insertIdx),
         ],
-        insertIdx + 1,
-      );
+        { keepClean: [newEntry.id] },
+      ).history;
       const items = replayUpTo(rawHistory, insertIdx);
 
       saveTimeline(rawHistory, newActiveId);
@@ -227,15 +229,17 @@ export const createHistorySlice = (set) => ({
       }
       newEntry.hiddenIds = inheritedHiddenIds(state.history, insertIdx);
 
-      // New group carries its created geometry — clean; only later steps rebuild.
-      const rawHistory = dirtyEntriesFrom(
+      // New group carries its created geometry — clean; only later steps
+      // that name its bodies rebuild.
+      const rawHistory = dirtyReached(
+        state.history,
         [
           ...state.history.slice(0, insertIdx),
           newEntry,
           ...state.history.slice(insertIdx),
         ],
-        insertIdx + 1,
-      );
+        { keepClean: [newEntry.id] },
+      ).history;
       const items = replayUpTo(rawHistory, insertIdx);
 
       saveTimeline(rawHistory, newActiveId);
@@ -362,19 +366,20 @@ export const createHistorySlice = (set) => ({
 
       // The new step already carries the geometry its tool just computed (the
       // same result the preview showed), so it stays CLEAN — don't recompute it.
-      // Only the steps AFTER it need work (insertIdx + 1): re-link their source
-      // chain so every later op on this item rebuilds on the newly inserted
-      // result, and forward-invalidate them.  An append has nothing after, so
-      // both are no-ops (confirm does zero recompute).
+      // Only the steps AFTER it that build on this item need work: re-link
+      // their source chain so every later op on it rebuilds on the newly
+      // inserted result, and flag them.  An append has nothing after, so both
+      // are no-ops (confirm does zero recompute).
       const inserted = [
         ...state.history.slice(0, insertIdx),
         newEntry,
         ...state.history.slice(insertIdx),
       ];
-      const rawHistory = dirtyEntriesFrom(
+      const rawHistory = dirtyReached(
+        state.history,
         relinkSourceChain(inserted, id, insertIdx + 1),
-        insertIdx + 1,
-      );
+        { keepClean: [newEntry.id] },
+      ).history;
       const items = replayUpTo(rawHistory, insertIdx);
 
       saveTimeline(rawHistory, newActiveId);
@@ -410,15 +415,13 @@ export const createHistorySlice = (set) => ({
         newActiveId = null;
       }
       newEntry.hiddenIds = inheritedHiddenIds(state.history, insertIdx);
-      // Forward invalidation for a mid-timeline insert (see modifyItem).
-      const rawHistory = dirtyEntriesFrom(
-        [
-          ...state.history.slice(0, insertIdx),
-          newEntry,
-          ...state.history.slice(insertIdx),
-        ],
-        insertIdx,
-      );
+      // A mid-timeline insert rebuilds what builds on the item (see
+      // modifyItem).
+      const rawHistory = dirtyReached(state.history, [
+        ...state.history.slice(0, insertIdx),
+        newEntry,
+        ...state.history.slice(insertIdx),
+      ]).history;
       const items = replayUpTo(rawHistory, insertIdx);
       saveTimeline(rawHistory, newActiveId);
       return Object.assign(

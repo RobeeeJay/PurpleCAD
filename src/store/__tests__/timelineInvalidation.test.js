@@ -1,9 +1,12 @@
-// Phase 0 of the JIT timeline: the store mutation actions must set per-entry
-// `dirty` flags following the spec's forward-invalidation rules —
-//   edit E          → E and every later entry dirty
-//   delete E        → every entry after the deleted one dirty
-//   insert at P      → the new entry and every later entry dirty
+// The store mutation actions set per-entry `dirty` flags on the steps a change
+// reaches (store/timelineDeps.js).  Every step here is on one body, so a step
+// reaches every later one:
+//   edit E            → every later step on the body dirty
+//   delete E          → every later step on the body dirty
+//   insert at P       → every later step on the body dirty
 //   resolution toggle → the whole timeline dirty
+// timelineDeps.test.js has the steps on other bodies that a change does not
+// reach.
 
 import { describe, it, expect } from "vitest";
 import { create } from "zustand";
@@ -70,7 +73,7 @@ const makeStore = () =>
 
 const dirty = (s) => s.getState().history.map((e) => !!e.dirty);
 
-describe("timeline forward invalidation", () => {
+describe("timeline invalidation on one body", () => {
   it("editing an entry invalidates it via its payload and dirties later entries", () => {
     const s = makeStore();
     s.getState().updateChamferParams("h2", { amount: 0.42 });
@@ -85,7 +88,7 @@ describe("timeline forward invalidation", () => {
     expect(h2.instruction.patches.geometryData).toBeNull();
   });
 
-  it("deleting an entry dirties every entry after it", () => {
+  it("deleting an entry dirties the later steps on its body", () => {
     const s = makeStore();
     s.getState().deleteHistoryEntry("h2");
     // h2 gone; the entry that followed (h3) is dirty, the base create stays clean.
@@ -124,7 +127,7 @@ describe("timeline forward invalidation", () => {
     );
   });
 
-  it("an in-place depth/dimension edit dirties the whole timeline (JIT recalc reruns regen)", () => {
+  it("an in-place depth/dimension edit dirties the step and what builds on it (JIT recalc reruns regen)", () => {
     const s = makeStore();
     // Edits that rewrite a create entry + markCsgDirty the LIVE items (extrude
     // depth, group depth, retarget, and setVariables) must ALSO dirty the history

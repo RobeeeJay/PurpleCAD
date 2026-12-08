@@ -10,14 +10,13 @@ import {
   saveTimeline,
   withUndo,
   rewriteCreatedItem,
-  dirtyEntriesFrom,
-  firstChangedIndex,
+  dirtyReached,
   invalidateEdit,
-  markCsgDirtyFrom,
+  markCsgDirtyReached,
   maxItemId,
   hideIdsFrom,
   showIdsFrom,
-  commitEntryEdit,
+  relinkAfterEntryEdit,
 } from "./internals.js";
 import {
   buildBrushTransform,
@@ -238,21 +237,19 @@ export const createHistoryExtrudeSlice = (set) => ({
         const kept = hidden.filter((id) => !oldSet.has(id));
         return { ...entry, hiddenIds: [...new Set([...kept, ...newIds])] };
       });
-      // From the first entry the retarget rewrote: nothing before it can
-      // depend on the group.
-      const from = firstChangedIndex(state.history, finalHistory);
-      const dirtied = dirtyEntriesFrom(
+      // The entries the retarget rewrote, and what builds on them.
+      const { history: dirtied, reached } = dirtyReached(
+        state.history,
         finalHistory,
-        from < 0 ? Infinity : from,
       );
       const activeIdx =
         state.activeHistoryId !== null
           ? dirtied.findIndex((h) => h.id === state.activeHistoryId)
           : dirtied.length - 1;
-      const items = markCsgDirtyFrom(
+      const items = markCsgDirtyReached(
         replayUpTo(dirtied, activeIdx),
         dirtied,
-        from,
+        reached,
       );
       saveTimeline(dirtied, state.activeHistoryId);
       return {
@@ -434,18 +431,21 @@ export const createHistoryExtrudeSlice = (set) => ({
 // Shared tail of the two Combine conversions: relink the later steps onto the
 // edited one, rebuild from it, and redisplay where the user is.
 function finishStepConversion(state, history, entryId) {
-  // From the first entry the conversion rewrote -- the converted step itself,
-  // which must rebuild -- onward; commitEntryEdit relinks the later steps.
-  const from = firstChangedIndex(state.history, history);
-  const dirtied = dirtyEntriesFrom(
-    commitEntryEdit(history, entryId),
-    from < 0 ? Infinity : from,
+  // The converted step itself carries no new geometry and must rebuild, so
+  // unlike an Edit (commitEntryEdit) it is not kept clean.
+  const { history: dirtied, reached } = dirtyReached(
+    state.history,
+    relinkAfterEntryEdit(history, entryId),
   );
   const activeIdx =
     state.activeHistoryId !== null
       ? dirtied.findIndex((h) => h.id === state.activeHistoryId)
       : dirtied.length - 1;
-  const items = markCsgDirtyFrom(replayUpTo(dirtied, activeIdx), dirtied, from);
+  const items = markCsgDirtyReached(
+    replayUpTo(dirtied, activeIdx),
+    dirtied,
+    reached,
+  );
   saveTimeline(dirtied, state.activeHistoryId);
   return {
     ...withUndo(state),

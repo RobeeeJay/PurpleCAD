@@ -3,8 +3,8 @@
 // bodies: pattern, mirror, boolean, split, plane) and update it IN PLACE
 // rather than appending a new step — the create+edit symmetry every output-
 // producing tool follows.  Each of these rewrites the entry, relinks the
-// source chain and forward-invalidates, so a later step never keeps building
-// on the pre-edit geometry.  Split out of historySlice.js.
+// source chain and flags the steps the edit reaches, so a later step never
+// keeps building on the pre-edit geometry.  Split out of historySlice.js.
 
 import {
   replayUpTo,
@@ -41,7 +41,7 @@ function withEditedParams(state, entryId, kind, params) {
   });
   // Editing an upstream op must re-point downstream sources (an emboss on a
   // chamfer rebuilds against the edited chamfer, not its stale snapshot).
-  const relinked = commitEntryEdit(newHistory, entryId);
+  const relinked = commitEntryEdit(state.history, newHistory, entryId);
   const activeIdx =
     state.activeHistoryId != null
       ? relinked.findIndex((h) => h.id === state.activeHistoryId)
@@ -98,7 +98,7 @@ function withEditedCreate(state, entryId, kind, patch, land) {
   }
   // Editing an upstream op must re-point downstream sources (an emboss on a
   // chamfer rebuilds against the edited chamfer, not its stale snapshot).
-  const relinked = commitEntryEdit(newHistory, entryId);
+  const relinked = commitEntryEdit(state.history, newHistory, entryId);
   // null = the tip, matching restoreToHistory's convention.
   const newActive = land
     ? idx === relinked.length - 1
@@ -152,7 +152,7 @@ export const createHistoryEntryEditsSlice = (set) => ({
           },
         };
       });
-      const relinked = commitEntryEdit(newHistory, entryId);
+      const relinked = commitEntryEdit(state.history, newHistory, entryId);
       // Editing views the PRE-chamfer step (beginChamferEdit) — land back on
       // the edited entry so the freshly committed result is what's on screen
       // (null = the tip, matching restoreToHistory's convention).
@@ -198,7 +198,7 @@ export const createHistoryEntryEditsSlice = (set) => ({
       });
       // Editing an upstream op must re-point downstream sources (an emboss on a
       // chamfer rebuilds against the edited chamfer, not its stale snapshot).
-      const relinked = commitEntryEdit(newHistory, entryId);
+      const relinked = commitEntryEdit(state.history, newHistory, entryId);
       const activeIdx =
         state.activeHistoryId != null
           ? relinked.findIndex((h) => h.id === state.activeHistoryId)
@@ -265,7 +265,7 @@ export const createHistoryEntryEditsSlice = (set) => ({
       });
       // Editing an upstream op must re-point downstream sources (an emboss on a
       // chamfer rebuilds against the edited chamfer, not its stale snapshot).
-      const relinked = commitEntryEdit(newHistory, entryId);
+      const relinked = commitEntryEdit(state.history, newHistory, entryId);
       const activeIdx =
         state.activeHistoryId != null
           ? relinked.findIndex((h) => h.id === state.activeHistoryId)
@@ -305,7 +305,7 @@ export const createHistoryEntryEditsSlice = (set) => ({
       });
       // Editing an upstream op must re-point downstream sources (an emboss on a
       // chamfer rebuilds against the edited chamfer, not its stale snapshot).
-      const relinked = commitEntryEdit(newHistory, entryId);
+      const relinked = commitEntryEdit(state.history, newHistory, entryId);
       // Editing views the PRE-emboss step (beginEmbossEdit) — land back on the
       // edited entry so the freshly committed result is what's on screen (null
       // = the tip, matching restoreToHistory's convention).
@@ -349,7 +349,7 @@ export const createHistoryEntryEditsSlice = (set) => ({
       });
       // Editing an upstream op must re-point downstream sources (an emboss on a
       // chamfer rebuilds against the edited chamfer, not its stale snapshot).
-      const relinked = commitEntryEdit(newHistory, entryId);
+      const relinked = commitEntryEdit(state.history, newHistory, entryId);
       // Editing views the PRE-texture step (beginTextureEdit) — land back on the
       // edited entry so the freshly committed result is what's on screen (null
       // = the tip, matching restoreToHistory's convention).
@@ -393,7 +393,7 @@ export const createHistoryEntryEditsSlice = (set) => ({
       });
       // Editing an upstream op must re-point downstream sources (an emboss on a
       // chamfer rebuilds against the edited chamfer, not its stale snapshot).
-      const relinked = commitEntryEdit(newHistory, entryId);
+      const relinked = commitEntryEdit(state.history, newHistory, entryId);
       const activeIdx =
         state.activeHistoryId != null
           ? relinked.findIndex((h) => h.id === state.activeHistoryId)
@@ -422,7 +422,7 @@ export const createHistoryEntryEditsSlice = (set) => ({
       });
       // Editing an upstream op must re-point downstream sources (an emboss on a
       // chamfer rebuilds against the edited chamfer, not its stale snapshot).
-      const relinked = commitEntryEdit(newHistory, entryId);
+      const relinked = commitEntryEdit(state.history, newHistory, entryId);
       const activeIdx =
         state.activeHistoryId != null
           ? relinked.findIndex((h) => h.id === state.activeHistoryId)
@@ -461,7 +461,7 @@ export const createHistoryEntryEditsSlice = (set) => ({
       });
       // Editing an upstream op must re-point downstream sources (an emboss on a
       // chamfer rebuilds against the edited chamfer, not its stale snapshot).
-      const relinked = commitEntryEdit(newHistory, entryId);
+      const relinked = commitEntryEdit(state.history, newHistory, entryId);
       const activeIdx =
         state.activeHistoryId != null
           ? relinked.findIndex((h) => h.id === state.activeHistoryId)

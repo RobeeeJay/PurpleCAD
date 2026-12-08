@@ -2,7 +2,7 @@
 
 Change the depth of one extrude near the top of a timeline, and the recalc rebuilds every geometry step after it. That includes the chamfer on a completely different body, the texture on the lid, and the Split of an imported STL that took four seconds the first time and takes four seconds again. Not one of those steps reads the extrude you changed. Reordering is worse: drag a step one place up past a step it has nothing to do with, and everything after it rebuilds, although the two could have swapped without anything changing at all.
 
-This note asks whether the timeline could rebuild only the steps an edit actually reaches. It's done by following the dependencies each step already names, a per-entry dependency graph. It measures what that would save on real documents and checks the rule against a real recalc. It ends with a recommendation. Nothing here is implemented yet.
+This note asks whether the timeline could rebuild only the steps an edit actually reaches. It's done by following the dependencies each step already names, a per-entry dependency graph. It measures what that would save on real documents and checks the rule against a real recalc. The recommendation at the end has since been built; [What Was Built](#what-was-built) says how, and what the guard test found on the way.
 
 ## How It Works Today
 
@@ -106,16 +106,52 @@ A resolution change still marks everything. That's a different kind of invalidat
 
 ## Recommendation
 
-Do it, starting with reorders and deletes, where it saves most (57% of steps, and nearly half of all adjacent swaps rebuild nothing). Then edits. Concretely:
-
-1. One pure helper beside `dirtyEntriesFrom` in internals.js, `dirtyDependents(history, roots, vars)`, with the reads/writes extraction above. It needs no stored graph. Deriving it is one pass over the instructions, and storing it would be one more thing to keep in step with the history.
-2. Swap it in at the call sites listed under How It Works Today. Reorder and delete use the input-signature comparison, since they have no single root.
-3. Before it ships, a vitest that does what the probe did, for every document in `test-files/` and a representative set of edits (sketch moves, a parameter edit per op kind, adjacent swaps, deletes): recalc incrementally under the new rule, recalc everything with force, and require identical results. That test is the guard against an implicit read nobody knew about. It is slow, so it belongs with the other heavy OCC tests.
+Do it, starting with reorders and deletes, where it saves most (57% of steps, and nearly half of all adjacent swaps rebuild nothing). Then edits. Concretely: one pure helper beside `dirtyEntriesFrom`, deriving the graph from the instructions on each change instead of storing it; swap it in at the call sites listed under How It Works Today, with reorder and delete using the input signatures; and, before it ships, a vitest that edits real documents, recalcs incrementally under the new rule, recalcs everything with force, and requires identical results.
 
 Single-body parts, which are most of what the e2e suite builds, will not get faster. If those are the documents that feel slow, this is the wrong lever, and the time is in the ops themselves.
 
+## What Was Built
+
+The rule lives in `src/store/timelineDeps.js`, in its own file rather than beside `dirtyEntriesFrom`, because internals.js would have gone past the 900-line ceiling. It does one thing for every kind of change: `reachedEntries(prev, next, roots)` compares the history before a change with the history after it. It matches steps by entry id, so a moved step is still the same step. A step is reached when:
+
+- its instruction is new or was rewritten;
+- an id it reads was last written, before it, by a step that is reached;
+- an id it reads was last written by a different step than before (the input signature, which is what makes reorders, inserts and deletes work without a root of their own);
+- it is one of the `roots`, which is how a variable change passes in the steps naming it.
+
+`dirtyReached` flags the reached steps, and every call site that used to dirty "from index N on" now calls it: the sketch and extrude edits through `invalidateEdit`, the timeline Edits through `commitEntryEdit` (which now takes the history from before the edit, so a step the caller rewrote beside the edited one, like a plane's sketches, counts), reorder, delete, the inserts, and variables. Undo and redo mark stale only the bodies of the steps that differ.
+
+Two details matter more than they look:
+
+- **Instructions are compared, not entries.** `withOrphanFlags` copies every entry on every store write, so entry identity carries no information. Instruction identity does: an untouched step keeps its instruction object. It is also what lets the reads be cached per instruction in a `WeakMap`, so an edit walks only the steps it rewrote.
+- **A reorder relinks only when it crosses a step on the same body.** `relinkSourceChain` rewrites every later op's source on the moved step's body, and a rewritten step is reached, so relinking unconditionally made even an independent swap rebuild the moved chamfer and everything after it. If the moved step crosses no other step that writes its body, the body's chain is the same in both orders and the relink is skipped.
+
+The guard test is `src/three/__tests__/dependencyRecalc.test.js`. For five documents in `test-files/` (circle-sketch-move, the three Pi 3 case files, var-change-fail) it makes every change of a few kinds, 84 changes in all: move each sketch, scale each chamfer, shell and push/pull parameter, delete each modify step, scale each variable, and make each adjacent swap a user could make. After each change it runs the normal recalc, then a forced one. Every step the normal recalc did not rebuild must come out the same from the forced one. It takes about 36 s. To check that it can fail, I broke the rule twice: dropping `sketchId` from the reads failed all five documents, and dropping the variable roots failed var-change-fail on its `Height` step.
+
+The guard compares only the steps the rule skipped, and that was a finding rather than a choice. The first version compared every step, and failed. It failed in the same places under the old every-later-step rule:
+
+- After a push/pull edit in circle-sketch-move, the incremental recalc puts the step 0.03 units from where a forced one does.
+- After deleting the Pi 3 lid's first fillet, it puts the shell on that body 2.3 units from where Recalculate puts it, and the steps after it follow.
+
+So a step rebuilt incrementally can already differ from a forced rebuild. That's the incremental recalc's own behaviour (which input solid it is handed, and whether it re-anchors), not anything to do with which steps it rebuilds. The new rule shows exactly those differences and no new ones. The one run of the old rule that compared every step showed one more, on the counterbore lid's last cut after a fillet edit, which the new rule no longer rebuilds.
+
+Measured over the same 84 changes. Every run gave the same counts: two runs per document under each rule, except var-change-fail under the old rule, which ran once.
+
+| Document | Changes | Steps rebuilt, old rule | Steps rebuilt, by dependency | Forced recalc |
+|---|---|---|---|---|
+| circle-sketch-move | 8 | 21 | 15 | 38 |
+| pi3-lid-shell | 20 | 82 | 17 | 158 |
+| pi3-base-fillet | 23 | 124 | 30 | 226 |
+| pi3-lid-counterbore | 27 | 158 | 36 | 293 |
+| var-change-fail | 6 | 17 | 17 | 18 |
+| **Total** | **84** | **402** | **115** | **733** |
+
+That's 71% fewer steps rebuilt over those changes, against the 32% (edits) to 57% (swaps) the static analysis predicted over 37 documents. The difference is the choice of documents: these five were picked because they're fast and the rule skips steps in them. var-change-fail is one body built step by step, and saves nothing, as predicted.
+
 ## Future Work
 
+- **The incremental recalc and a forced one disagree on some rebuilt steps** (above). Which of the two is right for the Pi 3 shell after its fillet is deleted is not yet found. A 2.3-unit jump on Recalculate is the "reverts to an earlier state" kind of bug, and deserves the same reference-first treatment.
+- **Moving a body mid-timeline invalidates nothing.** `recordTransformHistory` inserts a transform step without flagging the steps after it that build on the body, under the old rule and the new. `dirtyReached` would handle it in one line. It's left alone here because nothing measured whether a later step's re-anchoring already covers it.
 - **The quarter-hour steps.** Steps that normally take seconds took up to 940 s in one of two runs, eight times across five documents. That swamps anything a smarter invalidation saves, and it's the same unexplained swing `timeline-walk` shows. It deserves its own investigation before anyone tunes the recalc on timings.
 - **Remembering results by signature.** With input signatures in place, a step's solid could be cached under its signature rather than its entry id. Undo, redo and setting a value back would then find the old result instead of rebuilding it. That's a bigger change to `solidCache.js` and isn't needed for the rule itself.
 - **The queen and the rook under vitest.** Until their revolve rebuilds there, documents with a revolve on the axis can't be in the guard test above.

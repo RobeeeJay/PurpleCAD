@@ -1078,28 +1078,47 @@ Established landmines (each was a real bug — extend this list, never shrink it
   (tests) AND `electron/occ-bridge.cjs` (the shipped app). A green suite with an
   un-mirrored bridge is the trap that hid every bug above — see the ⚠️ note under
   "OCC execution boundary".
-- **EVERY structural timeline mutation must relink + forward-invalidate.**
+- **EVERY structural timeline mutation must relink + flag what it reaches.**
   Ops carry FROZEN source snapshots, so any change to entry ORDER — insert,
   delete, and REORDER — must run `relinkSourceChain` (re-bind each later op's
-  source to the new accumulation) AND `dirtyEntriesFrom` (rebuild from the first
-  affected index). `reorderHistory` once did neither: a chamfer moved before an
-  emboss kept the embossed body as its source (chamfer step still showed the
-  emboss) and the emboss re-stamped on its stale input (doubled relief) — steps
-  chained to the old order's GEOMETRY, not the new order's OPERATIONS. When
-  adding any new timeline mutation, mirror `deleteHistoryEntry`'s tail
+  source to the new accumulation) AND `dirtyReached(state.history, newHistory)`
+  (flag the steps the change reaches, below). `reorderHistory` once did
+  neither: a chamfer moved before an emboss kept the embossed body as its
+  source (chamfer step still showed the emboss) and the emboss re-stamped on
+  its stale input (doubled relief) — steps chained to the old order's
+  GEOMETRY, not the new order's OPERATIONS. A reorder relinks only when the
+  moved step crosses another step on the same body; past a step on another
+  body the chain is unchanged and nothing rebuilds. When adding any new
+  timeline mutation, mirror `deleteHistoryEntry`'s tail
   (`reorderRelink.test.js` is the template).
-- **An edit invalidates from the first step it reaches, never the whole
-  timeline.** A step only references what came before it, so
-  `invalidateEdit` (internals.js) marks entries dirty -- and live bodies stale
-  -- from the earliest entry the edit rewrote (`firstChangedIndex`); a
-  variable starts at the first entry naming it or a variable computed from it
-  (`firstEntryNaming`).  Only a resolution change marks everything.  The
-  extrude edits used to mark EVERY entry: editing the last extrude of
-  `recalc-overload.pcad` re-sewed its 14k-triangle import and re-ran every
-  boolean and chamfer, 11.7 s for nothing.  Sketch edits marked NO entry, so a
-  grown circle never reached the extrusion on it (`dirtyFromStep.test.js`).
-  A new edit path returns `invalidateEdit(state.history, newHistory, items)`
-  rather than `markCsgDirty` / `dirtyAllEntries`.
+- **An edit rebuilds only the steps it reaches.** A step only builds on what
+  it NAMES -- ids under keys ending `Id`/`Ids` at any depth of its
+  instruction (`profile.sketchId`, `inputIds`, `sourceId`, `planeId`, a
+  frozen source's own ids), the body a modify/transform/delete acts on, a
+  Split's `splitFrom` -- so `reachedEntries` (`store/timelineDeps.js`)
+  compares the history before and after a change: a step is reached when its
+  instruction was rewritten or is new, or when an id it reads was last written
+  by a reached step, or by a different step than before (a reorder, insert or
+  delete).  `invalidateEdit` flags those and marks the bodies they build
+  stale; a variable change passes the steps naming it (or a variable computed
+  from it) as `roots`.  Only a resolution change marks everything.  Each rule
+  before this one cost something: the extrude edits marked EVERY entry
+  (editing the last extrude of `recalc-overload.pcad` re-ran every boolean and
+  chamfer, 11.7 s for nothing), sketch edits marked NONE (a grown circle never
+  reached its extrusion, `dirtyFromStep.test.js`), and "every step from the
+  first change" rebuilt a chamfer on another body as readily as one on this.
+  The danger is the other direction: a step that reads another body WITHOUT
+  naming its id would be skipped and keep stale geometry, silently.  A new op
+  must name every body it reads by an `...Id` key, and
+  `dependencyRecalc.test.js` checks on real documents that every step a
+  recalc skips comes out the same from a forced recalc.  A sketch's
+  `hostSolidId` is deliberately not a read (the sketch keeps a copy of the
+  frame; a plane's sketches are moved by `carrySketchesWithPlane`), nor are a
+  sketch's projected shapes (the viewport re-projects them as a sketch edit).
+  Compare INSTRUCTIONS, not entries: `withOrphanFlags` copies every entry on
+  every store write, so entry identity says nothing.  A new edit path returns
+  `invalidateEdit(state.history, newHistory, items)` rather than
+  `markCsgDirty` / `dirtyAllEntries`.
 - **A relink that SWAPS the source kind changes the op's FRAME — two traps.**
   A relinked source is a different object delivering a different local frame (an
   extrude = raw local, z 0..depth; a csg = bbox-centred by its `centerOffset`),

@@ -1,4 +1,4 @@
-// An edit invalidates the timeline from the first step it reaches, never
+// An edit invalidates the steps it reaches (store/timelineDeps.js), never one
 // before it: a step only references what came before it.  The extrude edits
 // used to mark EVERY entry dirty -- editing the last extrude of
 // test-files/recalc-overload.pcad re-sewed its 14k-triangle import and re-ran
@@ -106,7 +106,7 @@ describe("an edit invalidates from the step it reaches", () => {
     );
   }, 300000);
 
-  it("a variable change starts at the first step that names it", () => {
+  it("a variable change reaches the steps that name it", () => {
     const O = { x: 0, y: 0, z: 0 };
     const square = (h) => [
       { x: -h, y: -h },
