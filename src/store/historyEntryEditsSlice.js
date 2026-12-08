@@ -15,6 +15,7 @@ import {
   hideIdsFrom,
   showIdsFrom,
 } from "./internals.js";
+import { carrySketchesWithPlane } from "../three/planeSketches.js";
 // Change a committed step's parameters from its timeline Edit: mark the
 // regenerator dirty and clear its geometry so the regen orchestrator rebuilds
 // it, then relink so later steps build on the edited result.  Shared by the
@@ -80,6 +81,9 @@ function withEditedCreate(state, entryId, kind, patch, land) {
   let newHistory = state.history.map((h, i) =>
     i === idx ? { ...h, instruction } : h,
   );
+  // A plane's sketches, and the bodies made from them, go where it goes.
+  if (inst.item?.type === "plane")
+    newHistory = carrySketchesWithPlane(state.history, newHistory, idx);
   if (patch.consumes) {
     const hiddenBefore = new Set(state.history[idx - 1]?.hiddenIds || []);
     const hiddenHere = new Set(entry.hiddenIds || []);

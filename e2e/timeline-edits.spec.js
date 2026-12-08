@@ -157,7 +157,30 @@ test.describe.serial("timeline Edit of the steps that make bodies", () => {
       () =>
         window.__store.getState().items.find((i) => i.type === "plane").name,
     );
+    // A sketch clicked onto the plane: it keeps a copy of the plane's frame.
+    const sketchName = await page.evaluate((name) => {
+      const s = window.__store.getState();
+      const plane = s.items.find((i) => i.name === name);
+      const id = Math.max(...s.items.map((i) => i.id)) + 1;
+      s.addItem({
+        id,
+        name: `Sketch ${id}`,
+        type: "sketch",
+        children: [],
+        position: { ...plane.position },
+        rotation: { ...plane.rotation },
+        scale: { x: 1, y: 1, z: 1 },
+        hostSolidId: plane.id,
+        shapes: [],
+        constraints: [],
+      });
+      // Adding a sketch opens it, which greys out the timeline.
+      s.selectItem(null);
+      return `Sketch ${id}`;
+    }, name);
+    await expect(page.locator(".close-sketch-btn")).toHaveCount(0);
     const before = await made(name);
+    const sketchBefore = await made(sketchName);
     const count = await steps();
 
     await page.locator(tip("Edit plane")).last().click();
@@ -172,6 +195,18 @@ test.describe.serial("timeline Edit of the steps that make bodies", () => {
     expect(after.item.planeInputs.offset).toBe(15);
     // The YZ plane's normal is X: 10 mm further along it is one scene unit.
     expect(after.item.position.x - before.item.position.x).toBeCloseTo(1, 6);
+    const sketchAfter = await made(sketchName);
+    expect(
+      sketchAfter.item.position.x - sketchBefore.item.position.x,
+      "the sketch on the plane moved with it",
+    ).toBeCloseTo(1, 6);
+    // Update shows the plane's step, which is no longer the last: move to
+    // the end, or the tests after this one insert their steps before the
+    // sketch.
+    await page.evaluate(() => {
+      const s = window.__store.getState();
+      s.restoreToHistory(s.history.at(-1).id);
+    });
   });
 
   test("a mirror reopens on its object and can mirror another", async () => {

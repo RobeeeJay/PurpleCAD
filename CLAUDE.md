@@ -1335,8 +1335,18 @@ re-opens the SAME UI — never a create-only flow.
   it. A step that consumes its inputs passes `consumes` and `consumed`: an
   input no longer used comes back from that step on, a new one is hidden. A
   Plane keeps the base and adjustments it was made from (`planeInputs`), or
-  the Edit could only start from where it ended up. Sketches drawn on a plane
-  copy its frame, so moving the plane does not move them.
+  the Edit could only start from where it ended up.
+  **Sketches on an edited Plane move with it** (`carrySketchesWithPlane`,
+  `planeSketches.js`). This note used to say they did not, which was the
+  behaviour, not a rule: a sketch clicked onto a plane keeps a COPY of the
+  frame (it only records the plane as `hostSolidId`), and so does everything
+  made from it -- an extrude's frame, a fused extrude's prisms in
+  `extrudeDefs`, an emboss's profiles, and every frozen `source` snapshot of
+  them. The Plane Edit gives each of those copies the plane's own rigid move,
+  and moves later `transform` steps of the sketch and its extrudes (absolute
+  poses, which would otherwise put a body back). A step built on such an
+  extrude needs nothing more: its snapshot moved, and the recalc re-anchors
+  its position (`planeSketches.test.js`, shells and a fused boss included).
 - **Sketch-value edits mirror this too.** A dimension / offset / chamfer size
   opens the shared distance-input overlay (`SketchOverlays.jsx`); double-clicking
   the committed constraint re-opens the same input seeded from its stored value,
