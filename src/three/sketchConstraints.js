@@ -27,6 +27,9 @@ export function allConstraintsSatisfied(shapes, constraints, variables = null) {
       const a = getShapePoint(shapes[c.shapeAIdx], c.pointA);
       const b = getShapePoint(shapes[c.shapeBIdx], c.pointB);
       if (!a || !b || Math.hypot(a.x - b.x, a.y - b.y) > POS_TOL) return false;
+    } else if (c.type === "atOrigin") {
+      const p = getShapePoint(shapes[c.pointShapeIdx], c.pointKey);
+      if (!p || Math.hypot(p.x, p.y) > POS_TOL) return false;
     } else if (c.type === "distance") {
       const target = resolveConstraintDistance(c, variables);
       if (!(target > 0)) continue;

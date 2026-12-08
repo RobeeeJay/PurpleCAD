@@ -8,7 +8,11 @@
 import * as THREE from "three";
 import { useStore } from "../../store";
 import { projectOntoCurve, isOnCurveTarget } from "../sketchGeometry.js";
-import { solveJoinPoints } from "../sketchSolver.js";
+import {
+  solveConstraints,
+  solveJoinPoints,
+  varFields,
+} from "../sketchSolver.js";
 import {
   getShapePoint,
   getSnapPoints,
@@ -212,6 +216,29 @@ export function createSketchConstraintHandlers(
     }
   };
 
+  const holdsOnOrigin = (c, pt) =>
+    c.type === "atOrigin" &&
+    c.pointShapeIdx === pt.shapeIdx &&
+    c.pointKey === pt.pointKey;
+
+  // Does a change take a point held on the origin off it?  The propagation
+  // rules don't know the origin, so a change that does goes to the solver.
+  const leavesOrigin = (updates, shapes, constraints) =>
+    constraints.some((c) => {
+      if (c.type !== "atOrigin") return false;
+      const s = updates.get(c.pointShapeIdx) ?? shapes[c.pointShapeIdx];
+      const p = s ? getShapePoint(s, c.pointKey) : null;
+      return p && Math.hypot(p.x, p.y) > 1e-6;
+    });
+
+  const changedShapes = (before, after) => {
+    const changed = new Map();
+    after.forEach((s, i) => {
+      if (varFields(s).some((f) => s[f] !== before[i][f])) changed.set(i, s);
+    });
+    return changed;
+  };
+
   const handleCoincidentClick = (screenX, screenY) => {
     const selItem = itemsRef.current.find(
       (i) => i.id === selectedIdRef.current,
@@ -219,9 +246,75 @@ export function createSketchConstraintHandlers(
     const sketchMesh = selItem ? objectsRef.current[selItem.id] : null;
     if (!selItem || !sketchMesh) return;
     const shapes = selItem.shapes || [];
-    const snap = findSnap(screenX, screenY, shapes, sketchMesh);
+    const constraints = selItem.constraints || [];
     const store = useStore.getState();
     const firstPt = store.sketchConstraintFirstPoint;
+    // Where a shape point sits on the origin, the first click there picks the
+    // origin and the second the point, so clicking there twice holds it.
+    const snap = findSnap(
+      screenX,
+      screenY,
+      shapes,
+      sketchMesh,
+      14,
+      firstPt ? "behind" : "ahead",
+    );
+    const finish = () => {
+      store.setSketchConstraintMode(null);
+      store.setSketchConstraintFirstPoint(null);
+      clearCoincidentFirstOverlay();
+      clearSketchSelection();
+    };
+    // Hold a point on the origin, moving the rest of the sketch as little as
+    // the other constraints allow.
+    const holdOnOrigin = (pt) => {
+      if (!constraints.some((c) => holdsOnOrigin(c, pt))) {
+        const joined = solveJoinPoints(shapes, constraints, pt, {
+          origin: true,
+        });
+        if (!joined) {
+          useStore.setState({
+            notification:
+              "Can't hold that point on the origin — it would break another constraint",
+          });
+          finish();
+          return;
+        }
+        if (joined.size > 0)
+          store.updateSketchShapes(selectedIdRef.current, joined);
+        store.addSketchConstraints(selectedIdRef.current, [
+          {
+            type: "atOrigin",
+            pointShapeIdx: pt.shapeIdx,
+            pointKey: pt.pointKey,
+          },
+        ]);
+      }
+      finish();
+    };
+
+    if (snap?.origin) {
+      if (firstPt?.origin) return;
+      if (firstPt) {
+        holdOnOrigin(firstPt);
+        return;
+      }
+      store.setSketchConstraintFirstPoint({ origin: true });
+      clearCoincidentFirstOverlay();
+      const overlay = makeRingOverlay(
+        { x: 0, y: 0 },
+        sketchMesh,
+        SKETCH_SELECTION_GREEN,
+      );
+      setCoincidentFirstOverlay(overlay);
+      scene.add(overlay);
+      return;
+    }
+    if (firstPt?.origin) {
+      if (snap)
+        holdOnOrigin({ shapeIdx: snap.shapeIdx, pointKey: snap.pointKey });
+      return;
+    }
 
     if (!snap) {
       // No nearby point — if a first point is already selected, try a hit on
@@ -241,6 +334,12 @@ export function createSketchConstraintHandlers(
       const ptShape = shapes[firstPt.shapeIdx];
       const ptPos = ptShape ? getShapePoint(ptShape, firstPt.pointKey) : null;
       if (!ptPos) return;
+      const onLine = {
+        type: "onLine",
+        pointShapeIdx: firstPt.shapeIdx,
+        pointKey: firstPt.pointKey,
+        lineShapeIdx: lineIdx,
+      };
       // Project the point onto the curve and commit
       const projected = projectOntoCurve(ptPos, lineShape);
       const newPtShape = moveShapePoint(ptShape, firstPt.pointKey, projected);
@@ -251,7 +350,23 @@ export function createSketchConstraintHandlers(
           newPtShape,
           firstPt.pointKey,
         );
-        if (propagated.size > 1)
+        if (leavesOrigin(propagated, shapes, constraints)) {
+          // The point is held on the origin, so the curve has to come to it
+          // instead, which only the solver can work out.
+          const res = solveConstraints(shapes, constraints.concat([onLine]));
+          if (!res.ok) {
+            useStore.setState({
+              notification:
+                "Can't hold that point on it — it would break another constraint",
+            });
+            finish();
+            return;
+          }
+          store.updateSketchShapes(
+            selectedIdRef.current,
+            changedShapes(shapes, res.shapes),
+          );
+        } else if (propagated.size > 1)
           store.updateSketchShapes(selectedIdRef.current, propagated);
         else
           store.updateSketchShape(
@@ -260,18 +375,8 @@ export function createSketchConstraintHandlers(
             newPtShape,
           );
       }
-      store.addSketchConstraints(selectedIdRef.current, [
-        {
-          type: "onLine",
-          pointShapeIdx: firstPt.shapeIdx,
-          pointKey: firstPt.pointKey,
-          lineShapeIdx: lineIdx,
-        },
-      ]);
-      store.setSketchConstraintMode(null);
-      store.setSketchConstraintFirstPoint(null);
-      clearCoincidentFirstOverlay();
-      clearSketchSelection();
+      store.addSketchConstraints(selectedIdRef.current, [onLine]);
+      finish();
       return;
     }
 
@@ -294,26 +399,31 @@ export function createSketchConstraintHandlers(
         firstPt.pointKey === snap.pointKey
       )
         return;
+      // A point held on the origin stays there: the other pick comes to it.
+      const pick = { shapeIdx: snap.shapeIdx, pointKey: snap.pointKey };
+      const held = (p) => constraints.some((c) => holdsOnOrigin(c, p));
+      const [a, b] =
+        held(firstPt) && !held(pick) ? [pick, firstPt] : [firstPt, pick];
       // Minimise movement: the FIRST-picked point travels to the second
       // pick's location (the second pick and everything hanging off it stay
       // put); coincident chains on the first point ride along via
       // propagation.
-      const firstShape = shapes[firstPt.shapeIdx];
-      const secondShape = shapes[snap.shapeIdx];
+      const firstShape = shapes[a.shapeIdx];
+      const secondShape = shapes[b.shapeIdx];
       const firstPos = secondShape
-        ? getShapePoint(secondShape, snap.pointKey)
+        ? getShapePoint(secondShape, b.pointKey)
         : null;
       if (firstPos) {
         const newFirstShape = firstShape
-          ? moveShapePoint(firstShape, firstPt.pointKey, firstPos)
+          ? moveShapePoint(firstShape, a.pointKey, firstPos)
           : null;
         let currentShapes = shapes; // shapes after propagation, for coincident scan
         if (newFirstShape) {
           const propagated = propagateConstraints(
             selectedIdRef.current,
-            firstPt.shapeIdx,
+            a.shapeIdx,
             newFirstShape,
-            firstPt.pointKey,
+            a.pointKey,
           );
           // Did the first point actually get there? The propagation rules put
           // a point that is pinned to its OWN shape -- a midpoint -- straight
@@ -322,19 +432,20 @@ export function createSketchConstraintHandlers(
           // constraint, so hand those to the solver, which moves the shape
           // along with the point.
           const landed = getShapePoint(
-            propagated.get(firstPt.shapeIdx) ?? newFirstShape,
-            firstPt.pointKey,
+            propagated.get(a.shapeIdx) ?? newFirstShape,
+            a.pointKey,
           );
           const arrived =
             landed &&
-            Math.hypot(landed.x - firstPos.x, landed.y - firstPos.y) <= 1e-6;
+            Math.hypot(landed.x - firstPos.x, landed.y - firstPos.y) <= 1e-6 &&
+            !leavesOrigin(propagated, shapes, constraints);
           const joined = arrived
             ? null
             : solveJoinPoints(
                 shapes,
                 selItem.constraints || [],
-                { shapeIdx: firstPt.shapeIdx, pointKey: firstPt.pointKey },
-                { shapeIdx: snap.shapeIdx, pointKey: snap.pointKey },
+                { shapeIdx: a.shapeIdx, pointKey: a.pointKey },
+                { shapeIdx: b.shapeIdx, pointKey: b.pointKey },
               );
           if (!arrived && (!joined || joined.size === 0)) {
             // Nothing can satisfy the join: say so and leave the sketch as it
@@ -357,7 +468,7 @@ export function createSketchConstraintHandlers(
           else
             store.updateSketchShape(
               selectedIdRef.current,
-              firstPt.shapeIdx,
+              a.shapeIdx,
               newFirstShape,
             );
           // Build updated snapshot so we can detect which points landed at the junction
@@ -371,10 +482,10 @@ export function createSketchConstraintHandlers(
         const newConstraints = [
           {
             type: "coincident",
-            shapeAIdx: firstPt.shapeIdx,
-            pointA: firstPt.pointKey,
-            shapeBIdx: snap.shapeIdx,
-            pointB: snap.pointKey,
+            shapeAIdx: a.shapeIdx,
+            pointA: a.pointKey,
+            shapeBIdx: b.shapeIdx,
+            pointB: b.pointKey,
           },
         ];
 
@@ -385,13 +496,8 @@ export function createSketchConstraintHandlers(
         const EPS_COINCI = 1e-3;
         const existingConstraints = selItem.constraints || [];
         getSnapPoints(currentShapes).forEach((sp) => {
-          if (
-            sp.shapeIdx === firstPt.shapeIdx &&
-            sp.pointKey === firstPt.pointKey
-          )
-            return; // A itself
-          if (sp.shapeIdx === snap.shapeIdx && sp.pointKey === snap.pointKey)
-            return; // B (already primary)
+          if (sp.shapeIdx === a.shapeIdx && sp.pointKey === a.pointKey) return; // A itself
+          if (sp.shapeIdx === b.shapeIdx && sp.pointKey === b.pointKey) return; // B (already primary)
           const spPos = getShapePoint(currentShapes[sp.shapeIdx], sp.pointKey);
           if (!spPos) return;
           if (
@@ -403,27 +509,27 @@ export function createSketchConstraintHandlers(
             existingConstraints.some(
               (c) =>
                 c.type === "coincident" &&
-                ((c.shapeAIdx === firstPt.shapeIdx &&
-                  c.pointA === firstPt.pointKey &&
+                ((c.shapeAIdx === a.shapeIdx &&
+                  c.pointA === a.pointKey &&
                   c.shapeBIdx === sp.shapeIdx &&
                   c.pointB === sp.pointKey) ||
-                  (c.shapeBIdx === firstPt.shapeIdx &&
-                    c.pointB === firstPt.pointKey &&
+                  (c.shapeBIdx === a.shapeIdx &&
+                    c.pointB === a.pointKey &&
                     c.shapeAIdx === sp.shapeIdx &&
                     c.pointA === sp.pointKey)),
             ) ||
             newConstraints.some(
               (c) =>
-                c.shapeAIdx === firstPt.shapeIdx &&
-                c.pointA === firstPt.pointKey &&
+                c.shapeAIdx === a.shapeIdx &&
+                c.pointA === a.pointKey &&
                 c.shapeBIdx === sp.shapeIdx &&
                 c.pointB === sp.pointKey,
             );
           if (!linked) {
             newConstraints.push({
               type: "coincident",
-              shapeAIdx: firstPt.shapeIdx,
-              pointA: firstPt.pointKey,
+              shapeAIdx: a.shapeIdx,
+              pointA: a.pointKey,
               shapeBIdx: sp.shapeIdx,
               pointB: sp.pointKey,
             });
@@ -432,10 +538,7 @@ export function createSketchConstraintHandlers(
 
         store.addSketchConstraints(selectedIdRef.current, newConstraints);
       }
-      store.setSketchConstraintMode(null);
-      store.setSketchConstraintFirstPoint(null);
-      clearCoincidentFirstOverlay();
-      clearSketchSelection();
+      finish();
     }
   };
 

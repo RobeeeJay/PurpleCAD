@@ -19,6 +19,7 @@ import {
   ICON_BELOW,
   ICON_LEFT,
   ICON_RIGHT,
+  ICON_DOWN_LEFT,
   ICON_UP_RIGHT,
   makeConstraintIconSprite,
 } from "./constraintIconSprites.js";
@@ -279,6 +280,16 @@ export function addConstraintIconsToGroup(
         ICON_UP_RIGHT,
         [c.shapeAIdx, c.shapeBIdx],
         CONSTRAINT_COINCIDENT_COLOR,
+      );
+    } else if (c.type === "atOrigin") {
+      // A coincidence with the origin, where the sketch's axes cross, so it
+      // takes the Coincident tool's icon.
+      placeIcon(
+        { x: 0, y: 0 },
+        ICON_DOWN_LEFT,
+        [c.pointShapeIdx],
+        CONSTRAINT_COINCIDENT_COLOR,
+        "coincident",
       );
     } else if (c.type === "distance") {
       const sA = shapes[c.shapeAIdx],

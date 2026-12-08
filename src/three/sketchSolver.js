@@ -147,6 +147,12 @@ function residuals(shapes, constraints, variables) {
       } else if ((ln?.type === "circle" || ln?.type === "arc") && p)
         out.push(Math.hypot(p.x - ln.cx, p.y - ln.cy) - ln.r);
       else out.push(0);
+    } else if (c.type === "atOrigin") {
+      // A point held on the sketch origin, which is what fixes a sketch in
+      // place: without it a whole drawing is free to drift as it is solved.
+      const p = pointOf(shapes[c.pointShapeIdx], c.pointKey);
+      if (p) out.push(p.x, p.y);
+      else out.push(0, 0);
     } else if (c.type === "pointLineDistance") {
       // Perpendicular distance from a point (standalone or keyed) to an
       // infinite line = the dimension value.
@@ -691,11 +697,12 @@ function solveCore(inputShapes, constraints, options = {}) {
 // stay put -- and the solver moves whatever else it must to keep the rest of
 // the constraints true. Returns a Map<idx, shape> of what changed, or null if
 // the join cannot be satisfied (the caller then leaves the sketch alone).
+// `b` may be `{ origin: true }`, which holds `a` on the sketch origin.
 export function solveJoinPoints(shapes, constraints, a, b, options = {}) {
   const shapeA = shapes[a.shapeIdx];
-  const shapeB = shapes[b.shapeIdx];
-  if (!shapeA || !shapeB) return null;
-  const target = getShapePoint(shapeB, b.pointKey);
+  const shapeB = b.origin ? null : shapes[b.shapeIdx];
+  if (!shapeA || (!b.origin && !shapeB)) return null;
+  const target = b.origin ? { x: 0, y: 0 } : getShapePoint(shapeB, b.pointKey);
   if (!target) return null;
 
   const input = shapes.slice();
@@ -703,19 +710,22 @@ export function solveJoinPoints(shapes, constraints, a, b, options = {}) {
   const fixed = new Set();
   for (const f of fieldsForPoint(input[a.shapeIdx], a.pointKey))
     fixed.add(`${a.shapeIdx}:${f}`);
-  for (const f of fieldsForPoint(shapeB, b.pointKey))
-    fixed.add(`${b.shapeIdx}:${f}`);
+  if (shapeB)
+    for (const f of fieldsForPoint(shapeB, b.pointKey))
+      fixed.add(`${b.shapeIdx}:${f}`);
 
   const res = solveConstraints(
     input,
     constraints.concat([
-      {
-        type: "coincident",
-        shapeAIdx: a.shapeIdx,
-        pointA: a.pointKey,
-        shapeBIdx: b.shapeIdx,
-        pointB: b.pointKey,
-      },
+      b.origin
+        ? { type: "atOrigin", pointShapeIdx: a.shapeIdx, pointKey: a.pointKey }
+        : {
+            type: "coincident",
+            shapeAIdx: a.shapeIdx,
+            pointA: a.pointKey,
+            shapeBIdx: b.shapeIdx,
+            pointB: b.pointKey,
+          },
     ]),
     { ...options, fixed },
   );

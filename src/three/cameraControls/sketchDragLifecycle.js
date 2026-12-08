@@ -193,11 +193,26 @@ export function createSketchDragLifecycle(
         for (const f of varFields(s)) fixed.add(`${idx}:${f}`);
       }
     }
-    const { shapes, maxResidual } = solveConstraints(
-      input,
-      selItem.constraints || [],
-      { fixed, maxIter: warmed ? 30 : 60 },
-    );
+    const constraints = selItem.constraints || [];
+    let { shapes, ok, maxResidual } = solveConstraints(input, constraints, {
+      fixed,
+      maxIter: warmed ? 30 : 60,
+    });
+    // A point held on the origin can't follow the cursor wherever it goes.
+    // Pinned there, the solver split the difference, and the hold below let
+    // that through: a level line's free end dropped 0.012 tilted the line and
+    // pulled its held end 0.006 off the origin.  Unpinned but started at the
+    // cursor, a dragged point lands as near it as the constraints allow (that
+    // end slides along the level); a shape moved whole just stops, since
+    // unpinned it would be stretched rather than moved.
+    if (!ok && constraints.some((c) => c.type === "atOrigin")) {
+      const points = [...pointKeys.values()].every(Boolean);
+      const slid = points
+        ? solveConstraints(input, constraints, { maxIter: warmed ? 30 : 60 })
+        : null;
+      if (slid?.ok) ({ shapes, maxResidual } = slid);
+      else maxResidual = Infinity;
+    }
     // If the dragged target can't satisfy the constraints — e.g. dragging a
     // square's edge so far that a chamfered corner would collapse or invert —
     // committing the solver's best (constraint-violating) guess visibly breaks
