@@ -18,6 +18,7 @@
 // Regeneration is async because both branches go through occClient, which
 // posts to the OCC Web Worker in the browser and runs in-process in node.
 
+import { useStore } from "../store";
 import { resolveChainedPosition } from "./regenerators/shared.js";
 import { tessellateItem } from "./occClient.js";
 import {
@@ -126,7 +127,7 @@ export async function regenerateItemsForResolution(
       : null;
     // Single-input ops take a cached input solid (solidOpts); the rest ignore
     // it.  `opts` is null on the retry path (rebuild from the recipe source).
-    const dispatch = (opts) => {
+    const build = (opts) => {
       switch (r.kind) {
         case "chamfer":
           return regenerateChamfer(
@@ -180,6 +181,26 @@ export async function regenerateItemsForResolution(
           return null;
       }
     };
+    // A step that THROWS has failed like one that returns nothing.  A Boolean
+    // rebuilds its inputs from their recipes, and a revolve input OCC now
+    // refuses threw out of the whole recalculation, leaving its progress
+    // dialog up and nothing saved.  A throw that a cancel caused still ends
+    // the pass, as before: the step didn't fail, it was stopped.
+    const epoch = useStore.getState().cancelEpoch;
+    let threw = false;
+    const dispatch = async (opts) => {
+      try {
+        return await build(opts);
+      } catch (err) {
+        if (useStore.getState().cancelEpoch !== epoch) throw err;
+        threw = true;
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[OCC] recalc: ${r.kind} ${item.id} couldn't be rebuilt (${err?.message}); keeping its previous geometry`,
+        );
+        return null;
+      }
+    };
     let result = await dispatch(solidOpts);
     // A cached input can be stale for this op (upstream topology/frame drift on
     // a mid-timeline insert) even when a full recipe rebuild would succeed.  If
@@ -206,6 +227,7 @@ export async function regenerateItemsForResolution(
       // step bad until the user retargets / re-applies it.  Stop re-attempting
       // (settle regeneratedAt) so a clean pass doesn't spam OCC every recalc.
       if (
+        threw ||
         r.kind === "chamfer" ||
         r.kind === "pushpull" ||
         r.kind === "shell" ||
