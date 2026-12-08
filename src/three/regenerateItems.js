@@ -267,6 +267,16 @@ export async function regenerateItemsForResolution(
     // can re-anchor the user's move-delta onto a fresh base (resolveChainedPosition)
     // instead of leaving the position pinned to a stale source after an insert/edit.
     if (result.basePosition) nextRegen.basePosition = result.basePosition;
+    // A combined body's mesh is local to its first input's position, which
+    // moves when that input does (a sketch edit moving the first prism).  The
+    // OCC rebuild localises by originalCenter, so it must move too, or every
+    // later op builds on the rest of the body shifted by the same amount.
+    if (
+      r.kind === "boolean" ||
+      r.kind === "extrudeUnion" ||
+      r.kind === "extrudeCut"
+    )
+      nextRegen.originalCenter = result.position;
     // Carry the freshly-recomputed stamp so buildItemShapeLocal stays in sync
     // with the live sketch geometry.
     if (r.kind === "emboss" && result.stamp) nextRegen.stamp = result.stamp;

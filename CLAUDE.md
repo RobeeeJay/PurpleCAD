@@ -1259,6 +1259,16 @@ Established landmines (each was a real bug — extend this list, never shrink it
   load (`backfillSplitRecipes`: the plane both pieces have a face in, facing
   each other, checked to separate them). Mesh-fallback splits get none
   (`splitResolution.test.js`).
+- **A combined body's `originalCenter` must follow its anchor on every
+  recalc.** `performCsg` makes the mesh local to its FIRST input's brush
+  position, and the recalc stored that as the body's `position` -- but left
+  `regenerator.originalCenter`, by which `buildItemShapeLocal` localises the
+  OCC rebuild, at its value from creation. Move the first input (a sketch
+  edit moving a fused extrude's first prism) and the drawn body was right
+  while the rebuilt one was shifted whole by the move, so the next chamfer,
+  shell or boolean worked on a body that wasn't where it was drawn.
+  `regenerateItems.js` now stores the new anchor for `boolean`,
+  `extrudeUnion` and `extrudeCut` (`extrudeUnion.test.js`).
 - **Frozen sources nest — NEVER let dense meshes ride the chain.** Each op's
   `regenerator.source` snapshot contains the prior item INCLUDING its
   `geometryData` and ITS nested source… stacking ops on one body stores
