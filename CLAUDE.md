@@ -980,8 +980,12 @@ compatibility click after a tap) can only be checked on an iPad.
   unit run means nothing here; the divergence is bridge-vs-occOps, caught only
   by reasoning about the stored-polygon path (occClient.test.js pins
   `bakeArgPolygons` on `broken-extrude.pcad`, whose Extrude 2 froze a triangle
-  over a live quad). Both `bakeArgPolygons` and `resolveArgDepths` are
-  Electron-branch-only for the same reason: occOps handles both internally.
+  over a live quad). `resolveArgDepths` is Electron-branch-only: occOps
+  resolves formula depths itself. `bakeArgPolygons` runs on BOTH paths now:
+  occOps re-derives an extrude's SHAPE from its sketch but placed it by the
+  polygon it was given (`buildBrushTransform`'s centroid), so under vitest a
+  stale stored polygon put the Pi 3 base's cut 0.136 units from where the
+  app builds it.
 
 ## Precision: prefer decimal.js
 

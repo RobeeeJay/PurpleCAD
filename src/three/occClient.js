@@ -69,9 +69,12 @@ function resolveArgDepths(args) {
 // runExtrudeUnion) reaches the bridge with the frozen polygon and rebuilds at
 // the OLD profile, so the host "extrudes for no reason".  Pre-bake the live
 // polygon into every item here, mirroring resolveArgDepths — the same reason
-// depths are resolved before the boundary.  occOps (the vitest path) re-derives
-// internally, so this is only needed for the bridge, but applying it on both
-// paths is harmless and keeps the two in lockstep.
+// depths are resolved before the boundary.  The in-process path (vitest) bakes
+// too.  occOps re-derives each extrude's shape from its sketch, but places it
+// by the polygon it was GIVEN (buildBrushTransform's centroid), so a stale
+// polygon put a fused body's prisms elsewhere than the app does -- the cut on
+// the Pi 3 base (pi3-base-fillet.pcad) 0.136 units off -- and vitest measured
+// placements the app never made.
 export function bakeArgPolygons(args) {
   if (!args || typeof args !== "object") return args;
   const allItems = Array.isArray(args.allItems) ? args.allItems : [];
@@ -273,7 +276,7 @@ async function invokeOp(op, args) {
           const ops = await getInProcessOps();
           const fn = ops[op];
           if (typeof fn !== "function") throw new Error(`Unknown op "${op}"`);
-          return fn(attachInputsAt(args));
+          return fn(bakeArgPolygons(attachInputsAt(args)));
         })();
     console.log(`[OCC] ${op} end ${clock()} (${(now() - t0).toFixed(1)}ms)`);
     return result;
