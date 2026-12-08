@@ -50,12 +50,18 @@ static bool BevelBrokeBody(const TopoDS_Shape& result,
   return sourceOpen < 0 || open > sourceOpen;
 }
 // OCC's fillet can come back closed and geometrically sound yet failing
-// BRepCheck, its new faces flagged unorientable: the last vertical corner of
-// "Base" in the Pi 3 case, at every radius, while a fillet on any other corner
-// passed and a chamfer on that one did too.  ShapeFix_Shape repairs the flags
-// (36 faces in, 37 out, valid and closed).  Only such a result is repaired:
-// already closed, valid after the repair, and the same volume -- the broken
-// bevels this check exists for open hundreds of mesh edges and stay refused.
+// BRepCheck, its new face flagged unorientable: Base's +x -z corner in the Pi
+// 3 case, filleted with its +x +z corner in one build (as the tool appends
+// it), at every radius.  The fillet face is a quarter of a cylinder whose arc
+// starts exactly on the cylinder's 0 / 2 pi seam, and OCC gave the two arcs
+// parameter-space curves at u -2 pi .. -3 pi / 2 and the two straight edges
+// curves at u = pi / 2 and 0: the same places, a whole turn apart.  The wire
+// closes in 3D but not in (u, v), so BRepCheck calls it NotClosed and the
+// face unorientable.  Shifting those curves by the period alone makes the
+// solid valid (ShapeFix_Wire::FixShifted, measured); ShapeFix_Shape does that
+// among its fixes.  Only such a result is repaired: already closed, valid
+// after the repair, and the same volume -- the broken bevels this check
+// exists for open hundreds of mesh edges and stay refused.
 static TopoDS_Shape RepairedBevel(const TopoDS_Shape& result,
                                   const TopoDS_Shape& source) {
   if (OpenEdgeCount(result, 0.01) != 0) return TopoDS_Shape();
