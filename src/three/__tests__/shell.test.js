@@ -208,3 +208,60 @@ describe("shell op", () => {
     ).toBe("refused");
   });
 });
+
+// OCC hashes a shape by its address, and its offset walks maps of them, so
+// the same body shelled twice came back with its faces in a different order
+// almost every time.  A fillet on the shell follows that order: on the Pi 3
+// lid it gave three different meshes from four recalcs of one document.  The
+// mesh is compared, not the BREP: that still differs in which of an edge's
+// two faces its continuity record names first, which means nothing.
+describe("a shell of the same body comes out the same every time", () => {
+  // A stepped block, like the lid: a plain one shells the same every time.
+  const steppedBlock = () => {
+    const base = occ.makeBox(-2, 0, -1.5, 2, 1, 1.5);
+    const step = occ.makeBox(-1, 1, -1, 1, 2, 1);
+    const id = occ.booleanOp([base, step], "union");
+    occ.releaseShape(base);
+    occ.releaseShape(step);
+    return id;
+  };
+  const meshOf = (id) => {
+    const m = occ.tessellate(id, 0.05);
+    return `${Array.from(m.positions).join(",")}|${Array.from(m.indices).join(",")}`;
+  };
+  const top = { nx: 0, ny: 1, nz: 0, cx: 0.5, cy: 2, cz: 0.5 };
+  // An outer corner of the base, upright.
+  const corner = {
+    ax: 2,
+    ay: 0,
+    az: 1.5,
+    bx: 2,
+    by: 1,
+    bz: 1.5,
+    n1: [1, 0, 0],
+    n2: [0, 0, 1],
+  };
+  for (const [what, faces] of [
+    ["closed", []],
+    ["open at the top", [top]],
+  ])
+    it(what, () => {
+      const shells = new Set();
+      const fillets = new Set();
+      for (let k = 0; k < 8; k++) {
+        const block = steppedBlock();
+        const id = occ.makeShell(block, 0.2, { faces });
+        occ.releaseShape(block);
+        shells.add(meshOf(id));
+        const filleted = occ.filletShape(id, { edges: [corner] }, 0.1);
+        expect(filleted, "the corner fillet failed").toBeTruthy();
+        fillets.add(meshOf(filleted));
+        occ.releaseShape(id);
+        occ.releaseShape(filleted);
+      }
+      expect(
+        [shells.size, fillets.size],
+        `${shells.size} different shells and ${fillets.size} different fillets from 8 builds`,
+      ).toEqual([1, 1]);
+    });
+});

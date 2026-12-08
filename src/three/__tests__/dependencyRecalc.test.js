@@ -6,18 +6,19 @@
 // documents are the fast ones where the rule skips steps: several bodies built
 // separately (the Pi 3 case's base and lid) and a boolean chain.
 //
-// The rebuilt steps are compared too, by where they are rather than by their
-// whole mesh.  They used to differ, under the old every-later-step rule as
-// well: a push/pull edited in circle-sketch-move landed 0.03 units off, and
-// deleting the Pi 3 lid's first fillet left the shell on it 2.3 units below
-// where Recalculate put it.  Both kept a position that no longer placed the
-// step (`reanchor` in regenerateOrchestrator.js).  Their meshes can't be
-// compared: with the counterbore lid's first fillet made smaller, repeated
-// forced recalcs of the SAME state in one process build its last fillet as
-// 3975 or 3978 floats, and the union after it three ways, with identical
-// bounds.  A kept step isn't rebuilt by the recalc, so its mesh must match.
+// The rebuilt steps are compared too.  They used to differ, under the old
+// every-later-step rule as well: a push/pull edited in circle-sketch-move
+// landed 0.03 units off, and deleting the Pi 3 lid's first fillet left the
+// shell on it 2.3 units below where Recalculate put it.  Both kept a position
+// that no longer placed the step (`reanchor` in regenerateOrchestrator.js).
+// For a while only their placement could be compared: OCC's shell came back
+// in a different face order on every build, and a fillet on it followed, so
+// repeated forced recalcs of one state built the counterbore lid's last
+// fillet two or three ways.  The shell's faces now come back in a fixed order
+// (occ_modify.cc), so every step's mesh must match, in order.
 import { describe, it, expect, beforeAll } from "vitest";
 import fs from "fs";
+import crypto from "crypto";
 import { ensureOcc } from "../occ/init.js";
 import { useStore } from "../../store";
 import { recalculateTimeline } from "../regenerateOrchestrator.js";
@@ -48,41 +49,26 @@ async function recalc(force = false) {
   return rebuilt;
 }
 
-// What a step built: its position, whether it failed, and either an
-// order-free checksum of its mesh (OCC's face order for some ops varies from
-// run to run) or, for `placed` only, the mesh's bounds.
-const partSig = (p, placed) => {
-  const P = p.geometryData?.positions ?? [];
-  let mesh;
-  if (placed) {
-    const lo = [Infinity, Infinity, Infinity];
-    const hi = [-Infinity, -Infinity, -Infinity];
-    for (let k = 0; k < P.length; k += 3)
-      for (let a = 0; a < 3; a++) {
-        lo[a] = Math.min(lo[a], P[k + a]);
-        hi[a] = Math.max(hi[a], P[k + a]);
-      }
-    mesh = P.length ? [...lo, ...hi].map((v) => v.toFixed(4)).join(",") : "";
-  } else {
-    let s = 0;
-    let q = 0;
-    for (const v of P) {
-      s += v;
-      q += v * v;
-    }
-    mesh = `${P.length}:${s.toFixed(4)}:${q.toFixed(3)}`;
-  }
+// What a step built: its mesh, in order, its position and whether it failed.
+const partSig = (p) => {
+  const g = p.geometryData;
+  const mesh = g
+    ? `${g.positions.length}:${crypto
+        .createHash("md5")
+        .update(`${Array.from(g.positions)}|${Array.from(g.indices ?? [])}`)
+        .digest("hex")
+        .slice(0, 12)}`
+    : "";
   const o = p.position ?? {};
   const xyz = [o.x, o.y, o.z].map((v) => (v ?? 0).toFixed(5)).join(",");
   const failed = (p.regenerator ?? {}).regenFailed ? " failed" : "";
   return `${mesh}@${xyz}${failed}`;
 };
-const stepSig = (e, placed = false) => {
+const stepSig = (e) => {
   const inst = e.instruction;
-  if (inst.type === "createGroup")
-    return inst.items.map((i) => partSig(i, placed)).join("|");
-  if (inst.type === "create") return partSig(inst.item, placed);
-  if (inst.type === "modify") return partSig(inst.patches, placed);
+  if (inst.type === "createGroup") return inst.items.map(partSig).join("|");
+  if (inst.type === "create") return partSig(inst.item);
+  if (inst.type === "modify") return partSig(inst.patches);
   return inst.type;
 };
 
@@ -102,17 +88,14 @@ async function compare(raw, change) {
   change();
   useStore.setState({ activeHistoryId: null });
   const rebuilt = new Set(await recalc());
-  const placed = (e) => rebuilt.has(e.id);
-  const incremental = st().history.map((e) => [e, stepSig(e, placed(e))]);
+  const incremental = st().history.map((e) => [e, stepSig(e)]);
   const all = await recalc(true);
-  const forced = new Map(
-    st().history.map((e) => [e.id, stepSig(e, placed(e))]),
-  );
+  const forced = new Map(st().history.map((e) => [e.id, stepSig(e)]));
   const missed = incremental
     .filter(([e, sig]) => forced.get(e.id) !== sig)
     .map(
       ([e, sig]) =>
-        `${e.label} ${e.id} ${placed(e) ? "rebuilt" : "kept"} ${sig}, a full rebuild gives ${forced.get(e.id)}`,
+        `${e.label} ${e.id} ${rebuilt.has(e.id) ? "rebuilt" : "kept"} ${sig}, a full rebuild gives ${forced.get(e.id)}`,
     );
   return { missed, rebuilt: rebuilt.size, all: all.length };
 }

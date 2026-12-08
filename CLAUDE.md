@@ -538,6 +538,18 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   triangles from the plane beside it; `RecognizePass` (mesh_recognize.cpp) now moves a triangle
   onto a neighbour's surface it LIES on (within 1% of the tolerance) -- only
   "nearer" fragmented a freeform top from 36 leftover triangles to 122.
+- **OCC hashes a shape by its ADDRESS** (`std::hash<TopoDS_Shape>`: the
+  `TShape` pointer), so an algorithm that walks a map of shapes can return
+  its result in an order set by where its input sits in memory. The shell
+  did: one body shelled from fresh copies came back in a different face
+  order almost every time, and a fillet on it follows the order (three
+  meshes from four recalcs of the Pi 3 lid). `MakeShell` now sorts each
+  shell's faces by centroid and area (`InFixedFaceOrder`, occ_modify.cc).
+  To test an op, replay it on FRESH copies of one input (`shapeFromBrep` of
+  the same text): repeating it on the same object is always repeatable and
+  proves nothing. Booleans, fillets, chamfers, extrudes, push/pull, draft
+  and tessellation were replayed and don't vary (`shell.test.js`,
+  `docs/dependency-recalc-plan.md`).
 - OCC 8.0.0 removed `TopTools_ListIteratorOfListOfShape.hxx`. Iterate
   `TopTools_ListOfShape` (an `NCollection_List`) with a range-based `for` loop
   instead of that iterator. If a future OCC bump reintroduces a similar
@@ -1130,11 +1142,9 @@ Established landmines (each was a real bug — extend this list, never shrink it
   The danger is the other direction: a step that reads another body WITHOUT
   naming its id would be skipped and keep stale geometry, silently.  A new op
   must name every body it reads by an `...Id` key, and
-  `dependencyRecalc.test.js` checks on real documents that every step a
-  recalc keeps matches a forced recalc's mesh, and every step it rebuilds
-  sits where the forced one puts it.  Not the rebuilt MESH: the counterbore
-  lid's last fillet came out as 3975 or 3978 floats from six forced recalcs
-  of one state in one process, same bounds -- OCC varies run to run there.
+  `dependencyRecalc.test.js` checks on real documents that every step of a
+  recalc matches a forced recalc's, mesh in order and position, through both
+  OCC implementations (`dependencyRecalcBridge.test.js`).
   A sketch's `hostSolidId` is deliberately not a read (the sketch keeps a copy of the
   frame; a plane's sketches are moved by `carrySketchesWithPlane`), nor are a
   sketch's projected shapes (the viewport re-projects them as a sketch edit).

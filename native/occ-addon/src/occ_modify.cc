@@ -1,5 +1,7 @@
 #include "occ_core.h"
 
+#include <TopoDS_Iterator.hxx>
+
 namespace occ {
 
 // ════════════════════════════════════════════════════════════════════════
@@ -304,6 +306,61 @@ Val DraftFaces(Js& js) {
   }
 }
 
+// `s` with each shell's faces in a fixed order, by centroid and then area:
+// the same faces, sharing the same edges, only listed differently.  OCC
+// hashes a shape by its address and its offset walks maps of shapes, so the
+// same body shelled twice came back in a different face order almost every
+// time, and a fillet on the result follows the order (three different meshes
+// from four recalcs of the Pi 3 lid).
+static TopoDS_Shape InFixedFaceOrder(const TopoDS_Shape& s) {
+  BRep_Builder builder;
+  TopoDS_Shape out;
+  if (s.ShapeType() == TopAbs_SHELL) {
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    out = shell;
+  } else if (s.ShapeType() == TopAbs_SOLID) {
+    TopoDS_Solid solid;
+    builder.MakeSolid(solid);
+    out = solid;
+  } else if (s.ShapeType() == TopAbs_COMPOUND) {
+    TopoDS_Compound all;
+    builder.MakeCompound(all);
+    out = all;
+  } else {
+    return s;
+  }
+  struct Keyed {
+    double key[4];
+    TopoDS_Shape shape;
+  };
+  std::vector<Keyed> kids;
+  for (TopoDS_Iterator it(s, false, false); it.More(); it.Next()) {
+    Keyed k{{0, 0, 0, 0}, it.Value()};
+    if (s.ShapeType() == TopAbs_SHELL) {
+      GProp_GProps props;
+      BRepGProp::SurfaceProperties(it.Value(), props);
+      const gp_Pnt c = props.CentreOfMass();
+      k = {{c.X(), c.Y(), c.Z(), props.Mass()}, it.Value()};
+    } else {
+      k.shape = InFixedFaceOrder(it.Value());
+    }
+    kids.push_back(k);
+  }
+  if (s.ShapeType() == TopAbs_SHELL)
+    std::stable_sort(kids.begin(), kids.end(), [](const Keyed& a, const Keyed& b) {
+      for (int i = 0; i < 4; i++)
+        if (std::abs(a.key[i] - b.key[i]) > 1e-7) return a.key[i] < b.key[i];
+      return a.shape.Orientation() < b.shape.Orientation();
+    });
+  for (const auto& k : kids) builder.Add(out, k.shape);
+  out.Closed(s.Closed());
+  out.Orientable(s.Orientable());
+  out.Orientation(s.Orientation());
+  out.Location(s.Location());
+  return out;
+}
+
 // MakeShell(shapeId, thickness, subGeo?) → hollow the solid inward by
 // |thickness|.  With no faces in subGeo the result is a closed hollow; the
 // faces it names (picked like draft's: normal + point, or a persistent name)
@@ -399,7 +456,7 @@ Val MakeShell(Js& js) {
     if (std::abs(was.Mass()) - std::abs(now.Mass()) <
         1e-6 * std::abs(was.Mass()))
       return js.makeNumber(0);
-    pieces.push_back(piece);
+    pieces.push_back(InFixedFaceOrder(piece));
   }
   if (pieces.empty()) return js.makeNumber(0);
   if (pieces.size() == 1) return js.makeNumber(StoreShape(pieces[0]));

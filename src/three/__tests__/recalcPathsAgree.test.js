@@ -3,7 +3,8 @@
 // differently, every placement this suite measures is one the app never
 // makes: a "fillet 0.136 units off the Pi 3 lid" was written up that way.  So
 // each document is recalculated through both, and every step must land in the
-// same place.  Meshes aren't compared: OCC's shell varies from run to run.
+// same place.  Meshes aren't compared: the two paths triangulate most steps
+// differently.
 import { describe, it, expect, vi } from "vitest";
 import fs from "fs";
 
