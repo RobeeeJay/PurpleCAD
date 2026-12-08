@@ -98,6 +98,14 @@ test.describe.serial("scene management", () => {
     const errors = [];
     const onError = (e) => errors.push(e.message);
     page.on("pageerror", onError);
+    // Start from Home, framed and finished.  newDocument queues a Home for the
+    // next frame, and on a starved software renderer that frame came after
+    // `before` was read: "not animating" passed because the tween hadn't
+    // started yet, Home then framed both cubes (target x 0.7237), and Solo
+    // faithfully went back to Home's view, not the one measured.  Home starts
+    // its tween at once, and a queued one fires in the next frame, before
+    // this one ends, aiming at the same view.
+    await page.evaluate(() => window.__store.getState()._cameraControls.home());
     await settled();
     const before = await view();
 
