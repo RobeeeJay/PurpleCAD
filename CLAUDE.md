@@ -60,6 +60,13 @@ genuine wedge worth chasing, not a slow machine. The variance predates the
 budget change (it fails the same way at 3e4ea95) and is unexplained; it is a
 question about the recalc path, not about the test.
 
+**Check `pmset -g log` before chasing a slow run.** An overnight vitest
+measurement had recalc steps of 108-940 s that take seconds: the Mac was
+asleep, waking for 20 s every 15.5 minutes, and Node's clock counts the time
+asleep (the worst step read 937.5 s; the gaps were 935-936 s). Whether the
+`timeline-walk` outliers above were the same can't be checked -- the power log
+keeps about a week. Run long measurements under `caffeinate -i`.
+
 A test that triggers a recalculation must wait until it has SEEN one start
 (subscribe to the store for a non-null `regenProgress`), never a fixed sleep
 followed by an idle poll. The Recalculate button imports the orchestrator chunk
