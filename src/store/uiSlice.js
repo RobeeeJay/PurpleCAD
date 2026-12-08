@@ -295,6 +295,8 @@ export const uiInitial = {
 
   settingsDialogOpen: false,
   aboutDialogOpen: false,
+  // A Fusion import's report: { title, notes } (ImportReportDialog), or null.
+  importReport: null,
   welcomeDialogOpen: welcomeDue(),
   projectsDialogOpen: false,
   // Debug browser for every object in the scene (Objects list header).

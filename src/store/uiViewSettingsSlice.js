@@ -172,6 +172,8 @@ export const createUiViewSettingsSlice = (set) => ({
     }),
   setSettingsDialogOpen: (open) => set({ settingsDialogOpen: !!open }),
   setAboutDialogOpen: (open) => set({ aboutDialogOpen: !!open }),
+  showImportReport: (report) => set({ importReport: report }),
+  closeImportReport: () => set({ importReport: null }),
   // Closing it, by any route, is what counts as having seen it.
   closeWelcomeDialog: () => {
     markWelcomeSeen();
