@@ -4,7 +4,7 @@ You can export a STEP file from Fusion and PurpleCAD will open it as exact geome
 
 It doesn't read `.f3d` files. Autodesk publishes no specification for them, the geometry inside is in ShapeManager's own binary format, and OpenCASCADE can't read it. So the work is split in two: a script that runs inside Fusion and writes out what Fusion's API can see, and an importer in PurpleCAD that rebuilds from that.
 
-This is the first version. It rebuilds one real design so far, the box set stand, and the list of what it can't do yet is longer than the list of what it can. Read Known Limitations before you try anything ambitious.
+So far it builds every step of four real designs: the box set stand, the medal (one of its fillet edges is left sharp, see below), the coaster holder and the cookie cutter. Of eleven more on my disk it brings across parts, and stops at revolves, embosses, mirrors, offset faces, splits and the like. The list of what it can't do yet is still longer than the list of what it can, so read Known Limitations before you try anything ambitious.
 
 ## Step One - Dump the Design from Fusion
 
