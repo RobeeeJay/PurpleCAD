@@ -12,6 +12,7 @@ import {
   lineEndsOnLine,
   lineRoundContacts,
   roundOnRound,
+  bezierEndsOn,
   arcSegsN,
   arcSweepParam,
 } from "./loopIntersect.js";
@@ -164,6 +165,17 @@ export function findClosedLoopsWithShapes(
       splitPts[ri].push({ value: p.angle, x: p.x, y: p.y, isAngle: true });
     tPts.push(...c.tees);
   };
+  const bezierMeets = (bi, ti) => {
+    const target = expandedEntries[ti].shape;
+    for (const p of bezierEndsOn(expandedEntries[bi].shape, target, EPS)) {
+      if (target.type === "line") {
+        splitPts[ti].push({ value: p.t, x: p.x, y: p.y });
+        tPts.push(p);
+      } else
+        splitPts[ti].push({ value: p.angle, x: p.x, y: p.y, isAngle: true });
+    }
+  };
+  const dividesAtEnds = (s) => s.type === "line" || isRound(s);
   const roundMeetsRound = (ai, bi) => {
     for (const p of roundOnRound(
       expandedEntries[ai].shape,
@@ -201,6 +213,10 @@ export function findClosedLoopsWithShapes(
       } else if (isRound(si) && isRound(sj)) {
         roundMeetsRound(i, j);
         roundMeetsRound(j, i);
+      } else if (si.type === "bezier" && dividesAtEnds(sj)) {
+        bezierMeets(i, j);
+      } else if (dividesAtEnds(si) && sj.type === "bezier") {
+        bezierMeets(j, i);
       }
     }
   }

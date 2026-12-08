@@ -196,6 +196,44 @@ describe("planFromProbe", () => {
     );
   });
 
+  // Fusion can report a driving dimension with no parameter: the edging
+  // stake's wall thicknesses move their lines when edited in Fusion, yet
+  // there is no parameter behind them there either.  Reading the missing
+  // parameter's value threw and failed the whole import; leaving the
+  // dimension out stopped holding the wall.  Its own value holds it now, as a
+  // number, and the alert says there is no variable for it.
+  it("holds a dimension with no parameter at its own value", () => {
+    const probe = read("fusion-block-probe.json");
+    const sk = probe.timeline[0].entity;
+    // The block's bottom and top edges, 10 mm apart.
+    sk.dimensions = [
+      {
+        type: "adsk::fusion::SketchOffsetDimension",
+        isDriving: true,
+        line: {
+          type: "adsk::fusion::SketchLine",
+          entityToken: sk.curves[0].token,
+        },
+        entityTwo: {
+          type: "adsk::fusion::SketchLine",
+          entityToken: sk.curves[2].token,
+        },
+        parameter: null,
+        value: 1,
+      },
+    ];
+    const plan = planFromProbe(probe);
+    expect(
+      plan.steps[0].constraints,
+      JSON.stringify(plan.steps[0].constraints),
+    ).toContainEqual(
+      expect.objectContaining({ type: "pointLineDistance", distance: "10" }),
+    );
+    expect(plan.report.join("\n")).toMatch(
+      /Sketch1: a dimension has no parameter in Fusion, so it is held at 10 mm as a number/,
+    );
+  });
+
   // Fusion's symmetry constraint pairs single points; PurpleCAD's mirror
   // copies whole shapes.  A line and an arc held symmetric end for end about
   // a centre line become mirror copies.  Both copies run the other way from

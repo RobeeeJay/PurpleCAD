@@ -6,6 +6,13 @@
 #include <ShapeBuild_ReShape.hxx>
 #include <ShapeUpgrade_ShapeDivideAngle.hxx>
 #include <BRepTools_History.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <gp_Lin.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Geom_TrimmedCurve.hxx>
 
 namespace occ {
 
@@ -100,6 +107,157 @@ static void RequireAllPicked(const std::vector<SelectedEdge>& selected,
     first = length;
   else if (length < first * (1 - 1e-6))
     throw std::runtime_error("a retry lost some of the picked edges");
+}
+
+// A chamfer or fillet as wide as a flat face beside its edge takes the whole
+// of that face.  The Glow Worm holder's overhangs are 5 mm lips whose
+// undersides Fusion chamfers by 5 mm, from the wall to the lip's outer edge,
+// so they print without support, and its 4 mm base plate has a 4 mm fillet
+// round its top.  MakeChamfer and MakeFillet have to leave some of every face
+// and refuse.  Built here instead as the piece between the edge, the face's
+// far edge, and the line `d` across the other face -- a triangle for a
+// chamfer, a square less a quarter disc for a fillet -- fused on at an inside
+// corner and cut away at an outside one.  Each edge's piece runs its whole
+// length, so where two meet at a sharp corner the cuts leave the two rounds
+// mitred, as Fusion does.  A chamfer's ends are triangles through the edge's
+// end points, so they meet the body's end faces only where those contain the
+// direction across the other face (a prismatic part's do); a fillet's are
+// square to the edge, and it needs the face it takes to end square too.
+// Straight edges between flat faces only; null for anything else, and the
+// caller reports the original refusal.
+static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
+                                     const std::vector<SelectedEdge>& picked,
+                                     double d, bool round) {
+  if (picked.empty() || !(d > 0)) return TopoDS_Shape();
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  const double tol = std::max(1e-6, d * 1e-4);
+  TopTools_ListOfShape added, removed;
+  for (const auto& se : picked) {
+    BRepAdaptor_Curve c(se.edge);
+    if (c.GetType() != GeomAbs_Line) return TopoDS_Shape();
+    const gp_Pnt a = c.Value(c.FirstParameter());
+    const gp_Pnt b = c.Value(c.LastParameter());
+    if (a.Distance(b) <= tol) return TopoDS_Shape();
+    const gp_Vec t(a, b);
+    const gp_Lin line(a, gp_Dir(t));
+    const int k = edgeFaces.FindIndex(se.edge);
+    if (k == 0 || edgeFaces(k).Extent() != 2) return TopoDS_Shape();
+    std::vector<TopoDS_Face> faces;
+    for (const TopoDS_Shape& f : edgeFaces(k)) faces.push_back(TopoDS::Face(f));
+
+    // The face it takes: every vertex on the edge's line or `d` from it.
+    int taken = -1;
+    for (int i = 0; i < 2 && taken < 0; i++) {
+      if (BRepAdaptor_Surface(faces[i]).GetType() != GeomAbs_Plane)
+        return TopoDS_Shape();
+      bool far = false, onlyNearOrFar = true;
+      for (TopExp_Explorer v(faces[i], TopAbs_VERTEX); v.More(); v.Next()) {
+        const double r =
+            line.Distance(BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
+        if (std::abs(r - d) <= tol) far = true;
+        else if (r > tol) onlyNearOrFar = false;
+      }
+      if (far && onlyNearOrFar) taken = i;
+    }
+    if (taken < 0) return TopoDS_Shape();
+    const TopoDS_Face& taker = faces[taken];
+    const TopoDS_Face& across = faces[1 - taken];
+
+    // The taken face's far corners, the one nearest each end of the edge.
+    auto farCorner = [&](const gp_Pnt& end) {
+      gp_Pnt best;
+      double bestAlong = RealLast();
+      for (TopExp_Explorer v(taker, TopAbs_VERTEX); v.More(); v.Next()) {
+        const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(v.Current()));
+        if (std::abs(line.Distance(p) - d) > tol) continue;
+        const double along = std::abs(gp_Vec(end, p).Dot(gp_Vec(line.Direction())));
+        if (along < bestAlong) bestAlong = along, best = p;
+      }
+      return best;
+    };
+    const gp_Pnt farA = farCorner(a), farB = farCorner(b);
+    if (farA.Distance(farB) <= tol) return TopoDS_Shape();
+
+    // Across the other face: square to the edge, in its plane, into it.
+    const gp_Dir n = BRepAdaptor_Surface(across).Plane().Axis().Direction();
+    gp_Vec u = gp_Vec(n).Crossed(t);
+    if (u.Magnitude() <= 1e-12) return TopoDS_Shape();
+    u.Normalize();
+    const gp_Pnt mid = c.Value(0.5 * (c.FirstParameter() + c.LastParameter()));
+    auto onAcross = [&](double s) {
+      BRepClass_FaceClassifier fc(across, mid.Translated(u * s), tol);
+      return fc.State() != TopAbs_OUT;
+    };
+    if (!onAcross(0.01 * d)) u.Reverse();
+    // The other face has to reach `d` across, or the wedge would leave it.
+    if (!onAcross(0.01 * d) || !onAcross(d * (1 - 1e-3))) return TopoDS_Shape();
+
+    TopoDS_Shape piece;
+    if (!round) {
+      BRepOffsetAPI_ThruSections loft(Standard_True, Standard_True);
+      loft.AddWire(BRepBuilderAPI_MakePolygon(a, farA, a.Translated(u * d),
+                                              Standard_True)
+                       .Wire());
+      loft.AddWire(BRepBuilderAPI_MakePolygon(b, farB, b.Translated(u * d),
+                                              Standard_True)
+                       .Wire());
+      loft.Build();
+      if (!loft.IsDone()) return TopoDS_Shape();
+      piece = loft.Shape();
+    } else {
+      // The quarter circle's centre is the square's corner opposite the edge,
+      // and the circle only fits when the face ends square to the edge.
+      if (std::abs(a.Distance(farA) - d) > tol ||
+          std::abs(b.Distance(farB) - d) > tol)
+        return TopoDS_Shape();
+      const gp_Pnt onAcross = a.Translated(u * d);
+      const gp_Pnt centre = farA.Translated(u * d);
+      const gp_Pnt arcMid =
+          centre.Translated(gp_Vec(centre, a).Normalized() * d);
+      Handle(Geom_TrimmedCurve) arc =
+          GC_MakeArcOfCircle(onAcross, arcMid, farA).Value();
+      BRepBuilderAPI_MakeWire wire;
+      wire.Add(BRepBuilderAPI_MakeEdge(a, onAcross).Edge());
+      wire.Add(BRepBuilderAPI_MakeEdge(arc).Edge());
+      wire.Add(BRepBuilderAPI_MakeEdge(farA, a).Edge());
+      if (!wire.IsDone()) return TopoDS_Shape();
+      BRepBuilderAPI_MakeFace section(wire.Wire(), Standard_True);
+      if (!section.IsDone()) return TopoDS_Shape();
+      piece = BRepPrimAPI_MakePrism(section.Face(), t).Shape();
+    }
+    GProp_GProps g;
+    BRepGProp::VolumeProperties(piece, g);
+    BRepClass3d_SolidClassifier inBody(body, g.CentreOfMass(), tol);
+    (inBody.State() == TopAbs_IN ? removed : added).Append(piece);
+  }
+
+  auto boolean = [&](BRepAlgoAPI_BooleanOperation& op, const TopoDS_Shape& s,
+                     const TopTools_ListOfShape& tools) {
+    TopTools_ListOfShape args;
+    args.Append(s);
+    op.SetArguments(args);
+    op.SetTools(tools);
+    op.SetFuzzyValue(1.0e-5);
+    op.Build(CancelRange());
+    if (!op.IsDone() || op.Shape().IsNull()) return TopoDS_Shape();
+    return op.Shape();
+  };
+  TopoDS_Shape result = body;
+  if (!removed.IsEmpty()) {
+    BRepAlgoAPI_Cut cut;
+    result = boolean(cut, result, removed);
+    if (result.IsNull()) return result;
+  }
+  if (!added.IsEmpty()) {
+    BRepAlgoAPI_Fuse fuse;
+    result = boolean(fuse, result, added);
+    if (result.IsNull()) return result;
+  }
+  // The wedge's ends and its face on the other face are coplanar with the
+  // body's; merged, the chamfer is one face, as MakeChamfer's would be.
+  result = UnifyWithinATurn(result).shape;
+  return RequireValidBevel(result, round ? "fillet" : "chamfer", body);
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -246,6 +404,17 @@ Val ChamferShape(Js& js) {
     // The user sees one short line under the dialog; OCC's own reason goes
     // to the log for whoever debugs it.
     fprintf(stderr, "[occ] chamfer failed: %s\n", e.what());
+    if (!useAngle) {
+      TopoDS_Shape through;
+      try {
+        through = BevelThroughFace(
+            shape, SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges),
+            amount, false);
+      } catch (const std::exception&) { /* report the original refusal */ }
+      if (!through.IsNull())
+        return js.makeNumber(
+            StoreNamedSolid(through, std::map<std::string, TopoDS_Shape>{}));
+    }
     throw std::runtime_error(
         "Chamfer failed — try a smaller distance, fewer edges, or the whole "
         "face.");
@@ -357,6 +526,11 @@ Val FilletShape(Js& js) {
     // material, or a set of edges OCC can't roll together — a small radius
     // rules out neither.
     fprintf(stderr, "[occ] fillet failed: %s\n", e.what());
+    TopoDS_Shape through;
+    try {
+      through = BevelThroughFace(shape, picked, radius, true);
+    } catch (const std::exception&) { /* report the original refusal */ }
+    if (!through.IsNull()) return js.makeNumber(StoreShape(through));
     throw std::runtime_error(
         "Fillet failed — try a smaller radius, fewer edges, or the whole "
         "face.");
