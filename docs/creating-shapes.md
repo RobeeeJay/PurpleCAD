@@ -49,6 +49,11 @@ A plane is a reference — it doesn't add material. Once you have one, select it
 and start a sketch on it (see [Sketching in 2D](sketching.md)). You can also
 start a sketch directly on a **flat face** of a body.
 
+Move or turn a plane later with its timeline **Edit**, and the sketches you
+started on it go with it, along with everything made from them: extrudes,
+bosses, and the fillets and shells on those. A sketch started on a body's face
+stays where it was drawn, whatever happens to the face.
+
 ## Sketch planes vs. primitives
 
 - Reach for a **primitive** when the shape is a basic solid — a block, a shaft,
