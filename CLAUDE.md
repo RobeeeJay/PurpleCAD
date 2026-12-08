@@ -449,6 +449,11 @@ args)`.
   when adding an op — and `e2e/bridge-parity.spec.js` covers the real IPC
   path. Those catch result drift; a bridge-only crash or an op the suites
   don't cover still needs this rule + an Electron smoke check.
+  A PLACEMENT measured through the store and recalc is measured on occOps
+  unless the test imports `src/three/__tests__/bridgeShim.js` first, which
+  points occClient at the bridge (`combinedAnchor.test.js`). Confirm a
+  placement finding there before building on it: a "fillet 0.136 off the Pi
+  3 lid" was once written up from vitest that the app never showed.
 
 ## Native OCC addon (native/occ-addon)
 
@@ -1315,13 +1320,20 @@ Established landmines (each was a real bug — extend this list, never shrink it
   shell or boolean worked on a body that wasn't where it was drawn.
   `regenerateItems.js` now stores the new anchor for `boolean`,
   `extrudeUnion` and `extrudeCut` (`extrudeUnion.test.js`). That fixed the
-  BODY, not the snapshots ops froze of it before: the Pi 3 lid's first fillet
-  (`pi3-lid-shell.pcad`) rebuilds from a union whose `originalCenter` is
-  0.136 units off its position with no move between, so the saved fillet
-  sits that far off the lid, Recalculate included. Anything that relinks the
-  fillet puts it back on the lid. Not corrected at load (it would move saved
-  results); compare a moved op against a relinked baseline, not the saved
-  document (`dependencyRecalc.test.js`).
+  BODY, not the copies ops froze of it before: in the Pi 3 files the
+  union's `originalCenter` and its snapshots' sit 0.136 units off the
+  position. **This note used to say that put the saved fillet 0.136 off the
+  lid. It never did in the app**: the bridge localised combined bodies by
+  `position` and ignored `originalCenter`, and the offset was measured under
+  vitest (occOps). The bridge was wrong the other way -- a position includes
+  any move, so a move made before a combined body's first op was put back
+  by that op. Now the bridge honours `originalCenter`, and loading repairs
+  the stale ones (`backfillCombinedAnchors`, internals.js): a step that BUILDS
+  a combined body always has the two equal, so one with them apart was left
+  behind, and every copy of that body is centred on its own position --
+  where the app put it before. Never reset the anchor of any other body: one
+  that differs from the position is what carries a move
+  (`combinedAnchor.test.js`, through the bridge).
 - **Frozen sources nest — NEVER let dense meshes ride the chain.** Each op's
   `regenerator.source` snapshot contains the prior item INCLUDING its
   `geometryData` and ITS nested source… stacking ops on one body stores

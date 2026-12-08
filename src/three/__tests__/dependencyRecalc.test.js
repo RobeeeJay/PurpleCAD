@@ -275,14 +275,13 @@ describe("a body moved partway along the timeline stays moved", () => {
         for (const e of ops) {
           const { itemId } = e.instruction;
           const what = `move ${itemId} before ${e.label} ${e.id}`;
-          // Moving it by nothing still re-links the later ops, and that alone
-          // can place one differently: a snapshot older than the fix that
-          // keeps a union's originalCenter on its anchor builds the Pi 3
-          // lid's fillet 0.136 units off the lid, a fresh one on it.  The
-          // move is the difference between the two.
+          // Measured from the file as loaded.  This used to be measured from a
+          // move by nothing, because on occOps that alone put the Pi 3 lid's
+          // fillet 0.136 units off: the file's stale anchors, honoured by
+          // occOps and ignored by the app, until backfillCombinedAnchors
+          // repaired them at load.  combinedAnchor.test.js runs this through
+          // the app's own OCC code.
           await load(raw);
-          moveBefore(e.id, itemId, 0);
-          await recalc();
           const still = worldBox(e.id);
           // Two drags: the second rewrites the step the first inserted.
           const r = await compare(raw, () => {

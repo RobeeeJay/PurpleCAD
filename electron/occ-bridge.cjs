@@ -942,11 +942,15 @@ function buildItemShapeLocal(item, allItems, precision) {
       if (!worldId) return null;
 
       // Translate back into local frame so edge positions from the rendered
-      // mesh match the OCC shape (mirrors csgUtils.js#buildItemShapeLocal).
-      if (item.position) {
+      // mesh match the OCC shape (mirrors occOps.js#buildItemShapeLocal).  By
+      // the anchor the mesh was made at, not the position: a body moved since
+      // keeps its anchor, and localising by the moved position put every op
+      // after the move back where the body had been.
+      const center = regen.originalCenter || item.position;
+      if (center) {
         const localId = occ.transformShape(
           worldId,
-          -item.position.x, -item.position.y, -item.position.z,
+          -center.x, -center.y, -center.z,
           0, 0, 0
         );
         occ.releaseShape(worldId);
@@ -988,10 +992,12 @@ function buildItemShapeLocal(item, allItems, precision) {
         finally { ids.forEach(id => occ.releaseShape(id)); }
       }
       if (!worldId) return null;
-      if (item.position) {
+      // By the anchor, as the boolean branch above.
+      const center = regen.originalCenter || item.position;
+      if (center) {
         const localId = occ.transformShape(
           worldId,
-          -item.position.x, -item.position.y, -item.position.z,
+          -center.x, -center.y, -center.z,
           0, 0, 0
         );
         occ.releaseShape(worldId);

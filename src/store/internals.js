@@ -359,6 +359,86 @@ export const backfillEmbossFrames = (history) =>
         };
   });
 
+const COMBINED_KINDS = new Set(["boolean", "extrudeUnion", "extrudeCut"]);
+const ANCHOR_SKIP = new Set([
+  "geometryData",
+  "polygon2D",
+  "holes",
+  "curves2D",
+  "shapes",
+  "constraints",
+  "contours",
+  "contourCurves",
+  "brep",
+  "stamp",
+]);
+const anchorGap = (o) => {
+  const c = o?.regenerator?.originalCenter;
+  const p = o?.position;
+  if (!COMBINED_KINDS.has(o?.regenerator?.kind) || !c || !p) return 0;
+  return Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z);
+};
+
+// `node` with every copy of a body in `stale` centred on its own position.
+const recentreCopies = (node, stale, ownId) => {
+  if (Array.isArray(node)) {
+    const out = node.map((n) => recentreCopies(n, stale));
+    return out.some((n, i) => n !== node[i]) ? out : node;
+  }
+  if (!node || typeof node !== "object") return node;
+  let out = node;
+  for (const [k, v] of Object.entries(node)) {
+    if (ANCHOR_SKIP.has(k) || !v || typeof v !== "object") continue;
+    const m = recentreCopies(v, stale);
+    if (m === v) continue;
+    if (out === node) out = { ...node };
+    out[k] = m;
+  }
+  if (!stale.has(ownId ?? node.id) || anchorGap(out) === 0) return out;
+  const { x, y, z } = out.position;
+  return {
+    ...out,
+    regenerator: { ...out.regenerator, originalCenter: { x, y, z } },
+  };
+};
+
+// Documents saved before the recalc kept a combined body's `originalCenter`
+// on its anchor (regenerateItems.js) can hold one left behind, 0.136 units on
+// the Pi 3 lid.  The bridge used to ignore it and localise by the position,
+// so a stale one never showed; now both OCC implementations honour it, and
+// it would move every op built on such a body.  Every step that BUILDS a
+// combined body is made with the two equal, and moves are separate steps, so
+// a building step that has them apart was left behind: all copies of that
+// body, the frozen sources of later ops included, are centred on their
+// position -- exactly where the app put them before.  Other bodies keep
+// theirs, which is what carries a move made before an op on them.
+export const backfillCombinedAnchors = (history) => {
+  const stale = new Set();
+  for (const e of history) {
+    const inst = e.instruction;
+    if (inst?.type === "create" && anchorGap(inst.item) > 1e-6)
+      stale.add(inst.item.id);
+    if (inst?.type === "createGroup")
+      for (const i of inst.items || [])
+        if (anchorGap(i) > 1e-6) stale.add(i.id);
+    if (inst?.type === "modify" && anchorGap(inst.patches) > 1e-6)
+      stale.add(inst.itemId);
+  }
+  if (stale.size === 0) return history;
+  return history.map((e) => {
+    const inst = e.instruction;
+    if (!inst) return e;
+    const next =
+      inst.type === "modify" && inst.patches
+        ? (() => {
+            const patches = recentreCopies(inst.patches, stale, inst.itemId);
+            return patches === inst.patches ? inst : { ...inst, patches };
+          })()
+        : recentreCopies(inst, stale);
+    return next === inst ? e : { ...e, instruction: next };
+  });
+};
+
 // One-time migration for documents saved before texture commits pruned their
 // frozen sources: stacked displacement maps nested every prior step's DENSE
 // mesh inside the next source (O(k²) copies — a 300 MB document / renderer
@@ -398,7 +478,9 @@ export const loadTimeline = () => {
         ...parsed,
         history: pruneTextureSourceChains(
           backfillLoopShapes(
-            backfillSplitRecipes(backfillEmbossFrames(parsed.history)),
+            backfillSplitRecipes(
+              backfillEmbossFrames(backfillCombinedAnchors(parsed.history)),
+            ),
           ),
         ),
       };

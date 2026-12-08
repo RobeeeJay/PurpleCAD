@@ -12,6 +12,7 @@ import {
   saveFolders,
   setNextHistoryId,
   backfillEmbossFrames,
+  backfillCombinedAnchors,
   pruneTextureSourceChains,
 } from "./internals.js";
 import { clearCamera } from "./db.js";
@@ -72,7 +73,9 @@ export const createDocumentSlice = (set) => ({
       const history = pruneTextureSourceChains(
         backfillLoopShapes(
           backfillSplitRecipes(
-            backfillEmbossFrames(unpackHistory(data.history)),
+            backfillEmbossFrames(
+              backfillCombinedAnchors(unpackHistory(data.history)),
+            ),
           ),
         ),
       );
