@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import fs from "fs";
 import * as THREE from "three";
 import { planFromProbe, fusionDesignName, PROBE_VERSION } from "../plan.js";
+import { solveConstraints } from "../../sketchSolver.js";
+import { variablesToMap } from "../../../utils/formulas.js";
 
 const read = (name) =>
   JSON.parse(fs.readFileSync(`test-files/${name}`, "utf8"));
@@ -732,5 +734,236 @@ describe("circular patterns", () => {
     expect(plan.report).toContain(
       "Meet: not imported yet, because it intersects Ring's copies with each other, which PurpleCAD makes as one body",
     );
+  });
+});
+
+describe("offsets and points on circles", () => {
+  const ref = (kind, token) => ({
+    type: `adsk::fusion::${kind}`,
+    entityToken: token,
+  });
+  const pt = (token, x, y) => ({ token, xyz: [x, y, 0] });
+  const circle = (token, center, radius, construction = false) => ({
+    type: "adsk::fusion::SketchCircle",
+    token,
+    construction,
+    center,
+    radius,
+  });
+  const line = (token, start, end) => ({
+    type: "adsk::fusion::SketchLine",
+    token,
+    construction: false,
+    start,
+    end,
+  });
+  const offset = (token, parents, children, distance, expression) => [
+    {
+      type: "adsk::fusion::OffsetConstraint",
+      entityToken: token,
+      parentCurves: parents,
+      childCurves: children,
+      distance,
+    },
+    {
+      type: "adsk::fusion::SketchOffsetCurvesDimension",
+      isDriving: true,
+      offsetConstraint: ref("OffsetConstraint", token),
+      parameter: { expression, value: distance },
+    },
+  ];
+  // Fusion lists the sketch's origin point first.
+  const origin = pt("origin", 0, 0);
+  const probeOf = (curves, constraints, dimensions, userParameters = []) => {
+    const probe = read("fusion-block-probe.json");
+    probe.version = PROBE_VERSION;
+    probe.userParameters = userParameters;
+    probe.timeline = [
+      {
+        name: "Sketch1",
+        entityType: "adsk::fusion::Sketch",
+        entity: {
+          name: "Sketch1",
+          transform: probe.timeline[0].entity.transform,
+          points: [origin],
+          curves,
+          constraints,
+          dimensions,
+        },
+      },
+    ];
+    return probe;
+  };
+
+  // The cookie cutter's outline: a construction circle on the origin, sized by
+  // a variable, the cutter's wall offset 2 mm inside it, and a bead centred on
+  // the wall.  All four used to be left out, so a new diameter moved neither
+  // the wall nor the bead -- and with only the last three carried, the solver
+  // moved the whole ring to spare the bead.
+  const cookie = (innerRadius = 4.8) => {
+    const [off, dim] = offset(
+      "off",
+      [ref("SketchCircle", "outer")],
+      [ref("SketchCircle", "inner")],
+      -0.2,
+      "-2 mm",
+    );
+    return probeOf(
+      [
+        circle("outer", pt("o", 0, 0), 5, true),
+        circle("inner", pt("i", 0, 0), innerRadius),
+        circle("bead", pt("b", 0, innerRadius), 0.5),
+      ],
+      [
+        off,
+        {
+          type: "adsk::fusion::CoincidentConstraint",
+          point: ref("SketchPoint", "o"),
+          entity: ref("SketchPoint", "origin"),
+        },
+        {
+          type: "adsk::fusion::CoincidentConstraint",
+          point: ref("SketchPoint", "b"),
+          entity: ref("SketchCircle", "inner"),
+        },
+      ],
+      [
+        {
+          type: "adsk::fusion::SketchDiameterDimension",
+          isDriving: true,
+          entity: ref("SketchCircle", "outer"),
+          parameter: { expression: "D", value: 10 },
+        },
+        dim,
+      ],
+      [{ name: "D", expression: "100 mm", value: 10, unit: "mm" }],
+    );
+  };
+
+  it("keeps an offset circle, and a point on it, following the diameter, on the origin", () => {
+    const plan = planFromProbe(cookie());
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    expect(step.constraints).toContainEqual({
+      type: "offset",
+      shapeIdx: 1,
+      origIdx: 0,
+      distance: "-2",
+      offsetGroup: 1,
+    });
+    expect(step.constraints).toContainEqual({
+      type: "onLine",
+      pointShapeIdx: 2,
+      pointKey: "center",
+      lineShapeIdx: 1,
+    });
+    expect(step.constraints).toContainEqual({
+      type: "atOrigin",
+      pointShapeIdx: 0,
+      pointKey: "center",
+    });
+    // 120 mm across: the wall 2 mm inside it, the bead still on the wall.
+    const variables = plan.variables.map((v) =>
+      v.name === "D" ? { ...v, formula: "120" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    const [outer, inner, bead] = res.shapes;
+    expect(
+      Math.hypot(outer.cx, outer.cy),
+      `ring ${JSON.stringify(outer)}`,
+    ).toBeLessThan(1e-5);
+    expect(outer.r).toBeCloseTo(6, 5);
+    expect(inner.r).toBeCloseTo(5.8, 5);
+    expect(Math.hypot(bead.cx - inner.cx, bead.cy - inner.cy)).toBeCloseTo(
+      5.8,
+      5,
+    );
+  });
+
+  it("leaves out an offset its curves don't match", () => {
+    const plan = planFromProbe(cookie(4.7));
+    expect(plan.report.join("\n")).toMatch(
+      /Sketch1: 3 of 5 constraints and dimensions carried over; left out: Offset x1, OffsetCurvesDimension x1/,
+    );
+  });
+
+  // Fusion names the origin as either side of a coincidence.  A point that
+  // isn't on it there would be pulled to it, so that hold is left out.
+  it("holds a point on the origin whichever side names it, and only one there", () => {
+    const toOrigin = (token, originFirst) => ({
+      type: "adsk::fusion::CoincidentConstraint",
+      point: ref("SketchPoint", originFirst ? "origin" : token),
+      entity: ref("SketchPoint", originFirst ? token : "origin"),
+    });
+    const plan = planFromProbe(
+      probeOf(
+        [
+          line("L0", pt("a", 0, 0), pt("b", 2, 0)),
+          line("L1", pt("c", 0, 0), pt("d", 0, 2)),
+          line("L2", pt("e", 0.1, 3), pt("f", 2, 3)),
+        ],
+        [toOrigin("a", false), toOrigin("c", true), toOrigin("e", false)],
+        [],
+      ),
+    );
+    const holds = plan.steps[0].constraints.filter(
+      (c) => c.type === "atOrigin",
+    );
+    expect(holds).toEqual([
+      { type: "atOrigin", pointShapeIdx: 0, pointKey: "start" },
+      { type: "atOrigin", pointShapeIdx: 1, pointKey: "start" },
+    ]);
+    expect(plan.report.join("\n")).toMatch(
+      /Sketch1: 2 of 3 constraints and dimensions carried over; left out: Coincident x1/,
+    );
+  });
+
+  // Fusion gives an offset one distance, but which side that is depends on
+  // which way each line runs.  The corner's two parent lines here run
+  // opposite ways round it, so one pair needs its side flipped, or a new
+  // distance puts that copy on the wrong side.
+  it("offsets each line of a chain to its own side", () => {
+    const [off, dim] = offset(
+      "off",
+      [ref("SketchLine", "L0"), ref("SketchLine", "L1")],
+      [ref("SketchLine", "C0"), ref("SketchLine", "C1")],
+      0.5,
+      "5 mm",
+    );
+    const corner = pt("q", 4.5, -0.5);
+    const plan = planFromProbe(
+      probeOf(
+        [
+          line("L0", pt("a", 0, 0), pt("k", 4, 0)),
+          line("L1", pt("t", 4, 3), pt("k", 4, 0)),
+          line("C0", pt("c", 0, -0.5), corner),
+          line("C1", pt("u", 4.5, 3), corner),
+        ],
+        [off],
+        [dim],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    const offsets = step.constraints.filter((c) => c.type === "offset");
+    expect(offsets.map((c) => c.sideSign ?? 1)).toEqual([1, -1]);
+    // 10 mm instead of 5, as the offset's dimension edit sets it.
+    const res = solveConstraints(
+      step.shapes,
+      step.constraints.map((c) =>
+        c.type === "offset" ? { ...c, distance: "10" } : c,
+      ),
+    );
+    expect(res.ok).toBe(true);
+    const [L0, L1, C0, C1] = res.shapes;
+    expect(L0.y1 - C0.y1, `C0 ${JSON.stringify(C0)}`).toBeCloseTo(1, 5);
+    expect(C1.x1 - L1.x1, `C1 ${JSON.stringify(C1)}`).toBeCloseTo(1, 5);
   });
 });

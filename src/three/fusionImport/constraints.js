@@ -125,6 +125,56 @@ export function mapConstraints(
     const c = curve(ref);
     return c && (c.type === "circle" || c.type === "arc") ? c : null;
   };
+  // Fusion lists a sketch's origin point first (it does in every sketch of
+  // the sample designs).  A curve point held on it is held on PurpleCAD's
+  // origin, which is the same place: shapes keep Fusion's sketch coordinates.
+  const origin = sketch.points?.[0]?.token;
+  const onOrigin = (p) => {
+    const at = p && shapeEnd(shapes[p.shapeIdx], p.key);
+    return at && Math.hypot(at.x, at.y) <= HOLD_TOLERANCE
+      ? { type: "atOrigin", pointShapeIdx: p.shapeIdx, pointKey: p.key }
+      : null;
+  };
+  // Fusion offsets, as PurpleCAD's: one offset constraint per child curve, in
+  // one group sharing the dimension's formula.  Fusion lists the parents and
+  // children in the same order (every offset in the sample designs does), and
+  // each pair is checked against the geometry anyway, which also says which
+  // side it went: Fusion's distance is one sign for the whole offset, but a
+  // chain's lines run either way, so a pair's side is relative to its line.
+  let offsetGroups = 0;
+  const offsetsMapped = new Set();
+  const offsetOf = (c) => {
+    const dim = sketch.dimensions.find(
+      (d) => d.offsetConstraint?.entityToken === c.entityToken,
+    );
+    const param = dim?.parameter ?? { value: c.distance };
+    const parents = c.parentCurves ?? [];
+    const children = c.childCurves ?? [];
+    if (!parents.length || parents.length !== children.length) return null;
+    if (!(Math.abs(param.value) > 0)) return null;
+    const group = ++offsetGroups;
+    const pairs = [];
+    for (let k = 0; k < children.length; k++) {
+      const o = curve(parents[k]);
+      const n = curve(children[k]);
+      if (!o || !n || o.type !== n.type) return null;
+      const side = offsetSide(
+        shapes[o.shapeIdx],
+        shapes[n.shapeIdx],
+        Math.abs(param.value),
+      );
+      if (!side) return null;
+      pairs.push({
+        type: "offset",
+        shapeIdx: n.shapeIdx,
+        origIdx: o.shapeIdx,
+        distance: formulaOf(param),
+        offsetGroup: group,
+        ...(side !== Math.sign(param.value) && { sideSign: -1 }),
+      });
+    }
+    return pairs;
+  };
 
   // Lines that meet in Fusion share ONE sketch point and need no constraint
   // to stay joined; PurpleCAD's shapes each own their ends, so every shared
@@ -221,22 +271,30 @@ export function mapConstraints(
           shapeBIdx: onPoint.shapeIdx,
           pointB: onPoint.key,
         };
-      else if (p && onLine)
+      else if (origin && c.entity?.entityToken === origin) mapped = onOrigin(p);
+      else if (origin && c.point?.entityToken === origin)
+        mapped = onOrigin(onPoint);
+      else if (p && (onLine || round(c.entity)))
         mapped = {
           type: "onLine",
           pointShapeIdx: p.shapeIdx,
           pointKey: p.key,
-          lineShapeIdx: onLine.shapeIdx,
+          lineShapeIdx: (onLine ?? round(c.entity)).shapeIdx,
         };
-    }
-    if (mapped && !onCopy(mapped)) out.push(mapped);
-    else drop(c);
+    } else if (k === "OffsetConstraint") mapped = offsetOf(c);
+    const all = [].concat(mapped ?? []);
+    if (all.length && !all.some(onCopy)) {
+      out.push(...all);
+      if (k === "OffsetConstraint") offsetsMapped.add(c.entityToken);
+    } else drop(c);
   }
 
   for (const d of sketch.dimensions) {
     const k = kind(d.type);
     let mapped = null;
     if (d.isDriving === false) continue;
+    // Its value went into the offset constraints above.
+    if (offsetsMapped.has(d.offsetConstraint?.entityToken)) continue;
     // Fusion can report a driving dimension with no parameter: the edging
     // stake's two wall thicknesses move their lines when edited in Fusion,
     // yet no parameter exists for them there either.  The dimension's own
@@ -328,6 +386,36 @@ export function mapConstraints(
         ? `they moved the sketch ${(moved * 10).toExponential(1)} mm`
         : "the solver couldn't satisfy them",
   };
+}
+
+// Which side curve `n` is offset from curve `o`, by `d` (positive): +1 or -1
+// in the sense PurpleCAD's offset constraint measures it (a larger radius; the
+// right of a line, as it runs), or 0 when `n` isn't `o` offset by `d`.
+function offsetSide(o, n, d) {
+  const near = (a, b) => Math.abs(a - b) <= HOLD_TOLERANCE;
+  if (o.type === "circle" || o.type === "arc") {
+    if (!near(o.cx, n.cx) || !near(o.cy, n.cy)) return 0;
+    if (!near(Math.abs(n.r - o.r), d)) return 0;
+    // An arc's offset keeps its angles, which the constraint holds too.
+    if (
+      o.type === "arc" &&
+      (Math.abs(n.startAngle - o.startAngle) > 1e-9 ||
+        Math.abs(n.endAngle - o.endAngle) > 1e-9)
+    )
+      return 0;
+    return Math.sign(n.r - o.r);
+  }
+  if (o.type !== "line") return 0;
+  const odx = o.x2 - o.x1;
+  const ody = o.y2 - o.y1;
+  const ol = Math.hypot(odx, ody);
+  const ndx = n.x2 - n.x1;
+  const ndy = n.y2 - n.y1;
+  const nl = Math.hypot(ndx, ndy);
+  if (ol < 1e-12 || nl < 1e-12) return 0;
+  if (Math.abs((ndx * ody - ndy * odx) / (nl * ol)) > 1e-9) return 0;
+  const s = ((n.x1 - o.x1) * ody - (n.y1 - o.y1) * odx) / ol;
+  return near(Math.abs(s), d) ? Math.sign(s) : 0;
 }
 
 export function shapeEnd(s, key) {
