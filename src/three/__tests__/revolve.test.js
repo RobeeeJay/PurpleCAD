@@ -16,8 +16,13 @@ vi.mock("../../store", () => {
   return { useStore };
 });
 
+import { createRequire } from "module";
 import { ensureOcc } from "../occ/init.js";
 import { revolveItem } from "../occClient.js";
+
+const occ = createRequire(import.meta.url)(
+  "../../../native/occ-addon/build/Release/occ_addon.node",
+);
 
 beforeAll(async () => {
   await ensureOcc();
@@ -170,5 +175,99 @@ describe("revolveItem", () => {
         printPrecision: 0.05,
       }),
     ).rejects.toThrow();
+  });
+});
+
+// A profile edge drawn on its axis is only as exact as the sketch solver
+// leaves it, and OCC refuses a profile that crosses its axis by any amount.
+// The chess queen's left edge, re-solved after its variables changed, crossed
+// a 4e-6-tilted axis by 3.9e-6 at the top, and every recalculation refused
+// it.  These call the addon directly, the code both OCC paths share, and
+// measure volume, which tells an exact arc from the segments it can fall back
+// to.
+describe("a profile drawn on its axis", () => {
+  const FULL = 2 * Math.PI;
+  const revolve = (pts, ax, runs = null) =>
+    occ.shapeVolume(
+      occ.makeRevolve(
+        new Float64Array(pts.flat()),
+        [],
+        0,
+        0,
+        ax[0],
+        ax[1],
+        0,
+        ax[2],
+        ax[3],
+        0,
+        FULL,
+        0,
+        0,
+        runs,
+        [],
+      ),
+    );
+  // A 2 x 3 rectangle against the y axis, its left edge `dx` off it at the top.
+  const block = (dx) => [
+    [0, 0],
+    [2, 0],
+    [2, 3],
+    [dx, 3],
+  ];
+  // An arc of the circle centred (cx, 0), radius r, from its lower crossing
+  // of x = 0 round to its upper one, closed by the axis; each end moved by
+  // `nudge` in x.  Returns the polygon and the arc as a packed curve run.
+  const arcProfile = (cx, r, nudge, n = 16) => {
+    const y = Math.sqrt(r * r - cx * cx);
+    const a0 = Math.atan2(-y, -cx);
+    const a1 = Math.atan2(y, -cx);
+    const pts = [];
+    for (let k = 0; k <= n; k++) {
+      const a = a0 + ((a1 - a0) * k) / n;
+      pts.push([cx + r * Math.cos(a), r * Math.sin(a)]);
+    }
+    pts[0][0] += nudge;
+    pts[n][0] += nudge;
+    const runs = new Float64Array(11);
+    runs.set([0, n, 1, cx, 0, r]);
+    return { pts, runs };
+  };
+
+  it("revolves when solver noise puts the edge a hair across the axis", () => {
+    const clean = revolve(block(0), [0, -1, 0, 4]);
+    // The tilted axis sits about 1e-6 nearer the far wall, which alone
+    // changes the volume by about 2e-5.
+    const v = revolve(block(-3.9e-6), [0, -1, 4.1e-6, 10]);
+    expect(Math.abs(v - clean), `${v} against ${clean}`).toBeLessThan(1e-4);
+  });
+
+  it("keeps an arc that ends on the axis exact", () => {
+    // A semicircle: a sphere of radius 1.
+    const semi = arcProfile(0, 1, -3e-6);
+    const sphere = revolve(semi.pts, [0, -2, 0, 2], semi.runs);
+    expect(
+      Math.abs(sphere - (4 / 3) * Math.PI),
+      `sphere ${sphere}`,
+    ).toBeLessThan(1e-5);
+    // An arc meeting the axis at 60 degrees: moving its ends onto the axis
+    // takes them off the circle, and without a tolerance covering that the
+    // arc became straight segments, 0.785 against 0.791.
+    let lens = 0;
+    for (let k = 0, N = 100000; k < N; k++) {
+      const x = (0.5 * (k + 0.5)) / N;
+      lens += 4 * Math.PI * x * Math.sqrt(1 - (x + 0.5) ** 2) * (0.5 / N);
+    }
+    for (const nudge of [-3e-6, 3e-6]) {
+      const cap = arcProfile(-0.5, 1, nudge);
+      const v = revolve(cap.pts, [0, -2, 0, 2], cap.runs);
+      expect(
+        Math.abs(v - lens),
+        `nudge ${nudge}: ${v} against ${lens}`,
+      ).toBeLessThan(1e-5);
+    }
+  });
+
+  it("still refuses a profile the axis really crosses", () => {
+    expect(() => revolve(block(0), [1, -1, 1, 4])).toThrow(/axis/);
   });
 });
