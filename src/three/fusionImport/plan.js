@@ -516,7 +516,7 @@ export function fusionDesignName(probe, fileName = "") {
 
 // The probe version this importer was written against: VERSION in
 // tools/fusion-probe/PurpleCADProbe/PurpleCADProbe.py.
-export const PROBE_VERSION = 5;
+export const PROBE_VERSION = 6;
 
 // A first line for the import's alert when the dump isn't from the current
 // probe: an older one can't carry everything (and the notes below may come

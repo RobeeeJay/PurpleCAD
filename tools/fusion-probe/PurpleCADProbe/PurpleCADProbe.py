@@ -16,6 +16,10 @@ a temporary file while the design is open, so the path alone is no use later.
 
 Version 5 writes every profile and body in a list, not the first 25: a medal's
 lettering is one extrude of 33 profiles, and 8 of its letters went missing.
+
+Version 6 writes every instance of a pattern too (a cookie cutter's 28 came out
+as 25), and no longer writes the feature an instance belongs to inside it: that
+repeated the whole pattern in every instance, 25 of each 28 kB.
 """
 import base64
 import json
@@ -25,7 +29,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 5
+VERSION = 6
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -39,7 +43,7 @@ SKIP = {
     "parentSketch", "parentGroup", "timelineObject", "meshManager",
     "appearance", "material", "sketchCurves", "sketchPoints", "sketchTexts",
     "profiles", "geometricConstraints", "sketchDimensions",
-    "physicalProperties",
+    "physicalProperties", "parentFeature",
 }
 
 VECTORISH = {
@@ -186,15 +190,15 @@ def edge(e):
     return out
 
 
-# How many items of a list to write, from what the first one is.  Profiles and
-# bodies are what the importer rebuilds from, so all of them; a fillet's edge
-# set can be a whole rim; anything else is detail, capped.
+# How many items of a list to write, from what the first one is.  Profiles,
+# bodies and pattern instances are what the importer rebuilds from, so all of
+# them; a fillet's edge set can be a whole rim; anything else is detail, capped.
 def list_limit(first):
     try:
         kind = kind_of(downcast(first))
     except Exception:
         return MAX_ITEMS
-    if kind in ("Profile", "BRepBody"):
+    if kind in ("Profile", "BRepBody", "PatternElement"):
         return None
     if kind == "BRepEdge":
         return MAX_EDGES
