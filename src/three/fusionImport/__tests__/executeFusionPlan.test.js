@@ -27,8 +27,8 @@ beforeAll(async () => {
 }, 60000);
 
 // Signed volume and world bounding box of an item's mesh, in mm, in the
-// user's Z-up frame (internal x, -z, y).
-function measure(item) {
+// user's Z-up frame (internal x, -z, y); `then` moves each point after.
+function measure(item, then = (p) => p) {
   const { positions, indices } = item.geometryData;
   const e = item.rotation;
   const [cx, sx, cy, sy, cz, sz] = [e.x, e.y, e.z].flatMap((a) => [
@@ -41,7 +41,7 @@ function measure(item) {
     [x, z] = [x * cy + z * sy, -x * sy + z * cy];
     [x, y] = [x * cz - y * sz, x * sz + y * cz];
     const p = item.position;
-    return [(x + p.x) * 10, -(z + p.z) * 10, (y + p.y) * 10];
+    return then([(x + p.x) * 10, -(z + p.z) * 10, (y + p.y) * 10]);
   };
   const lo = [Infinity, Infinity, Infinity];
   const hi = [-Infinity, -Infinity, -Infinity];
@@ -726,6 +726,251 @@ describe("executeFusionPlan", () => {
     check("after a full recalculation");
   }, 60000);
 
+  // A circular pattern of the plate, as Fusion's probe writes one (see
+  // plan.test.js): its copies are one body, beside the plate.  Four over a
+  // full turn about the Z axis put the 20 x 10 mm plate's copies at 90, 180
+  // and 270 degrees; three over 90 degrees, turning the way Fusion's
+  // instances say (clockwise here), put them at -45 and -90.
+  const platePattern = (name, copies, count, degrees, at) => {
+    const turn = (deg) =>
+      new THREE.Matrix4().makeRotationZ((deg * Math.PI) / 180).transpose()
+        .elements;
+    const body = (n) => ({ type: "adsk::fusion::BRepBody", name: n });
+    return {
+      name,
+      entityType: "adsk::fusion::CircularPatternFeature",
+      entity: {
+        quantity: { value: count },
+        totalAngle: { value: (degrees * Math.PI) / 180 },
+        suppressedElementsIds: [],
+        bodies: { items: [...copies, "Plate"].map(body) },
+      },
+      inputs: {
+        inputEntities: { items: [body("Plate")] },
+        axis: {
+          geometry: {
+            origin: { array: [0, 0, 0] },
+            direction: { array: [0, 0, 1] },
+          },
+        },
+        patternElements: {
+          items: at.map((deg, id) => ({ id, transform: { array: turn(deg) } })),
+        },
+      },
+    };
+  };
+  const visible = (name) => {
+    const it = useStore
+      .getState()
+      .items.find((i) => i.name === name && i.visible !== false);
+    expect(it, `no visible body ${name}`).toBeDefined();
+    const { lo, hi, volume } = measure(it);
+    return { box: [...lo, ...hi].map((v) => +v.toFixed(3) + 0), volume };
+  };
+
+  it("patterns a body round an axis as one body holding its copies", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    probe.timeline.push(
+      platePattern("Ring", ["P2", "P3", "P4"], 4, 360, [0, 90, 180, 270]),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const check = (when) => {
+      const plate = visible("Plate");
+      const ring = visible("Ring");
+      expect(plate.box, `Plate ${when}`).toEqual([0, 0, 0, 20, 10, 8]);
+      // Copies at 90 (x -10..0, y 0..20), 180 (x -20..0, y -10..0) and 270
+      // degrees (x 0..10, y -20..0).
+      expect(ring.box, `Ring ${when}`).toEqual([-20, -20, 0, 10, 20, 8]);
+      expect(
+        Math.abs(ring.volume - 3 * plate.volume),
+        `Ring ${ring.volume} mm3, plate ${plate.volume} ${when}`,
+      ).toBeLessThan(1e-6 * plate.volume);
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
+  it("turns a part-turn pattern the way Fusion's instances go", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    probe.timeline.push(
+      platePattern("Fan", ["P2", "P3"], 3, 90, [0, -45, -90]),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    // The plate's own mesh turned -45 and -90 degrees about Z.  (Its corner
+    // at (20, 10) is an arc, so the box isn't the rectangle's.)  Turned the
+    // other way it would sit at negative x.
+    const plate = useStore
+      .getState()
+      .items.find((i) => i.name === "Plate" && i.visible !== false);
+    const turned = (deg) => {
+      const [c, s] = [Math.cos, Math.sin].map((f) => f((deg * Math.PI) / 180));
+      return measure(plate, ([x, y, z]) => [x * c - y * s, x * s + y * c, z]);
+    };
+    const [a, b] = [turned(-45), turned(-90)];
+    const want = [
+      ...a.lo.map((v, k) => Math.min(v, b.lo[k])),
+      ...a.hi.map((v, k) => Math.max(v, b.hi[k])),
+    ];
+    expect(want[0], "the copies sit at positive x").toBeGreaterThan(-1e-9);
+    visible("Fan").box.forEach((v, k) =>
+      expect(v, `box ${k}`).toBeCloseTo(want[k], 3),
+    );
+  }, 60000);
+
+  // A Combine whose tools are every copy of a pattern takes the one body
+  // they are here, once.
+  it("combines a pattern's copies as the one body they are", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const body = (n) => ({ type: "adsk::fusion::BRepBody", name: n });
+    probe.timeline.push(
+      platePattern("Ring", ["P2", "P3", "P4"], 4, 360, [0, 90, 180, 270]),
+      {
+        name: "Combine1",
+        entityType: "adsk::fusion::CombineFeature",
+        entity: {
+          operation: 0,
+          isKeepToolBodies: false,
+          isNewComponent: false,
+        },
+        inputs: {
+          targetBody: body("Plate"),
+          toolBodies: { items: ["P2", "P3", "P4"].map(body) },
+        },
+      },
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const bodies = useStore
+      .getState()
+      .items.filter((i) => i.type !== "sketch" && i.visible !== false);
+    expect(bodies.map((i) => i.name)).toEqual(["Plate"]);
+    expect(visible("Plate").box).toEqual([-20, -20, 0, 20, 20, 8]);
+    // Each body once: three copies' names are one body, and a Boolean of it
+    // with itself would be rebuilt at every recalculation for nothing.
+    const ids = bodies[0].regenerator.inputIds;
+    expect(new Set(ids).size, `inputs ${ids}`).toBe(ids.length);
+  }, 60000);
+
+  // A Combine of copies with each other only: Fusion merges them into one
+  // body, which here they already are.
+  it("joins a pattern's copies to each other as the body they already are", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const body = (n) => ({ type: "adsk::fusion::BRepBody", name: n });
+    probe.timeline.push(
+      platePattern("Ring", ["P2", "P3", "P4"], 4, 360, [0, 90, 180, 270]),
+      {
+        name: "Combine1",
+        entityType: "adsk::fusion::CombineFeature",
+        entity: {
+          operation: 0,
+          isKeepToolBodies: false,
+          isNewComponent: false,
+        },
+        inputs: {
+          targetBody: body("P2"),
+          toolBodies: { items: ["P3", "P4"].map(body) },
+        },
+      },
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const names = useStore
+      .getState()
+      .items.filter((i) => i.type !== "sketch" && i.visible !== false)
+      .map((i) => i.name);
+    expect(names).toEqual(["Plate", "Ring"]);
+    expect(visible("Ring").box).toEqual([-20, -20, 0, 10, 20, 8]);
+    await recalculateTimeline(true);
+    expect(visible("Ring").box, "after a full recalculation").toEqual([
+      -20, -20, 0, 10, 20, 8,
+    ]);
+  }, 60000);
+
+  // A Move of every copy moves the one body once.  (moveBody moves from
+  // where a body is, so once per copy would lift it three times as far.)
+  it("moves a pattern's copies once, as the one body they are", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const copies = ["P2", "P3", "P4"].map((n) => ({
+      type: "adsk::fusion::BRepBody",
+      name: n,
+    }));
+    probe.timeline.push(
+      platePattern("Ring", ["P2", "P3", "P4"], 4, 360, [0, 90, 180, 270]),
+      {
+        name: "Lift",
+        entityType: "adsk::fusion::MoveFeature",
+        entity: { bodies: { items: copies } },
+        inputs: {
+          inputEntities: { items: copies },
+          definition: {
+            type: "adsk::fusion::MoveFeatureFreeMoveDefinition",
+            transform: {
+              array: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.5, 0, 0, 0, 1],
+            },
+          },
+        },
+      },
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(visible("Ring").box, "lifted 5 mm").toEqual([
+      -20, -20, 5, 10, 20, 13,
+    ]);
+    await recalculateTimeline(true);
+    expect(visible("Ring").box, "after a full recalculation").toEqual([
+      -20, -20, 5, 10, 20, 13,
+    ]);
+  }, 60000);
+
+  // An extrude joined to the source and every copy fuses each body once.
+  it("extrudes onto a pattern's copies, fusing each body once", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const merge = structuredClone(
+      probe.timeline.find((e) => e.name === "Extrude3"),
+    );
+    merge.name = "Merge";
+    merge.inputs = {
+      participantBodies: ["Plate", "P2", "P3", "P4"].map((n) => ({
+        type: "adsk::fusion::BRepBody",
+        name: n,
+      })),
+    };
+    probe.timeline.push(
+      platePattern("Ring", ["P2", "P3", "P4"], 4, 360, [0, 90, 180, 270]),
+      merge,
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const bodies = useStore
+      .getState()
+      .items.filter((i) => i.type !== "sketch" && i.visible !== false);
+    expect(bodies.map((i) => i.name)).toEqual(["Plate"]);
+    expect(visible("Plate").box).toEqual([-20, -20, 0, 20, 20, 8]);
+    const ids = bodies[0].regenerator.inputIds;
+    expect(ids.length, `inputs ${ids}`).toBe(2);
+  }, 60000);
+
   // The coaster's Combine1: cut a copy out of a body and keep the copy.  The
   // cut body keeps its name, and the tool is still there, unchanged.
   it("cuts with a Combine and keeps its tool body", async () => {
@@ -980,6 +1225,52 @@ describe("executeFusionPlan", () => {
       const fh = fusion.max.map((v) => v * 10);
       lo.forEach((v, k) => expect(v, `min ${k}`).toBeCloseTo(fl[k], 1));
       hi.forEach((v, k) => expect(v, `max ${k}`).toBeCloseTo(fh[k], 1));
+    },
+    120000,
+  );
+
+  // The cookie cutter is one segment patterned round Z, then cut and joined
+  // across every copy; before patterns were imported only the segment came
+  // across.  Measured against what Fusion reported for its one
+  // body, read from the dump.
+  const cookie = "fusion-exports/Cookie Cutter v4-probe.json";
+  it.skipIf(!fs.existsSync(cookie))(
+    "rebuilds the cookie cutter's pattern to Fusion's volume",
+    async () => {
+      useStore.getState().newDocument();
+      const probe = JSON.parse(fs.readFileSync(cookie, "utf8"));
+      const result = await executeFusionPlan(planFromProbe(probe));
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      expect(result.notes.join("\n")).not.toMatch(/not imported yet/);
+      const fusion = probe.bodies[0];
+      const shown = useStore
+        .getState()
+        .items.filter((i) => i.type !== "sketch" && i.visible !== false);
+      expect(shown.map((i) => i.name)).toEqual([fusion.name]);
+      const exact =
+        Math.abs(
+          occAddon.shapeVolume(
+            buildItemShapeLocal(
+              shown[0],
+              useStore.getState().items,
+              activePrecision(),
+            ),
+            1e-6,
+          ),
+        ) * 1000;
+      const fusionMm3 = fusion.volume * 1000;
+      expect(
+        Math.abs(exact - fusionMm3) / fusionMm3,
+        `ours ${exact.toFixed(3)} mm3, Fusion ${fusionMm3.toFixed(3)} mm3`,
+      ).toBeLessThan(1e-6);
+      // Off the mesh, whose chords stop short of the outer circle.
+      const { lo, hi } = measure(shown[0]);
+      lo.forEach((v, k) =>
+        expect(v, `min ${k}`).toBeCloseTo(fusion.min[k] * 10, 1),
+      );
+      hi.forEach((v, k) =>
+        expect(v, `max ${k}`).toBeCloseTo(fusion.max[k] * 10, 1),
+      );
     },
     120000,
   );

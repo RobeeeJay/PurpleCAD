@@ -18,6 +18,7 @@ import {
   bevelSteps,
   combineStep,
   copyStep,
+  patternStep,
   extrudeStep,
   kind,
   loftStep,
@@ -529,6 +530,43 @@ export function probeVersionNote(version) {
   return null;
 }
 
+// Why a planned step can't take a pattern's copies, or null.  The copies are
+// one body here, so a step must take all of them or none: turning one copy
+// would turn them all.
+function splitPattern(step, patterns) {
+  const takes = new Set(
+    [
+      ...(step.op !== "new" ? (step.targets ?? []) : []),
+      step.target,
+      ...(step.tools ?? []),
+      step.from,
+      ...(step.kind === "move" ? step.bodyNames : []),
+      step.bodyName,
+      step.source,
+    ].filter(Boolean),
+  );
+  for (const [name, copies] of patterns) {
+    const n = copies.filter((c) => takes.has(c)).length;
+    if (n > 0 && n < copies.length)
+      return `it changes only some of ${name}'s copies`;
+  }
+  return null;
+}
+
+// The same for a Combine that cuts or intersects a pattern's copies with
+// each other: Fusion keeps the target copy apart from the ones it takes, and
+// here there is nothing to keep apart.
+function patternWithItself(step, patterns) {
+  if (step.kind !== "combine" || step.op === "union") return null;
+  for (const [name, copies] of patterns)
+    if (
+      copies.includes(step.target) &&
+      step.tools.some((t) => copies.includes(t))
+    )
+      return `it ${step.op === "difference" ? "cuts" : "intersects"} ${name}'s copies with each other`;
+  return null;
+}
+
 export function planFromProbe(probe, { up } = {}) {
   const report = [];
   // Told, else the preference the probe recorded (version 3), else Z.
@@ -555,44 +593,58 @@ export function planFromProbe(probe, { up } = {}) {
   // Each sketch's texts as planned, for the extrudes of text to find.
   const sketchTexts = new Map();
   const canvases = [];
+  // Each imported pattern's copies, which are one body here.
+  const patterns = new Map();
   for (const entry of probe.timeline ?? []) {
     if (entry.isSuppressed || entry.isGroup) continue;
     const k = kind(entry.entityType);
+    const before = new Set(bodies);
+    let planned = [];
     if (k === "Sketch") {
       sketchTransforms.set(entry.entity.name, entry.entity.transform);
       const step = sketchStep(entry, toScene, variables, report);
       sketchTexts.set(step.name, step.texts);
       steps.push(step);
-    } else if (k === "ExtrudeFeature") {
-      const s = extrudeStep(
-        entry,
-        bodies,
-        sketchTransforms,
-        sketchTexts,
-        report,
-      );
-      if (s) steps.push(s);
-    } else if (k === "LoftFeature") {
-      const s = loftStep(entry, bodies, report);
-      if (s) steps.push(s);
-    } else if (k === "FilletFeature")
-      steps.push(...bevelSteps(entry, bodies, toScene, report));
+    } else if (k === "ExtrudeFeature")
+      planned = [
+        extrudeStep(entry, bodies, sketchTransforms, sketchTexts, report),
+      ];
+    else if (k === "LoftFeature") planned = [loftStep(entry, bodies, report)];
+    else if (k === "FilletFeature")
+      planned = bevelSteps(entry, bodies, toScene, report);
     else if (k === "ChamferFeature")
-      steps.push(...bevelSteps(entry, bodies, toScene, report, true));
-    else if (k === "CombineFeature") {
-      const s = combineStep(entry, bodies, report);
-      if (s) steps.push(s);
-    } else if (k === "CopyPasteBody") {
-      const s = copyStep(entry, bodies, report);
-      if (s) steps.push(s);
-    } else if (k === "MoveFeature") {
-      const s = moveStep(entry, bodies, toScene, report);
-      if (s) steps.push(s);
-    } else if (k === "Canvas") {
+      planned = bevelSteps(entry, bodies, toScene, report, true);
+    else if (k === "CombineFeature")
+      planned = [combineStep(entry, bodies, report)];
+    else if (k === "CopyPasteBody") planned = [copyStep(entry, bodies, report)];
+    else if (k === "MoveFeature")
+      planned = [moveStep(entry, bodies, toScene, report)];
+    else if (k === "CircularPatternFeature")
+      planned = [patternStep(entry, bodies, toScene, report)];
+    else if (k === "Canvas") {
       const c = canvasImage(entry, report);
       if (c) canvases.push({ ...c, at: steps.length });
     } else
       report.push(`${entry.name}: ${k || "this step"} is not imported yet`);
+    planned = planned.filter(Boolean);
+    const why = planned
+      .flatMap((s) => [
+        splitPattern(s, patterns),
+        patternWithItself(s, patterns),
+      ])
+      .find(Boolean);
+    if (why) {
+      report.push(
+        `${entry.name}: not imported yet, because ${why}, which PurpleCAD makes as one body`,
+      );
+      bodies.clear();
+      for (const b of before) bodies.add(b);
+      continue;
+    }
+    for (const s of planned) {
+      if (s.kind === "pattern") patterns.set(s.name, s.copies);
+      steps.push(s);
+    }
   }
   // Last, so a canvas also reaches the sketches drawn after it; insertions
   // go from the back so earlier positions stay put.

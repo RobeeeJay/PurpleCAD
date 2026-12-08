@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import fs from "fs";
+import * as THREE from "three";
 import { planFromProbe, fusionDesignName, PROBE_VERSION } from "../plan.js";
 
 const read = (name) =>
@@ -503,5 +504,233 @@ describe("planFromProbe", () => {
     expect(
       planFromProbe(probe).steps.find((s) => s.name === "Extrude2").targets,
     ).toEqual(["Plate"]);
+  });
+});
+
+// Fusion's CircularPatternFeature of one body as the probe writes it: what it
+// patterns under `inputs` (read with the timeline rolled back), where each
+// instance is (row-major transforms, the first one the source itself), and
+// the bodies after it, the source among them.
+const BODY = "adsk::fusion::BRepBody";
+function circularPattern(
+  name,
+  source,
+  copies,
+  { count, degrees, at, origin = [0, 0, 0], patterns = BODY },
+) {
+  const o = new THREE.Vector3(...origin);
+  const turn = (deg) =>
+    new THREE.Matrix4()
+      .makeTranslation(o.x, o.y, o.z)
+      .multiply(
+        new THREE.Matrix4().makeRotationAxis(
+          new THREE.Vector3(0, 0, 1),
+          (deg * Math.PI) / 180,
+        ),
+      )
+      .multiply(new THREE.Matrix4().makeTranslation(-o.x, -o.y, -o.z))
+      .transpose().elements;
+  const body = (n) => ({ type: BODY, name: n });
+  return {
+    name,
+    entityType: "adsk::fusion::CircularPatternFeature",
+    entity: {
+      quantity: { value: count },
+      totalAngle: { value: (degrees * Math.PI) / 180 },
+      isSymmetric: false,
+      suppressedElementsIds: [],
+      bodies: {
+        count: copies.length + 1,
+        items: [...copies, source].map(body),
+      },
+    },
+    inputs: {
+      inputEntities: { items: [{ type: patterns, name: source }] },
+      axis: {
+        geometry: {
+          origin: { array: origin },
+          direction: { array: [0, 0, 1] },
+        },
+      },
+      patternElements: {
+        items: (at ?? []).map((deg, id) => ({
+          id,
+          transform: { array: turn(deg) },
+        })),
+      },
+    },
+  };
+}
+
+describe("circular patterns", () => {
+  const plate = () => read("fusion-plate-probe.json");
+  const body = (name) => ({ type: BODY, name });
+  const combine = (name, tools) => ({
+    name,
+    entityType: "adsk::fusion::CombineFeature",
+    entity: { operation: 0, isKeepToolBodies: false, isNewComponent: false },
+    inputs: {
+      targetBody: body("Plate"),
+      toolBodies: { items: tools.map(body) },
+    },
+  });
+
+  // A full turn is spaced as PurpleCAD spaces it, so it needs no instance
+  // to say which way it goes; a part turn is spaced end to end, so its
+  // count of 3 over 90 degrees puts copies 45 degrees apart, and the
+  // instances' transforms say which way.
+  it("plans a pattern of a body as one body of copies, turning as Fusion's instances do", () => {
+    const probe = plate();
+    probe.timeline.push(
+      circularPattern("Ring", "Plate", ["c1", "c2", "c3"], {
+        count: 4,
+        degrees: 360,
+      }),
+      circularPattern("Fan", "Plate", ["f1", "f2"], {
+        count: 3,
+        degrees: 90,
+        at: [0, -45, -90],
+        origin: [0.5, 0, 0],
+      }),
+    );
+    const plan = planFromProbe(probe);
+    const ring = plan.steps.find((s) => s.name === "Ring");
+    const fan = plan.steps.find((s) => s.name === "Fan");
+    expect(plan.report.join("\n")).not.toMatch(/Ring|Fan/);
+    expect(ring).toMatchObject({
+      kind: "pattern",
+      source: "Plate",
+      copies: ["c1", "c2", "c3"],
+      count: 4,
+    });
+    expect(ring.angleRad).toBeCloseTo(2 * Math.PI, 12);
+    // Fusion's Z-up axis is the scene's Y; an origin 5 mm along x stays there.
+    expect(
+      [ring.axisDir.x, ring.axisDir.y, ring.axisDir.z].map((v) => v + 0),
+    ).toEqual([0, 1, 0].map((v) => expect.closeTo(v, 12)));
+    expect(fan.count).toBe(3);
+    // PurpleCAD turns copy k by angleRad * k / count: -135 degrees over 3.
+    expect(fan.angleRad).toBeCloseTo((-3 * Math.PI) / 4, 12);
+    expect(fan.axisOrigin.x).toBeCloseTo(0.5, 12);
+  });
+
+  it("skips a pattern it can't make, saying why", () => {
+    const probe = plate();
+    probe.timeline.push(
+      circularPattern("Faces", "Plate", ["a1"], {
+        count: 2,
+        degrees: 360,
+        patterns: "adsk::fusion::BRepFace",
+      }),
+      // Symmetric: the instances spread both ways from the source.
+      circularPattern("Both", "Plate", ["b1", "b2"], {
+        count: 3,
+        degrees: 90,
+        at: [-45, 0, 45],
+      }),
+      circularPattern("Blind", "Plate", ["d1", "d2"], {
+        count: 3,
+        degrees: 90,
+      }),
+      circularPattern("Short", "Plate", ["e1"], { count: 3, degrees: 360 }),
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.filter((s) => s.kind === "pattern")).toEqual([]);
+    expect(plan.report).toEqual(
+      expect.arrayContaining([
+        "Faces: not imported yet, because it patterns a BRepFace, not a body",
+        "Both: not imported yet, because its instances aren't where a circular pattern puts them",
+        "Blind: not imported yet, because the dump doesn't say where its instances are",
+        "Short: not imported yet, because it makes 1 bodies for 2 copies",
+      ]),
+    );
+  });
+
+  // A pattern's copies are one body in PurpleCAD: a step taking some of them
+  // would change them all.  It is skipped, and whatever it would have
+  // consumed is still there for the next step, which takes them all.  A join
+  // that takes them all merges them into its body, so they're gone after it.
+  it("refuses a step that takes only some of a pattern's copies", () => {
+    const probe = plate();
+    const join = structuredClone(
+      probe.timeline.find((e) => e.name === "Extrude3"),
+    );
+    join.name = "Merge";
+    join.inputs = { participantBodies: ["Plate", "c2", "c3"].map(body) };
+    probe.timeline.push(
+      circularPattern("Ring", "Plate", ["c1", "c2", "c3"], {
+        count: 4,
+        degrees: 360,
+      }),
+      combine("Some", ["c1"]),
+      combine("All", ["c1", "c2", "c3"]),
+      circularPattern("Ring2", "Plate", ["r1", "r2"], {
+        count: 3,
+        degrees: 360,
+      }),
+      join,
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.map((s) => s.name)).toEqual(
+      expect.arrayContaining(["Ring", "All", "Ring2"]),
+    );
+    expect(plan.steps.map((s) => s.name)).not.toContain("Some");
+    expect(plan.report).toContain(
+      "Some: not imported yet, because it changes only some of Ring's copies, which PurpleCAD makes as one body",
+    );
+    // c2 and c3 went into the Plate with All, so Merge can't find them.
+    expect(plan.report).toContain(
+      "Merge: not imported yet, because its body c2, c3 was not imported",
+    );
+
+    const merged = plate();
+    const all = structuredClone(join);
+    all.inputs = { participantBodies: ["Plate", "r1", "r2"].map(body) };
+    merged.timeline.push(
+      circularPattern("Ring2", "Plate", ["r1", "r2"], {
+        count: 3,
+        degrees: 360,
+      }),
+      all,
+      combine("After", ["r1"]),
+    );
+    const after = planFromProbe(merged);
+    expect(after.steps.find((s) => s.name === "Merge").targets).toEqual([
+      "Plate",
+      "r1",
+      "r2",
+    ]);
+    expect(after.report).toContain(
+      "After: not imported yet, because its body r1 was not imported",
+    );
+  });
+
+  // Fusion keeps the target copy and cuts the others away from it; here the
+  // copies are one body, so there is nothing to keep apart.
+  it("refuses cutting or intersecting a pattern's copies with each other", () => {
+    const probe = plate();
+    const cut = combine("Cut", ["c2", "c3"]);
+    cut.inputs.targetBody = body("c1");
+    cut.entity.operation = 1;
+    const meet = structuredClone(cut);
+    meet.name = "Meet";
+    meet.entity.operation = 2;
+    probe.timeline.push(
+      circularPattern("Ring", "Plate", ["c1", "c2", "c3"], {
+        count: 4,
+        degrees: 360,
+      }),
+      cut,
+      meet,
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.map((s) => s.name)).not.toContain("Cut");
+    expect(plan.steps.map((s) => s.name)).not.toContain("Meet");
+    expect(plan.report).toContain(
+      "Cut: not imported yet, because it cuts Ring's copies with each other, which PurpleCAD makes as one body",
+    );
+    expect(plan.report).toContain(
+      "Meet: not imported yet, because it intersects Ring's copies with each other, which PurpleCAD makes as one body",
+    );
   });
 });
