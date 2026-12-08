@@ -62,10 +62,12 @@ const bbox = (id) =>
     };
   }, id);
 
-// Where the body actually IS, in world scene units. The revolve profile is not
-// anchored in sketch space -- nothing pins it to the origin -- so the spun body
-// lands wherever the solver left it. Everything placed against it (the plinth,
-// the handles) is measured off this rather than assumed.
+// Where the body actually IS, in world scene units. Everything placed against
+// it (the plinth, the handles) is measured off this rather than assumed. This
+// used to blame the solver for the body landing away from its sketch; that was
+// mostly a bug -- the revolve was built about its profile's vertex mean and
+// placed by its area centroid, 27 mm apart on this profile. It sits on its
+// sketch now, but nothing pins the profile to the origin.
 const worldBox = (id) =>
   page.evaluate((n) => {
     const it = window.__store.getState().items.find((i) => i.id === n);
@@ -547,7 +549,7 @@ test.describe.serial("trophy", () => {
         // A path per side: a bezier that leaves the bowl wall high up, bulges
         // outward, and comes back to the wall lower down -- a handle you can
         // get a finger through. Authored in WORLD x/y off the measured body,
-        // since the spun profile is not anchored in sketch space.
+        // since nothing pins the spun profile to the origin.
         for (const [id, sign] of [
           [340, 1],
           [341, -1],

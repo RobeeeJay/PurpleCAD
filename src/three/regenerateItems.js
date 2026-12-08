@@ -289,6 +289,9 @@ export async function regenerateItemsForResolution(
     // can re-anchor the user's move-delta onto a fresh base (resolveChainedPosition)
     // instead of leaving the position pinned to a stale source after an insert/edit.
     if (result.basePosition) nextRegen.basePosition = result.basePosition;
+    // Its centerOffset is now measured about the profile's area centroid (see
+    // occOps.js#revolveArgs); an older revolve's was about the vertex mean.
+    if (r.kind === "revolve") nextRegen.centroid = "area";
     // A combined body's mesh is local to its first input's position, which
     // moves when that input does (a sketch edit moving the first prism).  The
     // OCC rebuild localises by originalCenter, so it must move too, or every

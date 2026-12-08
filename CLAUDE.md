@@ -1385,6 +1385,18 @@ Established landmines (each was a real bug — extend this list, never shrink it
   derivation counts a gizmo move made AFTER the op as offset, so a moved old
   body still rebuilds where it stood before the move -- measured on a
   synthetic push/pull; no document that old exists to check.
+- **A profile is placed by its AREA centroid, so it must be BUILT about it
+  too.** `buildBrushTransform` places every profile at `polyAreaCentroid`;
+  the revolve built its profile about the vertex mean (`polyCentroid`), so
+  every revolve sat off its sketch by the difference -- 5 mm on the queen,
+  27 mm on the trophy -- while a triangle or rectangle (where the two
+  coincide) showed nothing. The e2e flows measured the body and blamed the
+  solver. `revolveArgs` now builds about the area centroid and the revolve
+  records `centroid: "area"`; one saved before has its `centerOffset`
+  measured about the vertex mean, so `buildItemShapeLocal` keeps that centre
+  for it until a recalculation rebuilds it (and moves it onto its sketch).
+  `revolvePlacement.test.js`. A pipe is built in world and only uses the
+  centre to put the profile on its path, so it was not affected.
 
 **Checklist when adding/altering any op or feature that touches existing bodies:**
 

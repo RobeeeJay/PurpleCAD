@@ -140,13 +140,16 @@ function resolveAxisLocal(axis, allItems, profile) {
 // Build makeRevolve args from a revolve recipe.  The renderer pre-bakes the
 // live polygon into source.profile.polygon2D before IPC (like chamfer), so this
 // reads it directly; the axis is resolved from the live sketch in allItems.
-function revolveArgs(source, axis, allItems) {
+// Built about the area centroid, where the body is placed; a revolve saved
+// before carries a centerOffset measured about the vertex mean, so rebuilding
+// one passes byArea false (mirrors occOps.js).
+function revolveArgs(source, axis, allItems, byArea = true) {
   const poly = source && source.profile && source.profile.polygon2D;
   if (!poly || poly.length < 3) return null;
   const ax = resolveAxisLocal(axis, allItems, source.profile);
   if (!ax) return null;
   const holes = (source.profile.holes || []).filter((h) => h && h.length >= 3);
-  const c = polyCentroid(poly);
+  const c = byArea ? polyAreaCentroid(poly) : polyCentroid(poly);
   return { ...profileLoopsForOcc(source.profile, poly, holes), cx: c.x, cy: c.y, ax };
 }
 
@@ -871,7 +874,7 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "revolve") {
-      const args = revolveArgs(regen.source, regen.axis, allItems);
+      const args = revolveArgs(regen.source, regen.axis, allItems, regen.centroid === "area");
       if (!args) return null;
       const resultId = occ.makeRevolve(
         args.outerFlat, args.holesFlat, args.cx, args.cy,

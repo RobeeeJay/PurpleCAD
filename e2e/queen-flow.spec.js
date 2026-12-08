@@ -87,9 +87,12 @@ const tris = (id) =>
     id,
   );
 
-// Where the body actually is in world units. The revolve profile is not
-// anchored in sketch space, so the spun piece lands wherever the solver left
-// it and anything placed against it is measured off this.
+// Where the body actually is in world units; anything placed against it is
+// measured off this. This used to say the spun piece "lands wherever the
+// solver left it". Most of that was a bug: the revolve was built about its
+// profile's vertex mean and placed by its area centroid, 5 mm apart on this
+// profile. It sits on its sketch now, but nothing pins the profile to the
+// origin, so a re-solve can still move it.
 const worldBox = (id) =>
   page.evaluate((n) => {
     const it = window.__store.getState().items.find((i) => i.id === n);
