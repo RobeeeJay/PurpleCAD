@@ -1,0 +1,456 @@
+// The body features of a Fusion probe dump as PurpleCAD build steps: extrude,
+// move, combine, copy and the bevels.  Pure, like plan.js, which calls these
+// in timeline order and owns the sketches.
+
+import * as THREE from "three";
+import { lengthFormula } from "./expressions.js";
+import { fillTextBox, findText } from "./texts.js";
+
+export const kind = (type) =>
+  String(type ?? "")
+    .split("::")
+    .pop();
+
+const items = (v) => v?.items ?? (v && !v.error && v.type ? [v] : []);
+
+// A list the probe cut short: before version 5 it wrote at most 25 items of
+// any list, and a medal's 33 letters came across as 25, silently.  Says which
+// list, or null when it's whole.
+const shortOf = (v, what) =>
+  typeof v?.count === "number" &&
+  Array.isArray(v.items) &&
+  v.count > v.items.length
+    ? `the dump lists only ${v.items.length} of its ${v.count} ${what}; version 5 of the probe writes them all`
+    : null;
+
+// A Fusion parameter as a PurpleCAD length: its formula when the grammar can
+// say it, else its value in mm.  `note` explains a fallback.
+function length(param) {
+  const formula = lengthFormula(param?.expression);
+  if (formula != null) return { formula };
+  return {
+    formula: String(Number((param.value * 10).toPrecision(12))),
+    note: `"${param.expression}" has no PurpleCAD formula; used its value`,
+  };
+}
+
+// adsk.fusion.FeatureOperations
+const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
+
+// How far a flat face parallel to a sketch lies along the sketch's normal
+// (scene units), or null with a reason.
+function faceAlong(face, sketchTransform, what) {
+  const t = sketchTransform;
+  const normal = [t[2], t[6], t[10]];
+  const origin = [t[3], t[7], t[11]];
+  const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  if (
+    face.surface !== "Plane" ||
+    Math.abs(Math.abs(dot(face.normal, normal)) - 1) > 1e-9
+  )
+    return { reason: `it ${what} a face that isn't parallel to its sketch` };
+  return {
+    value: dot(
+      face.point.map((v, i) => v - origin[i]),
+      normal,
+    ),
+  };
+}
+
+// Where an extrude starts, as a distance along its sketch's normal (scene
+// units), or null with a reason.  A start from a face is supported when the
+// face is flat and parallel to the sketch: then it is PurpleCAD's startOffset.
+function startOffset(f, sketchTransform) {
+  const start = f.startExtent;
+  const k = kind(start?.type);
+  if (!start || k === "ProfilePlaneStartDefinition") return { value: 0 };
+  const offset = start.offset?.value ?? 0;
+  if (k === "OffsetStartDefinition") return { value: offset };
+  if (
+    k === "FromEntityStartDefinition" &&
+    kind(start.entity?.type) === "BRepFace"
+  ) {
+    const at = faceAlong(start.entity, sketchTransform, "starts from");
+    return at.reason ? at : { value: at.value + offset };
+  }
+  return { reason: `it starts from a ${k}` };
+}
+
+// An extrude's depth as a formula in mm, or a reason it can't be had.  One
+// that runs up to a flat face parallel to its sketch is the distance from its
+// start to that face -- a number, fixed at the import: Fusion's follows the
+// face if the face later moves, PurpleCAD's stays put.
+function extrudeDepth(f, sketchTransform, start) {
+  const k = kind(f.extentOne?.type);
+  if (k === "DistanceExtentDefinition") return length(f.extentOne.distance);
+  if (
+    k === "ToEntityExtentDefinition" &&
+    kind(f.extentOne.entity?.type) === "BRepFace"
+  ) {
+    const at = faceAlong(f.extentOne.entity, sketchTransform, "runs up to");
+    if (at.reason) return at;
+    const cm = at.value + (f.extentOne.offset?.value ?? 0) - start;
+    return {
+      formula: String(Number((cm * 10).toPrecision(12))),
+      note: `runs up to a face, so its depth is fixed at ${Number((cm * 10).toPrecision(6))} mm`,
+    };
+  }
+  return { reason: `it extends to a ${k}, not a distance or a face` };
+}
+
+export function extrudeStep(
+  entry,
+  bodies,
+  sketchTransforms,
+  sketchTexts,
+  report,
+) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const op = OPERATIONS[f.operation];
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  if (!op) return skip("only new-body, join and cut extrudes are imported");
+  if (f.hasTwoExtents || f.symmetricExtent || f.isThinExtrude)
+    return skip("it is two-sided, symmetric or thin");
+  if (Math.abs(f.taperAngleOne?.value ?? 0) > 1e-12)
+    return skip("it is tapered");
+  const cut =
+    shortOf(f.profile, "profiles") ?? shortOf(entry.entity.bodies, "bodies");
+  if (cut) return skip(cut);
+  const all = items(f.profile);
+  // Fusion can also extrude a sketch text object itself.  Its items name no
+  // sketch; they're found by their characters and place among the sketches'
+  // texts.  (Unchecked, a text's missing sketch passed the one-sketch check
+  // below as a single `undefined` sketch, and the planner threw.)
+  const profiles = all.filter((p) => kind(p.type) === "Profile");
+  const textItems = all.filter((p) => kind(p.type) === "SketchText");
+  const other = all.find(
+    (p) => !["Profile", "SketchText"].includes(kind(p.type)),
+  );
+  if (other)
+    return skip(`it extrudes a ${kind(other.type)} rather than profiles`);
+  const texts = textItems.map((t) => findText(t, sketchTexts));
+  if (texts.includes(null))
+    return skip("its text isn't in any sketch the dump has");
+  texts.forEach((t, i) =>
+    fillTextBox(sketchTexts.get(t.sketch), t.index, textItems[i]),
+  );
+  const sketches = new Set([
+    ...profiles.map((p) => p.sketch),
+    ...texts.map((t) => t.sketch),
+  ]);
+  if (!all.length || sketches.size !== 1)
+    return skip("its profiles are not all from one sketch");
+  const [sketch] = sketches;
+  const start = startOffset(f, sketchTransforms.get(sketch));
+  if (start.reason) return skip(start.reason);
+  const depth = extrudeDepth(f, sketchTransforms.get(sketch), start.value);
+  if (depth.reason) return skip(depth.reason);
+  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
+  // A join or cut works on bodies that exist already: the ones Fusion was
+  // told to (participantBodies, readable from probe version 3), or, when
+  // that is empty or unreadable, the bodies it reports afterwards, which
+  // have the same names.
+  const participants = Array.isArray(f.participantBodies)
+    ? f.participantBodies.map((b) => b.name).filter(Boolean)
+    : [];
+  const targets = participants.length ? participants : bodyNames;
+  if (op !== "new") {
+    const missing = targets.filter((b) => !bodies.has(b));
+    if (!targets.length || missing.length)
+      return skip(`its body ${missing.join(", ")} was not imported`);
+  }
+  if (op === "new" && texts.length && bodyNames.length !== 1)
+    return skip(`it makes ${bodyNames.length} bodies from text`);
+  if (
+    op === "new" &&
+    bodyNames.length !== 1 &&
+    bodyNames.length !== profiles.length
+  )
+    return skip(
+      `it makes ${bodyNames.length} bodies from ${profiles.length} profiles`,
+    );
+  if (depth.note) report.push(`${name}: ${depth.note}`);
+  for (const b of bodyNames) bodies.add(b);
+  return {
+    kind: "extrude",
+    name,
+    op,
+    bodyNames,
+    targets,
+    sketch,
+    profiles: profiles.map((p) => ({
+      centroid: p.centroid.slice(0, 2),
+      area: p.area,
+    })),
+    // Indices into the sketch step's `texts`: each extruded whole.
+    texts: texts.map((t) => t.index),
+    // A negative depth extrudes the other way in both programs.
+    depth: depth.formula,
+    startOffset: start.value,
+  };
+}
+
+// A loft as PurpleCAD's Loft tool makes one: between two closed regions on
+// two sketches.  Fusion lets a section be several adjacent profiles at once
+// (the Glow Worm holder's ramps loft 2 into 5); together they bound a single
+// region of the sketch, so a section is planned as that region's area and
+// centre, and the executor finds it like an extrude's profile.
+export function loftStep(entry, bodies, report) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const op = OPERATIONS[f.operation];
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  if (!op) return skip("only new-body, join and cut lofts are imported");
+  if (f.isSolid === false) return skip("it makes a surface, not a solid");
+  if (f.isClosed) return skip("it closes back on its first section");
+  if (items(f.centerLineOrRails).length)
+    return skip("it follows a centre line or rails");
+  const cut =
+    shortOf(f.loftSections, "sections") ??
+    shortOf(entry.entity.bodies, "bodies");
+  if (cut) return skip(cut);
+  const sections = items(f.loftSections);
+  if (sections.length !== 2)
+    return skip(
+      `it has ${sections.length} sections, and PurpleCAD lofts between two`,
+    );
+  const planned = [];
+  for (const s of sections) {
+    // A held end bends the loft towards a direction PurpleCAD can't give.
+    const end = kind(s.endCondition?.type);
+    if (end && end !== "LoftFreeEndCondition")
+      return skip(`a section's end is held (${end})`);
+    const short = shortOf(s.entity, "profiles");
+    if (short) return skip(short);
+    const profiles = items(s.entity);
+    const other = profiles.find((p) => kind(p.type) !== "Profile");
+    if (!profiles.length || other)
+      return skip(
+        `a section is a ${kind(other?.type) || "nothing"} rather than profiles`,
+      );
+    if (new Set(profiles.map((p) => p.sketch)).size !== 1)
+      return skip("a section's profiles are not all from one sketch");
+    const area = profiles.reduce((a, p) => a + p.area, 0);
+    planned.push({
+      sketch: profiles[0].sketch,
+      // Each on its own too, for a sketch that offers only the pieces.
+      profiles: profiles.map((p) => ({
+        area: p.area,
+        centroid: p.centroid.slice(0, 2),
+      })),
+      area,
+      centroid: [0, 1].map(
+        (k) => profiles.reduce((a, p) => a + p.area * p.centroid[k], 0) / area,
+      ),
+    });
+  }
+  if (planned[0].sketch === planned[1].sketch)
+    return skip("both its sections are in one sketch");
+  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
+  // As for an extrude: the bodies Fusion was told to work on, else the ones
+  // it reports afterwards.
+  const participants = Array.isArray(f.participantBodies)
+    ? f.participantBodies.map((b) => b.name).filter(Boolean)
+    : [];
+  const targets = participants.length ? participants : bodyNames;
+  if (op !== "new") {
+    const missing = targets.filter((b) => !bodies.has(b));
+    if (!targets.length || missing.length)
+      return skip(`its body ${missing.join(", ")} was not imported`);
+    if (targets.length !== 1)
+      return skip(`it ${op}s ${targets.length} bodies at once`);
+  } else if (bodyNames.length !== 1)
+    return skip(`it makes ${bodyNames.length} bodies`);
+  for (const b of bodyNames) bodies.add(b);
+  return { kind: "loft", name, op, bodyNames, targets, sections: planned };
+}
+
+// A fillet edge set: each Fusion edge as two points ON it (the ends of a
+// straight edge, or an end and the middle of a curved one), and each face as
+// a point on it with its normal.  World frame, scene units.
+function selection(edgeSet, toScene) {
+  const point = (p) => new THREE.Vector3(...p).applyMatrix4(toScene).toArray();
+  const dir = (d) =>
+    new THREE.Vector3(...d).transformDirection(toScene).toArray();
+  const edges = [];
+  const faces = [];
+  for (const e of items(edgeSet.edges)) {
+    if (kind(e.type) === "BRepEdge") {
+      const straight = e.curve === "Line3D";
+      // a and b pick the edge (a curve by its start and middle).  The ends,
+      // middle and curve say which edges run on into each other (edgeChains),
+      // and `mm` how long it is, for the alert.
+      edges.push({
+        a: point(e.start),
+        b: point(straight ? e.end : e.mid),
+        ends: [point(e.start), point(e.end)],
+        ...(e.mid && { mid: point(e.mid) }),
+        curve: e.curve,
+        mm: (e.length ?? 0) * 10,
+      });
+    } else if (kind(e.type) === "BRepFace")
+      faces.push({ point: point(e.point), normal: dir(e.normal) });
+  }
+  return { edges, faces };
+}
+
+// A Move of whole bodies, as the rigid motion it applies in the scene frame
+// (a Matrix4's elements).  A free move is Fusion's own matrix; a rotation is
+// built about its axis's line.  Anything else -- moving faces, a point-to-
+// point move -- is skipped with its kind.
+export function moveStep(entry, bodies, toScene, report) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const moved = items(f.inputEntities ?? entry.entity.bodies);
+  const other = moved.find((m) => kind(m.type) !== "BRepBody");
+  if (!moved.length || other)
+    return skip(`it moves a ${kind(other?.type) || "selection"}, not bodies`);
+  const bodyNames = moved.map((b) => b.name);
+  const missing = bodyNames.filter((b) => !bodies.has(b));
+  if (missing.length)
+    return skip(`its body ${missing.join(", ")} was not imported`);
+  const def = f.definition ?? {};
+  const k = kind(def.type);
+  let motion;
+  if (k === "MoveFeatureFreeMoveDefinition" && def.transform?.array)
+    motion = new THREE.Matrix4().set(...def.transform.array);
+  else if (k === "MoveFeatureRotateDefinition" && def.axisEntity?.geometry) {
+    const line = def.axisEntity.geometry;
+    const o = new THREE.Vector3(...line.origin.array);
+    const axis = new THREE.Vector3(...line.direction.array).normalize();
+    motion = new THREE.Matrix4()
+      .makeTranslation(o.x, o.y, o.z)
+      .multiply(new THREE.Matrix4().makeRotationAxis(axis, def.angle.value))
+      .multiply(new THREE.Matrix4().makeTranslation(-o.x, -o.y, -o.z));
+  } else return skip(`it is a ${k || "move"} PurpleCAD can't read`);
+  const scene = toScene
+    .clone()
+    .multiply(motion)
+    .multiply(toScene.clone().invert());
+  const scale = new THREE.Vector3();
+  scene.decompose(new THREE.Vector3(), new THREE.Quaternion(), scale);
+  if (scale.toArray().some((v) => Math.abs(Math.abs(v) - 1) > 1e-9))
+    return skip("it scales as well as moving");
+  return { kind: "move", name, bodyNames, matrix: scene.elements.slice() };
+}
+
+// Fusion's Combine as a PurpleCAD Boolean.  Its target and tools can only be
+// read with the timeline rolled back to before it, so they are in the probe's
+// `inputs`; read after the feature, Fusion refuses them ("Didn't roll editing
+// feature back").
+const COMBINE_OPERATIONS = { 0: "union", 1: "difference", 2: "intersection" };
+
+export function combineStep(entry, bodies, report) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const cut = shortOf(f.toolBodies, "tool bodies");
+  if (cut) return skip(cut);
+  if (f.isNewComponent) return skip("it puts its result in a new component");
+  const op = COMBINE_OPERATIONS[f.operation];
+  if (!op)
+    return skip(
+      `its operation (${f.operation}) isn't a join, cut or intersect`,
+    );
+  const target = f.targetBody?.name;
+  const tools = items(f.toolBodies).map((b) => b.name);
+  if (!target || !tools.length)
+    return skip("the dump doesn't name its target and tool bodies");
+  const missing = [target, ...tools].filter((b) => !bodies.has(b));
+  if (missing.length)
+    return skip(`its body ${missing.join(", ")} was not imported`);
+  // Tools that aren't kept are gone in Fusion from here on.
+  if (!f.isKeepToolBodies) for (const t of tools) bodies.delete(t);
+  return {
+    kind: "combine",
+    name,
+    op,
+    target,
+    tools,
+    keepTools: !!f.isKeepToolBodies,
+  };
+}
+
+// A copied body: Fusion's CopyPasteBody names its source (sourceBody) and
+// the copy it made (bodies).  One body per copy: with several, nothing in the
+// dump says which copy is which source's.
+export function copyStep(entry, bodies, report) {
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const from = items(entry.entity.sourceBody);
+  const to = items(entry.entity.bodies);
+  if (from.length !== 1 || to.length !== 1)
+    return skip(
+      from.length > 1
+        ? "it copies more than one body, and the dump doesn't say which copy came from which"
+        : "the dump doesn't say which body it copies",
+    );
+  if (!bodies.has(from[0].name))
+    return skip(`its body ${from[0].name} was not imported`);
+  bodies.add(to[0].name);
+  return { kind: "copy", name, from: from[0].name, to: to[0].name };
+}
+
+// A Fusion fillet's or chamfer's edge sets, one step each: a PurpleCAD
+// bevel has one size.  A fillet set needs a constant radius; a chamfer set an
+// equal distance (two distances, or a distance and an angle, are skipped).
+export function bevelSteps(entry, bodies, toScene, report, chamfer = false) {
+  const cut = shortOf(entry.inputs?.edgeSets, "edge sets");
+  if (cut) {
+    report.push(`${entry.name}: not imported, because ${cut}`);
+    return [];
+  }
+  const sets = items(entry.inputs?.edgeSets);
+  const bodyName = items(entry.entity.bodies)[0]?.name;
+  if (!bodies.has(bodyName)) {
+    report.push(`${entry.name}: its body "${bodyName}" was not imported`);
+    return [];
+  }
+  const want = chamfer
+    ? "EqualDistanceChamferEdgeSet"
+    : "ConstantRadiusFilletEdgeSet";
+  const steps = [];
+  sets.forEach((set, i) => {
+    if (kind(set.type) !== want) {
+      report.push(`${entry.name}: a ${kind(set.type)} is not imported yet`);
+      return;
+    }
+    const short = shortOf(set.edges, "edges and faces");
+    if (short) {
+      report.push(
+        `${entry.name}: edge set ${i + 1} not imported, because ${short}`,
+      );
+      return;
+    }
+    const sel = selection(set, toScene);
+    if (!sel.edges.length && !sel.faces.length) {
+      report.push(`${entry.name}: edge set ${i + 1} gave no edges`);
+      return;
+    }
+    steps.push({
+      kind: chamfer ? "chamfer" : "fillet",
+      name: sets.length > 1 ? `${entry.name} (${i + 1})` : entry.name,
+      bodyName,
+      size: chamfer ? set.distance.value : set.radius.value,
+      ...sel,
+    });
+  });
+  return steps;
+}

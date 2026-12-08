@@ -12,7 +12,8 @@ import { ensureOcc } from "../occ/init.js";
 import { useStore } from "../../store";
 import { recalculateTimeline } from "../regenerateOrchestrator.js";
 import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
-import { extrudeWithLivePolygon } from "../csgUtils.js";
+import { extrudeWithLivePolygon, regionsAmong } from "../csgUtils.js";
+import { polyArea, polyCentroid } from "../sceneObjects/polygonUtil.js";
 import { backfillLoopShapes } from "../profileBackfill.js";
 
 beforeAll(async () => {
@@ -144,4 +145,80 @@ describe("re-finding a profile after its sketch is edited", () => {
       2,
     );
   }, 300000);
+});
+
+// A Fusion loft can take several adjacent regions as one section.  A sketch
+// with more cycles than the region finder will list (closedLoops.js
+// #MAX_ENUMERATED_CYCLES) offers only its smallest regions, so such a section
+// is no region of it at all.  Among just the shapes that bound its pieces it
+// is one (regionsAmong), and the profile records those shapes (withinShapes)
+// so a rebuild looks there again rather than taking the piece its anchor
+// lands in: the Glow Worm holder's back loft section, 5 profiles in a sketch
+// of 31 shapes, was refused at the import before this.
+describe("a profile that is several regions of a dense sketch", () => {
+  // A 3 x 3 grid of unit squares: 213 simple cycles, past the limit.
+  const grid = (x2 = 2) =>
+    [0, 1, 2, 3].flatMap((k) => [
+      { type: "line", x1: 0, y1: k, x2: 3, y2: k },
+      {
+        type: "line",
+        x1: k === 2 ? x2 : k,
+        y1: 0,
+        x2: k === 2 ? x2 : k,
+        y2: 3,
+      },
+    ]);
+  // The lines y = 0 and 1 and x = 0, 1 and 2: the two bottom-left squares.
+  const within = [0, 1, 2, 3, 5];
+  const area = (poly) => Math.abs(polyArea(poly));
+  const domino = () =>
+    regionsAmong(grid(), within, 32, null).find(
+      (r) => Math.abs(area(r.polygon) - 2) < 1e-9,
+    );
+  const extrudeOf = (profile) => ({ id: 9, type: "extrude", profile });
+  const profileOf = (r) => ({
+    type: "sketchLoop",
+    sketchId: 4,
+    profileCentroid: polyCentroid(r.polygon),
+    polygon2D: r.polygon,
+    holes: [],
+    loopShapes: r.loopShapes,
+    withinShapes: within,
+  });
+
+  it("is no region of the whole sketch, but is one among the shapes bounding it", () => {
+    const whole = regionsWithShapes(grid(), 32, null).map((r) =>
+      area(r.polygon),
+    );
+    expect(whole, `region areas of the grid: ${whole}`).not.toContain(2);
+    const r = domino();
+    expect(r, "two squares among their bounding lines").toBeTruthy();
+    // Numbered as in the whole sketch: y = 0, x = 0, y = 1, x = 2.
+    expect(r.loopShapes).toEqual({ outer: [0, 1, 2, 5], holes: [] });
+  });
+
+  it("is found again on a rebuild, and follows its lines when they move", () => {
+    const profile = profileOf(domino());
+    const sketch = { id: 4, type: "sketch", shapes: grid() };
+    const live = extrudeWithLivePolygon(extrudeOf(profile), [sketch], null);
+    expect(area(live.profile.polygon2D)).toBeCloseTo(2, 9);
+    // Without them the rebuild takes one square, where its anchor lies.
+    const { withinShapes, ...plain } = profile;
+    const piece = extrudeWithLivePolygon(extrudeOf(plain), [sketch], null);
+    expect(area(piece.profile.polygon2D)).toBeCloseTo(1, 9);
+    // The line x = 2 moved to 2.5 widens the section with it.
+    const moved = { ...sketch, shapes: grid(2.5) };
+    const wider = extrudeWithLivePolygon(extrudeOf(profile), [moved], null);
+    expect(area(wider.profile.polygon2D)).toBeCloseTo(2.5, 9);
+  });
+
+  it("is looked for in the whole sketch once a recorded shape is gone", () => {
+    const profile = { ...profileOf(domino()), withinShapes: [0, 1, 2, 3, 99] };
+    const sketch = { id: 4, type: "sketch", shapes: grid() };
+    expect(regionsAmong(sketch.shapes, profile.withinShapes, 32, null)).toBe(
+      null,
+    );
+    const live = extrudeWithLivePolygon(extrudeOf(profile), [sketch], null);
+    expect(area(live.profile.polygon2D)).toBeCloseTo(1, 9);
+  });
 });

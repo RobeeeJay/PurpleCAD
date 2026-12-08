@@ -1,6 +1,6 @@
 // Build a Fusion import plan (plan.js) into the open document: variables,
-// sketches, extrudes and fillets, each through the same commit path its tool
-// uses, waiting for the model to settle after every step.
+// sketches, extrudes, lofts and fillets, each through the same commit path its
+// tool uses, waiting for the model to settle after every step.
 
 import { placeTexts, textRegions } from "./texts.js";
 import * as THREE from "three";
@@ -18,8 +18,12 @@ import {
   buildChamferSourceAndSubGeo,
   commitChamferResult,
 } from "../cameraControls/chamferCommit.js";
-import { chamferOrFilletItem, withCommitGuard } from "../occClient.js";
-import { buildBrushTransform } from "../csgUtils.js";
+import {
+  chamferOrFilletItem,
+  loftItem,
+  withCommitGuard,
+} from "../occClient.js";
+import { buildBrushTransform, regionsAmong } from "../csgUtils.js";
 import { activePrecision } from "../resolution.js";
 import { polyArea, polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
 import { extrudeProfile } from "../../api/profiles.js";
@@ -73,10 +77,15 @@ function addSketch(step) {
 // wrong too: the medal's hook band had no region, and the hole inside it was
 // within 2% of its area, 1.2 mm off its centroid, so the hole was extruded
 // as a solid disc and the failure surfaced two steps later at a fillet.
-function matchRegion(sketch, profile, stepName) {
+// `within` looks only among those sketch shapes (csgUtils.js#regionsAmong).
+function matchRegion(sketch, profile, stepName, within = null) {
+  const regionsAt = (precision) =>
+    within
+      ? regionsAmong(sketch.shapes, within, 32, precision)
+      : regionsWithShapes(sketch.shapes, 32, precision);
   // Measured on finely sampled regions: at the document's resolution a
   // small circle is so few segments that a 4 mm bore reads 3% small.
-  const fine = regionsWithShapes(sketch.shapes, 32, MATCH_PRECISION_MM).filter(
+  const fine = regionsAt(MATCH_PRECISION_MM).filter(
     (r) => r.polygon.length >= 3,
   );
   if (!fine.length)
@@ -108,7 +117,7 @@ function matchRegion(sketch, profile, stepName) {
   // same region when bounded by the same shapes.
   const key = (r) => JSON.stringify(r.loopShapes);
   const want = polyAreaCentroid(fits[0].r.polygon);
-  const same = regionsWithShapes(sketch.shapes, 32, activePrecision())
+  const same = regionsAt(activePrecision())
     .filter((r) => r.polygon.length >= 3 && key(r) === key(fits[0].r))
     .map((r) => {
       const c = polyAreaCentroid(r.polygon);
@@ -248,6 +257,105 @@ async function addExtrude(step, sketchId, texts, bodies, finished, notes) {
     }
   }
   await waitForSettled();
+}
+
+// A loft the way the Loft tool commits one (cameraControls/sweep.js
+// #commitLoft): a body of its own, rebuilt from both sections' live regions.
+// The Loft tool only makes new bodies, so a join or a cut is a Boolean step
+// after it, as a person would do it.  Returns the ids it built, in order.
+async function addLoft(step, sketches, bodies) {
+  const store = useStore.getState();
+  // The source the tool builds from a picked region, keeping the region's
+  // loopShapes, which the tool's own copy drops: a section of several Fusion
+  // profiles is a region with its pieces inside it, and its anchor alone
+  // could land in a piece on a rebuild.
+  const [profileSource, secondProfileSource] = step.sections.map((section) => {
+    const sketch = store.items.find(
+      (i) => i.id === sketches.get(section.sketch),
+    );
+    let profile;
+    try {
+      profile = extrudeProfile(sketch, matchRegion(sketch, section, step.name));
+    } catch (err) {
+      // A sketch too dense for the region finder to list every cycle offers
+      // only its smallest regions (the holder's back section: 5 profiles in
+      // a sketch of 31 shapes).  Each profile is one of those; together they
+      // are a region among the shapes that bound them.
+      if (section.profiles.length < 2) throw err;
+      const faces = section.profiles.map((p) =>
+        matchRegion(sketch, p, step.name),
+      );
+      const within = [
+        ...new Set(
+          faces.flatMap((f) => [
+            ...f.loopShapes.outer,
+            ...f.loopShapes.holes.flat(),
+          ]),
+        ),
+      ].sort((a, b) => a - b);
+      let region;
+      try {
+        region = matchRegion(sketch, section, step.name, within);
+      } catch {
+        throw err;
+      }
+      profile = { ...extrudeProfile(sketch, region), withinShapes: within };
+    }
+    return {
+      type: "extrude",
+      depth: 0,
+      position: profile.position,
+      rotation: profile.rotation,
+      profile,
+    };
+  });
+  const printPrecision = activePrecision();
+  const result = await withCommitGuard(() =>
+    loftItem({
+      profileSource,
+      secondProfileSource,
+      allItems: useStore.getState().items,
+      printPrecision,
+    }),
+  );
+  if (!result) throw new Error(`${step.name}: the loft produced nothing`);
+  const id = maxItemId(useStore.getState().history) + 1;
+  useStore.getState().addItem({
+    id,
+    name: step.op === "new" ? step.bodyNames[0] : step.name,
+    type: "csg",
+    children: [],
+    regenerator: {
+      kind: "loft",
+      profileSource,
+      secondProfileSource,
+      centerOffset: result.centerOffset,
+      regeneratedAt: printPrecision,
+    },
+    geometryData: result.geometryData,
+    position: result.position,
+    rotation: { x: 0, y: 0, z: 0 },
+    scale: { x: 1, y: 1, z: 1 },
+  });
+  await waitForSettled();
+  if (step.op === "new") {
+    bodies.set(step.bodyNames[0], id);
+    return [id];
+  }
+  const s = useStore.getState();
+  const [target] = step.targets;
+  const ordered = [bodies.get(target), id].map((n) =>
+    s.items.find((i) => i.id === n),
+  );
+  const done = await commitBoolean(
+    ordered,
+    step.op === "join" ? "union" : "difference",
+  );
+  if (done == null)
+    throw new Error(`${step.name}: the ${step.op} produced nothing`);
+  bodies.set(target, done);
+  await waitForSettled();
+  return [id, done];
 }
 
 // A rigid motion applied to a body the way the gizmo would, as a transform
@@ -573,6 +681,9 @@ export async function executeFusionPlan(plan) {
         if (done !== false)
           for (const name of step.bodyNames)
             built.push({ step: step.name, id: bodies.get(name) });
+      } else if (step.kind === "loft") {
+        for (const id of await addLoft(step, sketches, bodies))
+          built.push({ step: step.name, id });
       } else if (step.kind === "combine") {
         const store = useStore.getState();
         const ordered = [step.target, ...step.tools].map((n) =>

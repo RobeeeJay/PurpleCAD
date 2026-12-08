@@ -7,6 +7,7 @@ import {
   profileAnchor,
 } from "./sceneObjects/polygonUtil.js";
 import {
+  loopShapesKey,
   regionsWithShapes,
   regionsForProfile,
   withWinding,
@@ -79,6 +80,32 @@ export function chamferCenterOffset(regenerator, item) {
   return { x: v.x, y: v.y, z: v.z };
 }
 
+// The regions among some of a sketch's shapes alone, numbered as in the whole
+// sketch.  A sketch dense enough that the region finder stops enumerating
+// cycles (closedLoops.js#MAX_ENUMERATED_CYCLES) offers only its smallest
+// regions, so several of them together -- one Fusion loft section -- are no
+// region of it; among just the shapes that bound them they are.  Null when an
+// index no longer names a shape.
+export function regionsAmong(shapes, indices, curveSegments, precision) {
+  if (indices.some((i) => !shapes[i])) return null;
+  const back = (ids) =>
+    [...new Set(ids.map((k) => indices[k]))].sort((a, b) => a - b);
+  return regionsWithShapes(
+    indices.map((i) => shapes[i]),
+    curveSegments,
+    precision,
+  ).map((r) => ({
+    ...r,
+    shapeIndices: r.shapeIndices.map((k) => indices[k]),
+    loopShapes: {
+      outer: back(r.loopShapes.outer),
+      holes: r.loopShapes.holes
+        .map(back)
+        .sort((a, b) => String(a).localeCompare(String(b))),
+    },
+  }));
+}
+
 // Re-derive an extrude's profile polygon from its CURRENT sketch geometry (at
 // the given curve precision) so OCC shapes used for CSG / chamfer / cut reflect
 // live sketch edits — not the polygon captured when the extrude was created.
@@ -89,15 +116,22 @@ export function extrudeWithLivePolygon(item, allItems, precision) {
   const sketch = allItems.find((i) => i.id === profile.sketchId);
   if (!sketch || !Array.isArray(sketch.shapes) || sketch.shapes.length === 0)
     return item;
+  // A profile found among some of the sketch's shapes (regionsAmong) is looked
+  // for there again, while its outline is still there to find; in the whole
+  // sketch only its pieces are regions, and the anchor would pick one.
+  const among =
+    profile.withinShapes &&
+    regionsAmong(sketch.shapes, profile.withinShapes, 32, precision);
+  const key = loopShapesKey(profile.loopShapes);
+  const regions = among?.some((g) => loopShapesKey(g.loopShapes) === key)
+    ? among
+    : regionsWithShapes(sketch.shapes, 32, precision);
   // Narrowed to the profile's OWN sketch shape where it names one: a cog or a
   // text glyph keeps its shape index, and an op's FROZEN source carries an
   // outline and an anchor that are both stale together once that shape has
   // moved, so geometry alone cannot tell it from a shape drawn where it used
   // to be.
-  const allEntries = regionsForProfile(
-    regionsWithShapes(sketch.shapes, 32, precision),
-    profile,
-  );
+  const allEntries = regionsForProfile(regions, profile);
   if (allEntries.length === 0) return item;
   // A stale click anchor (one no longer inside its own polygon) must not be
   // containment-tested: a shape drawn later over that point steals the profile
