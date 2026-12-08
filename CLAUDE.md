@@ -1368,6 +1368,15 @@ Established landmines (each was a real bug — extend this list, never shrink it
   3–10× the equilateral estimate — a 9.4M-tri mesh where 0.6M was expected),
   and `refineMesh` enforces the `HARD_MAX_TRIS` ceiling DURING refinement as
   ground truth. Estimates alone cannot see sliver cascades.
+- **An op body saved without `centerOffset` has it worked out, in both OCC
+  implementations.** Files from before 2026-05-25 lack the field; occOps
+  derived it from where the body sits against its source
+  (`chamferCenterOffset`), but the bridge shifted by nothing, so in the app
+  the next op on such a body worked on a copy off by the whole offset
+  (`bridgeParity.test.js`, now `resultCenterOffset` there too). The
+  derivation counts a gizmo move made AFTER the op as offset, so a moved old
+  body still rebuilds where it stood before the move -- measured on a
+  synthetic push/pull; no document that old exists to check.
 
 **Checklist when adding/altering any op or feature that touches existing bodies:**
 

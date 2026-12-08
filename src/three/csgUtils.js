@@ -1,4 +1,3 @@
-import * as THREE from "three";
 import {
   polyContainsPoint,
   polyCentroid,
@@ -112,13 +111,7 @@ export function chamferCenterOffset(regenerator, item) {
     return { x: 0, y: 0, z: 0 };
   }
   const rot = regenerator.source.rotation || { x: 0, y: 0, z: 0 };
-  const v = new THREE.Vector3(dx, dy, dz);
-  const q = new THREE.Quaternion().setFromEuler(
-    new THREE.Euler(rot.x || 0, rot.y || 0, rot.z || 0),
-  );
-  q.invert();
-  v.applyQuaternion(q);
-  return { x: v.x, y: v.y, z: v.z };
+  return applyInverseEulerXYZ(dx, dy, dz, rot.x || 0, rot.y || 0, rot.z || 0);
 }
 
 // The regions among some of a sketch's shapes alone, numbered as in the whole

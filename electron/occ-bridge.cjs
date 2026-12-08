@@ -428,6 +428,23 @@ function buildBrushTransform(item) {
   };
 }
 
+// The shift from an op's OCC result to its body as drawn, centred on its own
+// bounds: the stored centerOffset, or for a body made before that was stored,
+// worked out from where the body sits against its source.  Mirrors
+// csgUtils.js#chamferCenterOffset, which occOps uses.
+function resultCenterOffset(regen, item) {
+  if (regen.centerOffset) return regen.centerOffset;
+  if (!regen.source || !item || !item.position) return null;
+  const b = buildBrushTransform(regen.source).position;
+  const dx = item.position.x - b.x;
+  const dy = item.position.y - b.y;
+  const dz = item.position.z - b.z;
+  if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9 && Math.abs(dz) < 1e-9) return null;
+  const r = regen.source.rotation || { x: 0, y: 0, z: 0 };
+  const v = applyInverseEulerXYZ(dx, dy, dz, r.x || 0, r.y || 0, r.z || 0);
+  return { cx: v.x, cy: v.y, cz: v.z };
+}
+
 // Mirrors occOps.js#scaleLocal — apply an item's local-frame scale to a shape
 // before it is rotated/translated.  Uniform → analytic scaleShape; per-axis →
 // affine scaleShapeXYZ.  Returns the scaled id (input released) or `localId`.
@@ -739,7 +756,7 @@ function buildItemShapeLocal(item, allItems, precision) {
       if (!resultId) return null;
       // Apply the -centerOffset correction so this shape's local frame
       // matches the rendered geometryData frame (mirrors csgUtils.js).
-      const off = regen.centerOffset;
+      const off = resultCenterOffset(regen, item);
       if (off) {
         const corrected = occ.transformShape(resultId, -off.cx, -off.cy, -off.cz, 0, 0, 0);
         occ.releaseShape(resultId);
@@ -761,7 +778,7 @@ function buildItemShapeLocal(item, allItems, precision) {
       if (!resultId) return null;
       // Apply the -centerOffset correction so this shape's local frame matches
       // the rendered geometryData frame (mirrors csgUtils.js / occOps.js).
-      const off = regen.centerOffset;
+      const off = resultCenterOffset(regen, item);
       if (off) {
         const corrected = occ.transformShape(resultId, -off.cx, -off.cy, -off.cz, 0, 0, 0);
         occ.releaseShape(resultId);
@@ -780,7 +797,7 @@ function buildItemShapeLocal(item, allItems, precision) {
         occ.releaseShape(sourceId);
       }
       if (!resultId) return null;
-      const off = regen.centerOffset;
+      const off = resultCenterOffset(regen, item);
       if (off) {
         const corrected = occ.transformShape(resultId, -off.cx, -off.cy, -off.cz, 0, 0, 0);
         occ.releaseShape(resultId);
@@ -806,7 +823,7 @@ function buildItemShapeLocal(item, allItems, precision) {
         occ.releaseShape(sourceId);
       }
       if (!resultId) return null;
-      const off = regen.centerOffset;
+      const off = resultCenterOffset(regen, item);
       if (off) {
         const corrected = occ.transformShape(resultId, -off.cx, -off.cy, -off.cz, 0, 0, 0);
         occ.releaseShape(resultId);
@@ -825,7 +842,7 @@ function buildItemShapeLocal(item, allItems, precision) {
         occ.releaseShape(sourceId);
       }
       if (!resultId) return null;
-      const off = regen.centerOffset;
+      const off = resultCenterOffset(regen, item);
       if (off) {
         const corrected = occ.transformShape(resultId, -off.cx, -off.cy, -off.cz, 0, 0, 0);
         occ.releaseShape(resultId);
@@ -844,7 +861,7 @@ function buildItemShapeLocal(item, allItems, precision) {
         occ.releaseShape(sourceId);
       }
       if (!resultId) return null;
-      const off = regen.centerOffset;
+      const off = resultCenterOffset(regen, item);
       if (off) {
         const corrected = occ.transformShape(resultId, -off.cx, -off.cy, -off.cz, 0, 0, 0);
         occ.releaseShape(resultId);
@@ -863,7 +880,7 @@ function buildItemShapeLocal(item, allItems, precision) {
         regen.offsetPerRotation ?? 0, args.outerCurves, args.holeCurves,
       );
       if (!resultId) return null;
-      const off = regen.centerOffset;
+      const off = resultCenterOffset(regen, item);
       if (off) {
         const corrected = occ.transformShape(resultId, -off.cx, -off.cy, -off.cz, 0, 0, 0);
         occ.releaseShape(resultId);
@@ -880,7 +897,7 @@ function buildItemShapeLocal(item, allItems, precision) {
         regen.twistTurns ?? 0, !!regen.autoRotate, args.outerCurves, args.holeCurves, args.pathCurves,
       );
       if (!resultId) return null;
-      const off = regen.centerOffset;
+      const off = resultCenterOffset(regen, item);
       if (off) {
         const corrected = occ.transformShape(resultId, -off.cx, -off.cy, -off.cz, 0, 0, 0);
         occ.releaseShape(resultId);
@@ -894,7 +911,7 @@ function buildItemShapeLocal(item, allItems, precision) {
       if (!args) return null;
       const resultId = occ.makeLoft(args.aFlat, args.bFlat, args.aCurves, args.bCurves);
       if (!resultId) return null;
-      const off = regen.centerOffset;
+      const off = resultCenterOffset(regen, item);
       if (off) {
         const corrected = occ.transformShape(resultId, -off.cx, -off.cy, -off.cz, 0, 0, 0);
         occ.releaseShape(resultId);
