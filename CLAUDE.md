@@ -1080,7 +1080,9 @@ Established landmines (each was a real bug — extend this list, never shrink it
   "OCC execution boundary".
 - **EVERY structural timeline mutation must relink + flag what it reaches.**
   Ops carry FROZEN source snapshots, so any change to entry ORDER — insert,
-  delete, and REORDER — must run `relinkSourceChain` (re-bind each later op's
+  delete, REORDER, and a transform made while viewing an earlier step
+  (`recordTransformHistory`, both its insert and its rewrite) — must run
+  `relinkSourceChain` (re-bind each later op's
   source to the new accumulation) AND `dirtyReached(state.history, newHistory)`
   (flag the steps the change reaches, below). `reorderHistory` once did
   neither: a chamfer moved before an emboss kept the embossed body as its
@@ -1090,7 +1092,9 @@ Established landmines (each was a real bug — extend this list, never shrink it
   moved step crosses another step on the same body; past a step on another
   body the chain is unchanged and nothing rebuilds. When adding any new
   timeline mutation, mirror `deleteHistoryEntry`'s tail
-  (`reorderRelink.test.js` is the template).
+  (`reorderRelink.test.js` is the template). A mid-timeline move missing
+  from this list was lost at the tip even after Recalculate: the body's
+  first op kept its pre-move source and position and put the body back.
   A relinked op, and one whose parameters were edited, carries
   `regenerator.reanchor`, and the recalc places it from scratch: its stored
   position was measured on the OLD source's frame (or the old result's
@@ -1310,7 +1314,14 @@ Established landmines (each was a real bug — extend this list, never shrink it
   while the rebuilt one was shifted whole by the move, so the next chamfer,
   shell or boolean worked on a body that wasn't where it was drawn.
   `regenerateItems.js` now stores the new anchor for `boolean`,
-  `extrudeUnion` and `extrudeCut` (`extrudeUnion.test.js`).
+  `extrudeUnion` and `extrudeCut` (`extrudeUnion.test.js`). That fixed the
+  BODY, not the snapshots ops froze of it before: the Pi 3 lid's first fillet
+  (`pi3-lid-shell.pcad`) rebuilds from a union whose `originalCenter` is
+  0.136 units off its position with no move between, so the saved fillet
+  sits that far off the lid, Recalculate included. Anything that relinks the
+  fillet puts it back on the lid. Not corrected at load (it would move saved
+  results); compare a moved op against a relinked baseline, not the saved
+  document (`dependencyRecalc.test.js`).
 - **Frozen sources nest — NEVER let dense meshes ride the chain.** Each op's
   `regenerator.source` snapshot contains the prior item INCLUDING its
   `geometryData` and ITS nested source… stacking ops on one body stores

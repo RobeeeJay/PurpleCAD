@@ -526,6 +526,15 @@ export const createHistorySlice = (set) => ({
         );
         const activeEntry = state.history[activeIdx];
 
+        // A move partway along the timeline moves the body for every later
+        // step: an op on it froze its source, and its position, before the
+        // move, so it is re-linked to the moved body and flagged, as are the
+        // steps that read it.  Without that the body jumped back at the next
+        // op on it, even after a full recalculation.
+        const relinked = (history, fromIndex) =>
+          dirtyReached(state.history, relinkSourceChain(history, id, fromIndex))
+            .history;
+
         // Merge: update in-place — no new undo snapshot, no redo clear.
         if (
           activeEntry &&
@@ -533,11 +542,14 @@ export const createHistorySlice = (set) => ({
           activeEntry.instruction.itemId === id &&
           activeEntry.label === actionLabel
         ) {
-          const rawHistory = [
-            ...state.history.slice(0, activeIdx),
-            Object.assign({}, activeEntry, { instruction }),
-            ...state.history.slice(activeIdx + 1),
-          ];
+          const rawHistory = relinked(
+            [
+              ...state.history.slice(0, activeIdx),
+              Object.assign({}, activeEntry, { instruction }),
+              ...state.history.slice(activeIdx + 1),
+            ],
+            activeIdx + 1,
+          );
           saveTimeline(rawHistory, state.activeHistoryId);
           return {
             history: withOrphanFlags(rawHistory),
@@ -549,11 +561,14 @@ export const createHistorySlice = (set) => ({
         const newEntry = makeEntry(actionLabel, id, instruction);
         const insertIdx = activeIdx + 1;
         newEntry.hiddenIds = inheritedHiddenIds(state.history, insertIdx);
-        const rawHistory = [
-          ...state.history.slice(0, insertIdx),
-          newEntry,
-          ...state.history.slice(insertIdx),
-        ];
+        const rawHistory = relinked(
+          [
+            ...state.history.slice(0, insertIdx),
+            newEntry,
+            ...state.history.slice(insertIdx),
+          ],
+          insertIdx + 1,
+        );
         saveTimeline(rawHistory, newEntry.id);
         return Object.assign(
           {

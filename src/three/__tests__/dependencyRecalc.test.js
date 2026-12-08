@@ -224,3 +224,80 @@ describe("rebuilding only what an edit reaches matches rebuilding everything", (
       600000,
     );
 });
+
+// Move `itemId` by `dx` just before step `entryId`, as a drag made while
+// viewing the step before it does, then view the tip again.
+function moveBefore(entryId, itemId, dx) {
+  const h = st().history;
+  st().restoreToHistory(h[h.findIndex((e) => e.id === entryId) - 1].id);
+  useStore.setState({
+    items: st().items.map((i) =>
+      i.id === itemId
+        ? { ...i, position: { ...i.position, x: i.position.x + dx } }
+        : i,
+    ),
+  });
+  st().recordTransformHistory(itemId, "Moved");
+  st().restoreToHistory(st().history.at(-1).id);
+}
+
+// Where a modify step's result sits in the world: its mesh's bounds, placed.
+function worldBox(entryId) {
+  const { patches } = st().history.find((e) => e.id === entryId).instruction;
+  const P = patches.geometryData.positions;
+  const o = [patches.position.x, patches.position.y, patches.position.z];
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  for (let k = 0; k < P.length; k += 3)
+    for (let a = 0; a < 3; a++) {
+      lo[a] = Math.min(lo[a], P[k + a] + o[a]);
+      hi[a] = Math.max(hi[a], P[k + a] + o[a]);
+    }
+  return [...lo, ...hi];
+}
+
+// A move made while viewing an earlier step moves the body for every step
+// after it.  The ops on the body had frozen their source, and their position,
+// before the move, so the next op put the body back where it was -- after a
+// full recalculation too -- and an incremental recalc rebuilt nothing at all.
+describe("a body moved partway along the timeline stays moved", () => {
+  for (const name of ["circle-sketch-move", "pi3-lid-shell"])
+    it(
+      name,
+      async () => {
+        const raw = JSON.parse(
+          fs.readFileSync(`test-files/${name}.pcad`, "utf8"),
+        );
+        const report = [];
+        const ops = raw.history.filter(
+          (e) => e.instruction.patches?.regenerator?.source,
+        );
+        for (const e of ops) {
+          const { itemId } = e.instruction;
+          const what = `move ${itemId} before ${e.label} ${e.id}`;
+          // Moving it by nothing still re-links the later ops, and that alone
+          // can place one differently: a snapshot older than the fix that
+          // keeps a union's originalCenter on its anchor builds the Pi 3
+          // lid's fillet 0.136 units off the lid, a fresh one on it.  The
+          // move is the difference between the two.
+          await load(raw);
+          moveBefore(e.id, itemId, 0);
+          await recalc();
+          const still = worldBox(e.id);
+          // Two drags: the second rewrites the step the first inserted.
+          const r = await compare(raw, () => {
+            moveBefore(e.id, itemId, 0.2);
+            moveBefore(e.id, itemId, 0.17);
+          });
+          for (const m of r.missed) report.push(`${what}: ${m}`);
+          const d = worldBox(e.id).map((v, k) => v - still[k]);
+          if (d.some((v, k) => Math.abs(v - (k % 3 === 0 ? 0.37 : 0)) > 1e-4))
+            report.push(
+              `${what}: its result moved by ${d.map((v) => v.toFixed(4))}`,
+            );
+        }
+        expect(report, report.join("\n")).toEqual([]);
+      },
+      600000,
+    );
+});
