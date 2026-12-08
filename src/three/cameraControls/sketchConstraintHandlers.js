@@ -7,7 +7,7 @@
 
 import * as THREE from "three";
 import { useStore } from "../../store";
-import { projectOntoLine } from "../sketchConstraints.js";
+import { projectOntoCurve, isOnCurveTarget } from "../sketchGeometry.js";
 import { solveJoinPoints } from "../sketchSolver.js";
 import {
   getShapePoint,
@@ -224,8 +224,8 @@ export function createSketchConstraintHandlers(
     const firstPt = store.sketchConstraintFirstPoint;
 
     if (!snap) {
-      // No nearby point — if a first point is already selected, try a line-body hit
-      // to create a point-on-line constraint.
+      // No nearby point — if a first point is already selected, try a hit on
+      // a line, circle or arc to hold the point on it.
       if (!firstPt) return;
       const sketchGroup = sketchShapesGroupRef?.current;
       if (!sketchGroup) return;
@@ -237,12 +237,12 @@ export function createSketchConstraintHandlers(
       if (hits.length === 0 || hits[0].object.userData.shapeIdx == null) return;
       const lineIdx = hits[0].object.userData.shapeIdx;
       const lineShape = shapes[lineIdx];
-      if (!lineShape || lineShape.type !== "line") return;
+      if (!isOnCurveTarget(lineShape)) return;
       const ptShape = shapes[firstPt.shapeIdx];
       const ptPos = ptShape ? getShapePoint(ptShape, firstPt.pointKey) : null;
       if (!ptPos) return;
-      // Project the point onto the line and commit
-      const projected = projectOntoLine(ptPos, lineShape);
+      // Project the point onto the curve and commit
+      const projected = projectOntoCurve(ptPos, lineShape);
       const newPtShape = moveShapePoint(ptShape, firstPt.pointKey, projected);
       if (newPtShape) {
         const propagated = propagateConstraints(

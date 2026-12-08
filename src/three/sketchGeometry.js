@@ -22,6 +22,23 @@ export function projectOntoLine(pt, lineShape) {
   return { x: lineShape.x1 + t * ABx, y: lineShape.y1 + t * ABy };
 }
 
+// What a point held on a curve can be held on: a line, or a circle or arc.
+// The constraint is still called "onLine" in saved sketches.
+export const isOnCurveTarget = (s) =>
+  s?.type === "line" || s?.type === "circle" || s?.type === "arc";
+
+// The nearest point on such a curve: the segment for a line, the whole circle
+// for a circle or arc (the solver holds it on the circle, as on a line's
+// infinite line, so an arc that is later shortened doesn't throw it off).
+export function projectOntoCurve(pt, s) {
+  if (s.type === "line") return projectOntoLine(pt, s);
+  const dx = pt.x - s.cx,
+    dy = pt.y - s.cy;
+  const d = Math.hypot(dx, dy);
+  if (d < 1e-12) return { x: s.cx + s.r, y: s.cy };
+  return { x: s.cx + (dx / d) * s.r, y: s.cy + (dy / d) * s.r };
+}
+
 // Normalize a 2D vector, returning the original if it has near-zero length.
 export function norm2(v) {
   const l = Math.hypot(v.x, v.y);

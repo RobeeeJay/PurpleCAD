@@ -144,7 +144,9 @@ function residuals(shapes, constraints, variables) {
           dy = ln.y2 - ln.y1;
         const len = Math.hypot(dx, dy) || 1e-9;
         out.push(((p.x - ln.x1) * dy - (p.y - ln.y1) * dx) / len);
-      } else out.push(0);
+      } else if ((ln?.type === "circle" || ln?.type === "arc") && p)
+        out.push(Math.hypot(p.x - ln.cx, p.y - ln.cy) - ln.r);
+      else out.push(0);
     } else if (c.type === "pointLineDistance") {
       // Perpendicular distance from a point (standalone or keyed) to an
       // infinite line = the dimension value.
