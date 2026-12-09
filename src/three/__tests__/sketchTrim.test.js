@@ -6,6 +6,23 @@ const H = { type: "line", x1: 0, y1: 0, x2: 10, y2: 0 };
 const vAt = (x) => ({ type: "line", x1: x, y1: -5, x2: x, y2: 5 });
 
 describe("computeLineTrim", () => {
+  // Turned upright, a 4 x 2 ellipse crosses y = 0 at x = -1 and 1; read
+  // unturned it crossed at -2 and 2, so the trim cut in thin air.
+  it("cuts a line where it crosses a turned ellipse", () => {
+    const line = { type: "line", x1: -5, y1: 0, x2: 5, y2: 0 };
+    const ellipse = {
+      type: "ellipse",
+      cx: 0,
+      cy: 0,
+      rx: 2,
+      ry: 1,
+      rotation: Math.PI / 2,
+    };
+    const plan = computeLineTrim([line, ellipse], 0, 0, 0);
+    expect(plan.keepStart.x2, JSON.stringify(plan)).toBeCloseTo(-1, 6);
+    expect(plan.keepEnd.x1, JSON.stringify(plan)).toBeCloseTo(1, 6);
+  });
+
   it("deletes a bare line (no crossings) wherever it's clicked", () => {
     const plan = computeLineTrim([H], 0, 5, 0);
     expect(plan.keepStart).toBeNull();

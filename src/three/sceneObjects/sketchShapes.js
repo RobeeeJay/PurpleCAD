@@ -8,6 +8,7 @@
 import * as THREE from "three";
 import { MM_PER_UNIT } from "./dimensions.js";
 import { cogShapeContours } from "../cogGeometry.js";
+import { ellipsePoint } from "./polygonUtil.js";
 
 export function buildSketchShape(tool, start, current) {
   const dx = current.x - start.x;
@@ -81,13 +82,11 @@ export function getSketchShapePoints(shape, sketchMesh) {
         return toWorld(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
       });
     }
-    case "ellipse": {
-      const { cx, cy, rx, ry } = shape;
+    case "ellipse":
       return Array.from({ length: 65 }, (_, i) => {
-        const a = (i / 64) * Math.PI * 2;
-        return toWorld(cx + Math.cos(a) * rx, cy + Math.sin(a) * ry);
+        const p = ellipsePoint(shape, (i / 64) * Math.PI * 2);
+        return toWorld(p.x, p.y);
       });
-    }
     case "line":
       return [toWorld(shape.x1, shape.y1), toWorld(shape.x2, shape.y2)];
     case "arc": {

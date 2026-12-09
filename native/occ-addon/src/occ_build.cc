@@ -97,10 +97,21 @@ static TopoDS_Wire BuildPolyWire(const double* pts, size_t n,
 // A loop's exact curves, packed by the caller (packCurveRuns): per run
 // [start, count, kind, params...], edge k running from vertex k to k+1.
 // kind 1 = circle arc (cx, cy, r), 2 = cubic bezier (p0..p3), 3 = ellipse
-// (cx, cy, rx, ry), 4 = a smooth curve with no closed form (a cog's involute
-// flank): a B-spline through the run's own vertices, which are exact points
-// on it.
+// (cx, cy, rx, ry, rotation), 4 = a smooth curve with no closed form (a cog's
+// involute flank): a B-spline through the run's own vertices, which are exact
+// points on it.
 static constexpr size_t kCurveRunWidth = 11;
+
+// An ellipse run's curve about centre c: rx along the direction `rotation`
+// (q[7], radians from X) and ry square to it.  gp_Elips wants its major
+// radius along its own X direction, so a tall ellipse takes the square one.
+// Built axis-aligned, a mirrored or turned ellipse came out unturned.
+static gp_Elips RunEllipse(const double* q, const gp_Pnt& c) {
+  const bool wide = q[5] >= q[6];
+  const double a = q[7] + (wide ? 0.0 : M_PI / 2);
+  return gp_Elips(gp_Ax2(c, gp::DZ(), gp_Dir(std::cos(a), std::sin(a), 0)),
+                  wide ? q[5] : q[6], wide ? q[6] : q[5]);
+}
 
 // A B-spline through the given points, as an edge between va and vb.  Null
 // when there are too few points or the interpolation fails.
@@ -154,10 +165,7 @@ static TopoDS_Edge CurveRunEdge(const double* q, const gp_Pnt& pa,
     um = ElCLib::Parameter(circ, pm);
     ub = ElCLib::Parameter(circ, pb);
   } else {
-    // gp_Elips wants its major radius along its X direction.
-    const bool wide = q[5] >= q[6];
-    gp_Ax2 ax(c, gp::DZ(), wide ? gp::DX() : gp::DY());
-    gp_Elips el(ax, wide ? q[5] : q[6], wide ? q[6] : q[5]);
+    const gp_Elips el = RunEllipse(q, c);
     conic = new Geom_Ellipse(el);
     ua = ElCLib::Parameter(el, pa);
     um = ElCLib::Parameter(el, pm);
@@ -219,10 +227,7 @@ static TopoDS_Wire BuildCurveWire(const double* pts, size_t n, double cx,
     if (q[2] == 1) {
       e = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(c, gp::DZ()), q[5])).Edge();
     } else if (q[2] == 3) {
-      const bool wide = q[5] >= q[6];
-      gp_Elips el(gp_Ax2(c, gp::DZ(), wide ? gp::DX() : gp::DY()),
-                  wide ? q[5] : q[6], wide ? q[6] : q[5]);
-      e = BRepBuilderAPI_MakeEdge(el).Edge();
+      e = BRepBuilderAPI_MakeEdge(RunEllipse(q, c)).Edge();
     }
     if (!e.IsNull()) {
       double area2 = 0;

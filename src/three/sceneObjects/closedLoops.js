@@ -22,6 +22,7 @@ import {
   polyArea,
   signedPolyAreaXY,
   reverseEdgeCurves,
+  ellipsePoint,
 } from "./polygonUtil.js";
 import { cogShapeLoops } from "../cogGeometry.js";
 import { appendSamples, arrangementFaces } from "./arrangementFaces.js";
@@ -672,13 +673,9 @@ export function findClosedLoopsWithShapes(
             )
           : curveSegments;
       results.push({
-        polygon: Array.from({ length: segs }, (_, i) => {
-          const a = (i / segs) * Math.PI * 2;
-          return {
-            x: shape.cx + Math.cos(a) * shape.rx,
-            y: shape.cy + Math.sin(a) * shape.ry,
-          };
-        }),
+        polygon: Array.from({ length: segs }, (_, i) =>
+          ellipsePoint(shape, (i / segs) * Math.PI * 2),
+        ),
         shapeIndices: [origIdx],
         curves: [
           {
@@ -689,6 +686,7 @@ export function findClosedLoopsWithShapes(
             cy: shape.cy,
             rx: shape.rx,
             ry: shape.ry,
+            rotation: shape.rotation ?? 0,
           },
         ],
       });
