@@ -119,11 +119,42 @@ function sketchShapes(sketch, report) {
     } else for (const e of built.ends) at(e.pt, n + e.offset, e.key);
     shapes.push(...own.shapes);
   });
+  // Fusion's polygon constraint keeps its lines a regular polygon about a
+  // centre point.  PurpleCAD has no such constraint, but a construction
+  // circle with every corner held on it and the sides held equal keeps the
+  // same shape, so each polygon gets one, and the circle's centre stands for
+  // Fusion's centre point.  Without it a new size moved only the side the
+  // dimension named.
+  const polygons = new Map(); // constraint token -> circle shape index
+  for (const c of sketch.constraints) {
+    if (kind(c.type) !== "PolygonConstraint") continue;
+    const sides = (c.lines ?? []).map((r) => index.curves.get(r.entityToken));
+    const centre = sketch.points?.find(
+      (p) => p.token === c.centerPoint?.entityToken,
+    );
+    const corner = shapes[sides[0]?.shapeIdx];
+    if (
+      sides.length < 3 ||
+      sides.some((l) => l?.type !== "line") ||
+      !(c.points ?? []).every((p) => index.points.has(p.entityToken)) ||
+      !centre
+    )
+      continue;
+    polygons.set(c.entityToken, shapes.length);
+    at(centre, shapes.length, "center");
+    shapes.push({
+      type: "circle",
+      ...cxy(centre),
+      r: Math.hypot(corner.x1 - centre.xyz[0], corner.y1 - centre.xyz[1]),
+      dashed: true,
+    });
+  }
   // Fusion points no curve owns, where constraints or dimensions hold them: a
-  // line's midpoint other curves meet at, a polygon's centre.  A point held
-  // only by symmetry or a polygon isn't brought in -- in the sample designs
-  // those are spline handle ends and polygon centres nothing else uses, and
-  // PurpleCAD has neither.  Appended, so curve shapes keep their indices.
+  // line's midpoint other curves meet at, a corner where construction lines
+  // meet.  A point held only by symmetry, or by a polygon that couldn't be
+  // built, isn't brought in -- in the sample designs those are spline handle
+  // ends, which PurpleCAD doesn't have.  A polygon's centre is its circle's.
+  // Appended, so curve shapes keep their indices.
   const owned = new Set(sketch.curves.flatMap(curvePoints).map((p) => p.token));
   const held = new Set();
   for (const c of [...sketch.constraints, ...sketch.dimensions]) {
@@ -133,7 +164,8 @@ function sketchShapes(sketch, report) {
       if (v?.entityToken) held.add(v.entityToken);
   }
   for (const p of (sketch.points ?? []).slice(1)) {
-    if (owned.has(p.token) || !held.has(p.token)) continue;
+    if (owned.has(p.token) || index.points.has(p.token) || !held.has(p.token))
+      continue;
     at(p, shapes.length, "p");
     shapes.push({ type: "point", x: p.xyz[0], y: p.xyz[1] });
   }
@@ -181,6 +213,7 @@ function sketchShapes(sketch, report) {
     mirrored,
     patterns,
     patterned: kept,
+    polygons,
     splineDeviationMm: deviation * 10,
   };
 }

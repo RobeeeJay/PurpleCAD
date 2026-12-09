@@ -172,6 +172,7 @@ export function mapConstraints(
     mirrored = new Set(),
     patterns = [],
     patterned = new Set(),
+    polygons = new Map(),
   } = {},
 ) {
   const out = [];
@@ -368,6 +369,28 @@ export function mapConstraints(
           lineShapeIdx: (onLine ?? round(c.entity)).shapeIdx,
         };
     } else if (k === "OffsetConstraint") mapped = offsetOf(c);
+    else if (k === "PolygonConstraint" && polygons.has(c.entityToken)) {
+      // Every corner on the planner's circle, and every side as long as the
+      // next: regular, and free to grow, turn and move as Fusion's is.
+      const circle = polygons.get(c.entityToken);
+      const sides = c.lines.map((r) => line(r).shapeIdx);
+      // A corner only a mirror copy has is no corner here.
+      const corners = c.points.map(point);
+      if (corners.every(Boolean))
+        mapped = [
+          ...corners.map((p) => ({
+            type: "onLine",
+            pointShapeIdx: p.shapeIdx,
+            pointKey: p.key,
+            lineShapeIdx: circle,
+          })),
+          ...sides.slice(1).map((s, k) => ({
+            type: "equal",
+            shapeAIdx: sides[k],
+            shapeBIdx: s,
+          })),
+        ];
+    }
     const all = [].concat(mapped ?? []);
     if (all.length && !all.some(onCopy)) {
       out.push(...all);

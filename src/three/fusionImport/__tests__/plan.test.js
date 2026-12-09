@@ -1216,6 +1216,88 @@ describe("offsets and points on circles", () => {
     expect(post.x2, `post ${JSON.stringify(post)}`).toBeCloseTo(3, 5);
   });
 
+  // Fusion's polygon keeps six lines a regular hexagon about a centre point.
+  // The lines and their shared corners always came across; regularity did
+  // not, so a new distance from the centre to one side moved that side alone
+  // and left the hexagon lopsided (sides 8.003 and 7.586 mm on the chess set).
+  it("keeps a polygon regular when its size changes", () => {
+    const apothem = 0.657;
+    const R = apothem / Math.cos(Math.PI / 6);
+    const corner = (k) => {
+      const a = Math.PI / 6 + (k * Math.PI) / 3;
+      return pt(`v${k % 6}`, R * Math.cos(a), R * Math.sin(a));
+    };
+    const sides = [0, 1, 2, 3, 4, 5].map((k) =>
+      line(`s${k}`, corner(k), corner(k + 1)),
+    );
+    const plan = planFromProbe(
+      probeOf(
+        sides,
+        [
+          {
+            type: "adsk::fusion::PolygonConstraint",
+            entityToken: "poly",
+            centerPoint: ref("SketchPoint", "c"),
+            lines: sides.map((l) => ref("SketchLine", l.token)),
+            points: [0, 1, 2, 3, 4, 5].map((k) => ref("SketchPoint", `v${k}`)),
+          },
+          {
+            type: "adsk::fusion::CoincidentConstraint",
+            point: ref("SketchPoint", "c"),
+            entity: ref("SketchPoint", "origin"),
+          },
+        ],
+        [
+          {
+            type: "adsk::fusion::SketchOffsetDimension",
+            isDriving: true,
+            line: ref("SketchLine", "s0"),
+            entityTwo: ref("SketchPoint", "c"),
+            parameter: { expression: "A", value: apothem },
+          },
+        ],
+        [{ name: "A", expression: "6.57 mm", value: apothem, unit: "mm" }],
+        [pt("c", 0, 0)],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    expect(step.shapes[6], "the polygon's circle").toMatchObject({
+      type: "circle",
+      cx: 0,
+      cy: 0,
+      dashed: true,
+    });
+    expect(step.shapes[6].r).toBeCloseTo(R, 12);
+    expect(step.shapes, "its centre is the circle's, not a point").toHaveLength(
+      7,
+    );
+    const variables = plan.variables.map((v) =>
+      v.name === "A" ? { ...v, formula: "8" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    const lines = res.shapes.slice(0, 6);
+    const lengths = lines.map((l) => Math.hypot(l.x2 - l.x1, l.y2 - l.y1));
+    const radii = lines.map((l) => Math.hypot(l.x1, l.y1));
+    // A regular hexagon's side is its corner's distance from the centre:
+    // 8 / cos 30 degrees, 9.238 mm.
+    const side = 0.8 / Math.cos(Math.PI / 6);
+    for (const [what, got] of [
+      ["sides", lengths],
+      ["corner distances", radii],
+    ])
+      for (const v of got)
+        expect(v, `${what} ${got.map((x) => x.toFixed(5))}`).toBeCloseTo(
+          side,
+          5,
+        );
+  });
+
   // Fusion measures one of the two angles where two lines cross, and which
   // one shows only in the value: 60 between lines running apart at 60, and 45
   // between lines running apart at 135.  Taking the wrong one would turn the
