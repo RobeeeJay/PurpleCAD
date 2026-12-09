@@ -1298,6 +1298,85 @@ describe("offsets and points on circles", () => {
         );
   });
 
+  // A Fusion spline has a tangent handle at each fit point: a line the dump
+  // never lists, with its middle held on the point and its two ends loose.
+  // PurpleCAD's splines have no handles, so constraints on them were counted
+  // with everything else left out, though the spline keeps Fusion's shape;
+  // and handle ends held symmetric across a mirrored pair of splines were
+  // counted left out although the mirror keeps them so.
+  it("reports constraints on spline handles apart, and a mirror's handle symmetry as carried", () => {
+    // One cubic span: control points as Fusion gives a NURBS, its ends the
+    // fit points.  Its tangent at the start is horizontal.
+    const spline = (token, ctrl) => ({
+      type: "adsk::fusion::SketchFittedSpline",
+      token,
+      construction: false,
+      fitPoints: [pt(`${token}.0`, ...ctrl[0]), pt(`${token}.1`, ...ctrl[3])],
+      nurbs: {
+        degree: 3,
+        controlPoints: ctrl.map(([x, y]) => [x, y, 0]),
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        weights: null,
+      },
+    });
+    const ctrl = [
+      [0.2, 0],
+      [0.4, 0],
+      [0.5, 0.4],
+      [0.6, 0.8],
+    ];
+    const reflect = ([x, y]) => [2 - x, y];
+    const axis = line("axis", pt("a0", 1, 0), pt("a1", 1, 1));
+    axis.construction = true;
+    const left = spline("L", ctrl);
+    const right = spline("R", ctrl.map(reflect));
+    const sym = (one, two) => ({
+      type: "adsk::fusion::SymmetryConstraint",
+      entityOne: ref("SketchPoint", one),
+      entityTwo: ref("SketchPoint", two),
+      symmetryLine: ref("SketchLine", "axis"),
+    });
+    const plan = planFromProbe(
+      probeOf(
+        [axis, left, right],
+        [
+          sym("L.0", "R.0"),
+          sym("L.1", "R.1"),
+          {
+            type: "adsk::fusion::MidPointConstraint",
+            point: ref("SketchPoint", "L.0"),
+            midPointCurve: ref("SketchLine", "handle"),
+          },
+          {
+            type: "adsk::fusion::HorizontalConstraint",
+            line: ref("SketchLine", "handle"),
+          },
+          sym("h1", "h3"),
+          sym("h2", "h4"),
+          // Two loose points that are no handle's ends.
+          sym("q1", "q2"),
+        ],
+        [],
+        [],
+        [
+          pt("h1", 0.1, 0),
+          pt("h2", 0.3, 0),
+          pt("h3", 1.9, 0),
+          pt("h4", 1.7, 0),
+          pt("q1", 0.5, 2),
+          pt("q2", 1.5, 2),
+        ],
+      ),
+    );
+    expect(
+      plan.steps[0].constraints.filter((c) => c.type === "mirror").length,
+      "the right spline is the left one's mirror copy",
+    ).toBeGreaterThan(0);
+    expect(plan.report.join("\n"), plan.report.join("\n")).toMatch(
+      /Sketch1: 4 of 7 constraints and dimensions carried over; left out: Symmetry x1; on spline tangent handles, which PurpleCAD's splines don't have \(each spline keeps Fusion's shape\): MidPoint x1, Horizontal x1/,
+    );
+  });
+
   // Fusion measures one of the two angles where two lines cross, and which
   // one shows only in the value: 60 between lines running apart at 60, and 45
   // between lines running apart at 135.  Taking the wrong one would turn the

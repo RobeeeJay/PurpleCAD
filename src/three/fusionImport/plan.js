@@ -486,10 +486,23 @@ function sketchStep(entry, toScene, variables, report) {
     report.push(
       `${sk.name}: its constraints were left out, because ${m.rejected}; the sketch is at Fusion's solved values`,
     );
-  else if (m.dropped.size)
-    report.push(
-      `${sk.name}: ${total - [...m.dropped.values()].reduce((a, b) => a + b, 0)} of ${total} constraints and dimensions carried over; left out: ${[...m.dropped].map(([k, n]) => `${k.replace(/^Sketch|Constraint$/g, "")} x${n}`).join(", ")}`,
+  else if (m.dropped.size || m.onHandles.size) {
+    const out = [...m.dropped.values(), ...m.onHandles.values()].reduce(
+      (a, b) => a + b,
+      0,
     );
+    const list = (counts) =>
+      [...counts]
+        .map(([k, n]) => `${k.replace(/^Sketch|Constraint$/g, "")} x${n}`)
+        .join(", ");
+    report.push(
+      `${sk.name}: ${total - out} of ${total} constraints and dimensions carried over` +
+        (m.dropped.size ? `; left out: ${list(m.dropped)}` : "") +
+        (m.onHandles.size
+          ? `; on spline tangent handles, which PurpleCAD's splines don't have (each spline keeps Fusion's shape): ${list(m.onHandles)}`
+          : ""),
+    );
+  }
   if (m.unnamed.length)
     report.push(
       `${sk.name}: ${m.unnamed.length === 1 ? "a dimension has" : `${m.unnamed.length} dimensions have`} no parameter in Fusion, so ${m.unnamed.length === 1 ? "it is" : "they are"} held at ${m.unnamed.join(", ")} as a number, with no variable to change`,

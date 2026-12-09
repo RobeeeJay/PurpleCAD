@@ -113,6 +113,51 @@ export function symmetricCurves(sketch) {
   return pairs;
 }
 
+// Fusion's fitted splines have a tangent handle at each fit point: a line
+// with its middle on the point, which the dump never lists among the
+// sketch's curves, so all it has of one is the token a constraint names it
+// by, and its two ends as loose points either side of the fit point.
+// PurpleCAD's splines are chains of beziers with no handles, so a constraint
+// on one has nothing to hold.  Returns the handle lines' tokens, and each
+// handle end's token -> the index of its spline in sketch.curves.
+export function splineHandles(sketch) {
+  const curves = new Set(sketch.curves.map((c) => c.token));
+  const fits = sketch.curves.flatMap((c, curve) =>
+    (c.fitPoints ?? []).map((p) => ({ curve, p })),
+  );
+  const fitTokens = new Set(fits.map((f) => f.p.token));
+  const lines = new Set();
+  for (const c of sketch.constraints)
+    if (
+      kind(c.type) === "MidPointConstraint" &&
+      fitTokens.has(c.point?.entityToken) &&
+      !curves.has(c.midPointCurve?.entityToken)
+    )
+      lines.add(c.midPointCurve.entityToken);
+  const owned = new Set(
+    sketch.curves
+      .flatMap((c) => [c.start, c.end, c.center, ...(c.fitPoints ?? [])])
+      .map((p) => p?.token),
+  );
+  const loose = (sketch.points ?? [])
+    .slice(1)
+    .filter((p) => !owned.has(p.token));
+  const ends = new Map();
+  for (const a of loose)
+    for (const { curve, p } of fits) {
+      const x = 2 * p.xyz[0] - a.xyz[0];
+      const y = 2 * p.xyz[1] - a.xyz[1];
+      if (
+        loose.some(
+          (b) =>
+            b !== a && Math.hypot(b.xyz[0] - x, b.xyz[1] - y) <= HOLD_TOLERANCE,
+        )
+      )
+        ends.set(a.token, curve);
+    }
+  return { lines, ends };
+}
+
 // Fusion's circular pattern constraint copies curves round a point, and
 // PurpleCAD's circular pattern spreads `count` copies evenly round a whole
 // turn.  So a Fusion pattern maps when its step goes into a turn a whole
@@ -177,6 +222,34 @@ export function mapConstraints(
 ) {
   const out = [];
   const dropped = new Map();
+  // Left out because they hold spline tangent handles: reported apart, since
+  // the spline still has exactly Fusion's shape.
+  const onHandles = new Map();
+  const handles = splineHandles(sketch);
+  const pairs = symmetricCurves(sketch);
+  const curveAt = new Map(sketch.curves.map((c, i) => [c.token, i]));
+  // Two handle ends held symmetric, about the line one of their splines is
+  // mirrored in to make the other: the mirror copies the spline's shape, and
+  // its tangents with it, so the handles stay symmetric without the
+  // constraint.  On the stand and the label cog all eight are this.
+  const mirroredHandles = (c) => {
+    const a = handles.ends.get(c.entityOne?.entityToken);
+    const b = handles.ends.get(c.entityTwo?.entityToken);
+    if (a == null || b == null) return false;
+    const pair = pairs.get(Math.max(a, b));
+    return (
+      pair?.source === Math.min(a, b) &&
+      pair.axis === curveAt.get(c.symmetryLine?.entityToken) &&
+      mirrored.has(sketch.curves[Math.max(a, b)].token)
+    );
+  };
+  const onHandle = (c) =>
+    Object.values(c).some(
+      (v) =>
+        handles.lines.has(v?.entityToken) ||
+        (kind(c.type) === "SymmetryConstraint" &&
+          handles.ends.has(v?.entityToken)),
+    );
   const names = new Set(variables.map((v) => v.name));
   const values = variablesToMap(variables);
   const length = (param) => formulaOf(param, names, values, lengthFormula, 10);
@@ -288,6 +361,11 @@ export function mapConstraints(
       continue;
     if (k === "CircularPatternConstraint" && patterned.has(c.entityToken))
       continue;
+    if (k === "SymmetryConstraint" && mirroredHandles(c)) continue;
+    if (onHandle(c)) {
+      onHandles.set(k, (onHandles.get(k) ?? 0) + 1);
+      continue;
+    }
     if (k === "HorizontalConstraint" || k === "VerticalConstraint") {
       const l = line(c.line);
       if (l)
@@ -533,6 +611,7 @@ export function mapConstraints(
     constraints: held ? out : [],
     carried: held ? out.length : 0,
     dropped,
+    onHandles,
     unnamed: held ? unnamed : [],
     rejected: held
       ? null
