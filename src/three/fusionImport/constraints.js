@@ -6,10 +6,14 @@
 // mapping that the solver cannot hold at those values is dropped whole, so a
 // wrong one can never move geometry that matched Fusion.
 
-import { solveConstraints } from "../sketchSolver.js";
+import { constraintResidual, solveConstraints } from "../sketchSolver.js";
 import { applyMirrorConstraints } from "../sketchMirror.js";
 import { variablesToMap } from "../../utils/formulas.js";
-import { lengthFormula } from "./expressions.js";
+import {
+  angleFormula,
+  formulaEvaluates,
+  lengthFormula,
+} from "./expressions.js";
 
 const kind = (type) =>
   String(type ?? "")
@@ -23,10 +27,22 @@ const VERTICAL = 2;
 
 // How far the solver may move anything at Fusion's own values: 0.1 um.
 const HOLD_TOLERANCE = 1e-5;
+// How far an angle dimension may be off the sketch, in radians, to say which
+// of the two angles at a crossing Fusion measured.
+const ANGLE_TOLERANCE = 1e-6;
 
-const formulaOf = (param) =>
-  lengthFormula(param?.expression) ??
-  String(Number((param.value * 10).toPrecision(12)));
+// A dimension's value as a formula: the variable it owns, when another
+// expression named it and the plan made one, else its expression, else its
+// value (Fusion's internal cm or radians, times `scale`).  An expression
+// naming a parameter that was left out would evaluate to nothing, and the
+// dimension would hold 0 or nothing at all, so that one takes its value too.
+function formulaOf(param, names, values, convert, scale) {
+  if (names.has(param?.name)) return param.name;
+  const f = convert(param?.expression);
+  return f != null && formulaEvaluates(f, values)
+    ? f
+    : String(Number((param.value * scale).toPrecision(12)));
+}
 
 // Fusion's symmetry constraint pairs single points about a line; PurpleCAD's
 // mirror makes a whole shape the reflection of another.  Two curves of one
@@ -97,6 +113,11 @@ export function mapConstraints(
 ) {
   const out = [];
   const dropped = new Map();
+  const names = new Set(variables.map((v) => v.name));
+  const values = variablesToMap(variables);
+  const length = (param) => formulaOf(param, names, values, lengthFormula, 10);
+  const angle = (param) =>
+    formulaOf(param, names, values, angleFormula, 180 / Math.PI);
   // Values of dimensions held without a Fusion parameter, for the report.
   const unnamed = [];
   const drop = (c) =>
@@ -168,7 +189,7 @@ export function mapConstraints(
         type: "offset",
         shapeIdx: n.shapeIdx,
         origIdx: o.shapeIdx,
-        distance: formulaOf(param),
+        distance: length(param),
         offsetGroup: group,
         ...(side !== Math.sign(param.value) && { sideSign: -1 }),
       });
@@ -326,7 +347,7 @@ export function mapConstraints(
           pointA: a.key,
           shapeBIdx: b.shapeIdx,
           pointB: b.key,
-          distance: formulaOf(param),
+          distance: length(param),
         };
     } else if (
       k === "SketchDiameterDimension" ||
@@ -334,7 +355,7 @@ export function mapConstraints(
     ) {
       const r = round(d.entity);
       if (r) {
-        const f = formulaOf(param);
+        const f = length(param);
         mapped = {
           type: "distance",
           shapeAIdx: r.shapeIdx,
@@ -356,20 +377,44 @@ export function mapConstraints(
           pointShapeIdx: p.shapeIdx,
           pointKey: p.key,
           lineShapeIdx: l.shapeIdx,
-          distance: formulaOf(param),
+          distance: length(param),
         };
+    } else if (k === "SketchAngularDimension") {
+      const a = line(d.lineOne);
+      const b = line(d.lineTwo);
+      // Fusion measures one of the two angles where the lines cross, and
+      // PurpleCAD's `sense` picks which: the angle between the lines as they
+      // run, or the one beside it.  The sense whose angle the sketch already
+      // has is the one Fusion measured.  0 and 180 are parallel, which the
+      // angle dimension refuses.
+      const deg = (param.value * 180) / Math.PI;
+      if (a && b && deg > 0 && deg < 180)
+        mapped = [1, -1]
+          .map((sense) => ({
+            type: "angleDimension",
+            shapeAIdx: a.shapeIdx,
+            shapeBIdx: b.shapeIdx,
+            sense,
+            angle: angle(param),
+          }))
+          .find(
+            (c) => constraintResidual(shapes, c, values) <= ANGLE_TOLERANCE,
+          );
     }
     if (mapped && !onCopy(mapped)) {
       out.push(mapped);
-      if (!d.parameter) unnamed.push(formulaOf(param));
+      if (!d.parameter)
+        unnamed.push(
+          mapped.type === "angleDimension"
+            ? `${mapped.angle} degrees`
+            : `${length(param)} mm`,
+        );
     } else drop(d);
   }
   out.push(...mirrors);
 
   // Held at Fusion's values, or not kept at all.
-  const res = solveConstraints(shapes, out, {
-    variables: variablesToMap(variables),
-  });
+  const res = solveConstraints(shapes, out, { variables: values });
   // The copies follow their originals after the solve, as in the store.
   const moved = res.ok
     ? largestMove(shapes, applyMirrorConstraints(res.shapes, out))

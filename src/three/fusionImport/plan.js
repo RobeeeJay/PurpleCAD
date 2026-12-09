@@ -10,7 +10,7 @@
 
 import { planTexts } from "./texts.js";
 import * as THREE from "three";
-import { lengthFormula } from "./expressions.js";
+import { angleFormula, lengthFormula } from "./expressions.js";
 import { nurbsPoint, nurbsToCubics } from "./nurbs.js";
 import { mapConstraints, shapeEnd, symmetricCurves } from "./constraints.js";
 import { mirrorShapeGeometry } from "../sketchMirror.js";
@@ -379,7 +379,7 @@ function sketchStep(entry, toScene, variables, report) {
     );
   if (m.unnamed.length)
     report.push(
-      `${sk.name}: ${m.unnamed.length === 1 ? "a dimension has" : `${m.unnamed.length} dimensions have`} no parameter in Fusion, so ${m.unnamed.length === 1 ? "it is" : "they are"} held at ${m.unnamed.map((v) => `${v} mm`).join(", ")} as a number, with no variable to change`,
+      `${sk.name}: ${m.unnamed.length === 1 ? "a dimension has" : `${m.unnamed.length} dimensions have`} no parameter in Fusion, so ${m.unnamed.length === 1 ? "it is" : "they are"} held at ${m.unnamed.join(", ")} as a number, with no variable to change`,
     );
   return {
     kind: "sketch",
@@ -585,6 +585,15 @@ function patternWithItself(step, patterns) {
   return null;
 }
 
+// Every parameter expression anywhere under `node`.
+function forEachExpression(node, visit) {
+  if (Array.isArray(node)) for (const v of node) forEachExpression(v, visit);
+  else if (node && typeof node === "object")
+    for (const [k, v] of Object.entries(node))
+      if (k === "expression" && typeof v === "string") visit(v);
+      else forEachExpression(v, visit);
+}
+
 export function planFromProbe(probe, { up } = {}) {
   const report = [];
   // Told, else the preference the probe recorded (version 3), else Z.
@@ -595,12 +604,38 @@ export function planFromProbe(probe, { up } = {}) {
   const versionNote = probeVersionNote(probe.version);
   if (versionNote) report.push(versionNote);
 
+  // Fusion makes a model parameter for every dimension and feature, named
+  // like d36, and an expression can name one: four of the EMC probes' offsets
+  // are "d36".  One that is named becomes a variable too, or the expression
+  // names nothing here and its dimension holds nothing.  The dimension that
+  // owns it is then set by the variable (constraints.js), so a new value
+  // moves them all, as editing that dimension does in Fusion.
+  const model = new Map(
+    (probe.allParameters ?? [])
+      .filter((p) => kind(p.type) === "ModelParameter")
+      .map((p) => [p.name, p]),
+  );
+  const named = new Set();
+  const nameIn = (expression) => {
+    for (const n of String(expression).match(/[A-Za-z_]\w*/g) ?? [])
+      if (model.has(n) && !named.has(n)) {
+        named.add(n);
+        nameIn(model.get(n).expression);
+      }
+  };
+  for (const p of probe.userParameters) nameIn(p.expression);
+  forEachExpression(probe.timeline, nameIn);
+  // An angle is a variable like any other: PurpleCAD's are plain numbers, and
+  // an angle dimension reads its formula in degrees.
   const variables = [];
-  for (const p of probe.userParameters) {
-    const formula = lengthFormula(p.expression);
+  for (const p of [
+    ...probe.userParameters,
+    ...[...model.values()].filter((p) => named.has(p.name)),
+  ]) {
+    const formula = lengthFormula(p.expression) ?? angleFormula(p.expression);
     if (formula == null)
       report.push(
-        `Parameter ${p.name} (${p.expression}) is not a length formula; left out`,
+        `Parameter ${p.name} (${p.expression}) is not a length or angle formula; left out`,
       );
     else variables.push({ name: p.name, formula });
   }

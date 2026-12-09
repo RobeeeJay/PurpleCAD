@@ -1003,6 +1003,161 @@ describe("offsets and points on circles", () => {
     expect(post.x2, `post ${JSON.stringify(post)}`).toBeCloseTo(3, 5);
   });
 
+  // Fusion measures one of the two angles where two lines cross, and which
+  // one shows only in the value: 60 between lines running apart at 60, and 45
+  // between lines running apart at 135.  Taking the wrong one would turn the
+  // line the other way round as soon as the angle's variable changed.
+  it("measures each angle on the side Fusion did, and follows its variable", () => {
+    const angular = (one, two, expression, degrees) => ({
+      type: "adsk::fusion::SketchAngularDimension",
+      isDriving: true,
+      lineOne: ref("SketchLine", one),
+      lineTwo: ref("SketchLine", two),
+      parameter: { expression, value: (degrees * Math.PI) / 180 },
+    });
+    const o = pt("o", 0, 0);
+    const at = (deg) => [
+      4 * Math.cos((deg * Math.PI) / 180),
+      4 * Math.sin((deg * Math.PI) / 180),
+    ];
+    const plan = planFromProbe(
+      probeOf(
+        [
+          line("L0", o, pt("a", 4, 0)),
+          line("L1", o, pt("b", ...at(60))),
+          line("L2", o, pt("c", ...at(135))),
+        ],
+        [
+          {
+            type: "adsk::fusion::CoincidentConstraint",
+            point: ref("SketchPoint", "o"),
+            entity: ref("SketchPoint", "origin"),
+          },
+          {
+            type: "adsk::fusion::HorizontalConstraint",
+            line: ref("SketchLine", "L0"),
+          },
+        ],
+        [angular("L0", "L1", "60 deg", 60), angular("L0", "L2", "A", 45)],
+        [{ name: "A", expression: "45 deg", value: Math.PI / 4, unit: "deg" }],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    const angles = step.constraints.filter((c) => c.type === "angleDimension");
+    expect(angles).toEqual([
+      {
+        type: "angleDimension",
+        shapeAIdx: 0,
+        shapeBIdx: 1,
+        sense: 1,
+        angle: "60",
+      },
+      {
+        type: "angleDimension",
+        shapeAIdx: 0,
+        shapeBIdx: 2,
+        sense: -1,
+        angle: "A",
+      },
+    ]);
+    const variables = plan.variables.map((v) =>
+      v.name === "A" ? { ...v, formula: "30" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    const direction = (l) =>
+      (Math.atan2(l.y2 - l.y1, l.x2 - l.x1) * 180) / Math.PI;
+    expect(direction(res.shapes[1]), "L1 stays at 60").toBeCloseTo(60, 4);
+    expect(direction(res.shapes[2]), "L2 opens to 150").toBeCloseTo(150, 4);
+  });
+
+  // Fusion names a dimension's own parameter (d7) in another's expression to
+  // keep two the same.  PurpleCAD has no such names, so d7 has to become a
+  // variable, both dimensions set by it -- before, the second named nothing
+  // and held nothing: a new d7 left it where it was.
+  it("makes a variable of a dimension's parameter another one names", () => {
+    const linear = (a, b, parameter) => ({
+      type: "adsk::fusion::SketchLinearDimension",
+      isDriving: true,
+      orientation: 0,
+      entityOne: ref("SketchPoint", a),
+      entityTwo: ref("SketchPoint", b),
+      parameter,
+    });
+    const probe = probeOf(
+      [
+        line("L0", pt("a", 0, 0), pt("b", 2, 0)),
+        line("L1", pt("c", 0, 1), pt("d", 2, 1)),
+      ],
+      [],
+      [
+        linear("a", "b", { name: "d7", expression: "20 mm", value: 2 }),
+        linear("c", "d", { name: "d8", expression: "d7", value: 2 }),
+      ],
+    );
+    probe.allParameters = [
+      { type: "adsk::fusion::ModelParameter", name: "d7", expression: "20 mm" },
+      { type: "adsk::fusion::ModelParameter", name: "d8", expression: "d7" },
+    ];
+    const plan = planFromProbe(probe);
+    expect(plan.variables).toContainEqual({ name: "d7", formula: "20" });
+    expect(plan.variables.map((v) => v.name)).not.toContain("d8");
+    const [step] = plan.steps;
+    expect(
+      step.constraints
+        .filter((c) => c.type === "distance")
+        .map((c) => c.distance),
+    ).toEqual(["d7", "d7"]);
+    const variables = plan.variables.map((v) =>
+      v.name === "d7" ? { ...v, formula: "30" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    for (const l of res.shapes)
+      expect(
+        Math.hypot(l.x2 - l.x1, l.y2 - l.y1),
+        JSON.stringify(l),
+      ).toBeCloseTo(3, 5);
+  });
+
+  // A parameter PurpleCAD can't say (a function) is left out, and a dimension
+  // naming it would name nothing: a length then holds nothing, and an angle
+  // holds 0, which throws away the whole sketch's constraints.  It takes its
+  // value instead.
+  it("holds a dimension whose formula names a left-out parameter at its value", () => {
+    const plan = planFromProbe(
+      probeOf(
+        [line("L0", pt("a", 0, 0), pt("b", 4, 0))],
+        [],
+        [
+          {
+            type: "adsk::fusion::SketchLinearDimension",
+            isDriving: true,
+            orientation: 0,
+            entityOne: ref("SketchPoint", "a"),
+            entityTwo: ref("SketchPoint", "b"),
+            parameter: { name: "d1", expression: "Root * 2", value: 4 },
+          },
+        ],
+        [{ name: "Root", expression: "sqrt(400 mm)", value: 2, unit: "mm" }],
+      ),
+    );
+    expect(plan.report).toContain(
+      "Parameter Root (sqrt(400 mm)) is not a length or angle formula; left out",
+    );
+    expect(plan.report.join("\n")).not.toMatch(/Sketch1/);
+    expect(plan.steps[0].constraints).toContainEqual(
+      expect.objectContaining({ type: "distance", distance: "40" }),
+    );
+  });
+
   // Fusion gives an offset one distance, but which side that is depends on
   // which way each line runs.  The corner's two parent lines here run
   // opposite ways round it, so one pair needs its side flipped, or a new

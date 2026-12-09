@@ -8,40 +8,53 @@
 import { evaluateFormula } from "../../utils/formulas.js";
 
 const MM_PER = { mm: 1, cm: 10, m: 1000, in: 25.4, ft: 304.8 };
+const DEG_PER = { deg: 1, rad: 180 / Math.PI };
 
-// Not preceded by an identifier character: the 10 in a variable named M10 is
-// part of its name (the medal has one).
-const LITERAL =
-  /(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+)(?:\s*(mm|cm|m|in|ft)(?![A-Za-z0-9_]))?/g;
+// A literal and its unit.  Not preceded by an identifier character: the 10 in
+// a variable named M10 is part of its name (the medal has one).
+const literal = (per) =>
+  new RegExp(
+    `(?<![A-Za-z0-9_.])(\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|\\.\\d+)(?:\\s*(${Object.keys(per).join("|")})(?![A-Za-z0-9_]))?`,
+    "g",
+  );
+const LENGTH = literal(MM_PER);
+const ANGLE = literal(DEG_PER);
 
-// The literal in mm, written without float noise (25.4 * 3 is 76.2, not
-// 76.19999999999999).
-const mmText = (value, unit) =>
-  String(Number((Number(value) * MM_PER[unit]).toPrecision(12)));
+// The literal in the formula's unit, written without float noise (25.4 * 3 is
+// 76.2, not 76.19999999999999).
+const unitText = (value, factor) =>
+  String(Number((Number(value) * factor).toPrecision(12)));
 
-// A length expression as a mm formula, or null when it uses something the
-// formula grammar has no word for (a function, an angle unit, a quoted inch).
-export function lengthFormula(expression) {
+function convert(expression, pattern, per) {
   if (typeof expression !== "string") return null;
   let unitless = false;
-  const out = expression.replace(LITERAL, (_, value, unit) => {
+  const out = expression.replace(pattern, (_, value, unit) => {
     if (!unit) {
       unitless = true;
       return value;
     }
-    return mmText(value, unit);
+    return unitText(value, per[unit]);
   });
-  // A bare number in a LENGTH expression is a scale factor ("2 * Tol"), fine
-  // beside other terms; on its own it is a length in the document's unit,
-  // which the probe does not record, so it is refused rather than guessed.
+  // A bare number beside other terms is a factor ("2 * Tol"); on its own it
+  // is a value in the document's unit, which the probe does not record, so it
+  // is refused rather than guessed.
   if (unitless && /^\s*[\d.eE+-]+\s*$/.test(expression)) return null;
   if (/[^A-Za-z0-9_.\s+\-*/()]/.test(out)) return null;
   // A name before "(" is a function call; a number followed straight by a name
-  // is a unit the table above does not know ("45 deg").
+  // is a unit the table does not know ("45 deg" as a length).
   if (/[A-Za-z_][A-Za-z0-9_]*\s*\(/.test(out)) return null;
   if (/\d\s+[A-Za-z_]/.test(out)) return null;
   return out.replace(/\s+/g, " ").trim();
 }
+
+// A length expression as a mm formula, or null when it uses something the
+// formula grammar has no word for (a function, an angle unit, a quoted inch).
+export const lengthFormula = (expression) =>
+  convert(expression, LENGTH, MM_PER);
+
+// An angle expression as a formula in degrees, which is what PurpleCAD's
+// angle dimension takes, or null as for a length.
+export const angleFormula = (expression) => convert(expression, ANGLE, DEG_PER);
 
 // Whether a formula evaluates against these variables (a Map or object of
 // name -> formula).  Used to refuse a converted formula that names something

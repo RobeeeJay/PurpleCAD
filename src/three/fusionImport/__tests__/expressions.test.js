@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { lengthFormula } from "../expressions.js";
+import { angleFormula, lengthFormula } from "../expressions.js";
 
 describe("lengthFormula", () => {
   it("drops mm and keeps the variables and brackets", () => {
@@ -26,5 +26,20 @@ describe("lengthFormula", () => {
     expect(lengthFormula("45 deg")).toBeNull();
     // A lone unitless number is a length in an unrecorded document unit.
     expect(lengthFormula("12")).toBeNull();
+  });
+});
+
+// PurpleCAD's angle dimension takes degrees, as Fusion's angles are written.
+describe("angleFormula", () => {
+  it("drops deg, converts rad, and keeps the variables", () => {
+    expect(angleFormula("135 deg")).toBe("135");
+    expect(angleFormula("d30")).toBe("d30");
+    expect(angleFormula("( Turn - 15 deg ) / 2")).toBe("( Turn - 15 ) / 2");
+    expect(angleFormula("0.5 rad")).toBe("28.6478897565");
+  });
+
+  it("refuses a length, and a lone number in no unit", () => {
+    expect(angleFormula("2 mm")).toBeNull();
+    expect(angleFormula("45")).toBeNull();
   });
 });
