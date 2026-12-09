@@ -61,7 +61,7 @@ function packCurveRuns(runs) {
   runs.forEach((run, i) => {
     const params =
       run.type === "arc" ? [run.cx, run.cy, run.r]
-        : run.type === "ellipse" ? [run.cx, run.cy, run.rx, run.ry]
+        : run.type === "ellipse" ? [run.cx, run.cy, run.rx, run.ry, run.rotation ?? 0]
           : run.type === "bezier" ? [run.p0, run.p1, run.p2, run.p3].flatMap(p => [p.x, p.y])
             : [];
     out.set([run.start, run.count, CURVE_KIND[run.type], ...params], i * CURVE_RUN_WIDTH);
@@ -97,9 +97,12 @@ function packWorldCurveRuns(runs, toWorld) {
     if (run.type === "bezier") poles = [run.p0, run.p1, run.p2, run.p3].flatMap(w3);
     else if (run.type === "ellipse") {
       // Centre, world axis directions and radii: three points don't fix one.
+      // Its axes turned by its rotation: rx along (cos, sin), ry square to it.
+      const cos = Math.cos(run.rotation ?? 0);
+      const sin = Math.sin(run.rotation ?? 0);
       const c = w3({ x: run.cx, y: run.cy });
-      const ax = w3({ x: run.cx + 1, y: run.cy }).map((v, k) => v - c[k]);
-      const ay = w3({ x: run.cx, y: run.cy + 1 }).map((v, k) => v - c[k]);
+      const ax = w3({ x: run.cx + cos, y: run.cy + sin }).map((v, k) => v - c[k]);
+      const ay = w3({ x: run.cx - sin, y: run.cy + cos }).map((v, k) => v - c[k]);
       poles = [...c, ...ax, ...ay, run.rx, run.ry];
     }
     out.set([run.start, run.count, CURVE_KIND[run.type], ...poles], i * WORLD_RUN_WIDTH);
@@ -140,13 +143,16 @@ function resolveAxisLocal(axis, allItems, profile) {
 // Build makeRevolve args from a revolve recipe.  The renderer pre-bakes the
 // live polygon into source.profile.polygon2D before IPC (like chamfer), so this
 // reads it directly; the axis is resolved from the live sketch in allItems.
-function revolveArgs(source, axis, allItems) {
+// Built about the area centroid, where the body is placed; a revolve saved
+// before carries a centerOffset measured about the vertex mean, so rebuilding
+// one passes byArea false (mirrors occOps.js).
+function revolveArgs(source, axis, allItems, byArea = true) {
   const poly = source && source.profile && source.profile.polygon2D;
   if (!poly || poly.length < 3) return null;
   const ax = resolveAxisLocal(axis, allItems, source.profile);
   if (!ax) return null;
   const holes = (source.profile.holes || []).filter((h) => h && h.length >= 3);
-  const c = polyCentroid(poly);
+  const c = byArea ? polyAreaCentroid(poly) : polyCentroid(poly);
   return { ...profileLoopsForOcc(source.profile, poly, holes), cx: c.x, cy: c.y, ax };
 }
 
@@ -871,7 +877,7 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "revolve") {
-      const args = revolveArgs(regen.source, regen.axis, allItems);
+      const args = revolveArgs(regen.source, regen.axis, allItems, regen.centroid === "area");
       if (!args) return null;
       const resultId = occ.makeRevolve(
         args.outerFlat, args.holesFlat, args.cx, args.cy,

@@ -34,6 +34,9 @@ export const ICON_RIGHT = { x: 1, y: 0 };
 export const ICON_ABOVE = { x: 0, y: 1 };
 export const ICON_BELOW = { x: 0, y: -1 };
 export const ICON_LEFT = { x: -1, y: 0 };
+// The origin marker, kept off the up-right corner where a coincident marker on
+// the same point goes.
+export const ICON_DOWN_LEFT = { x: -1, y: -1 };
 // A marker drawn ON its anchor: for a constraint whose anchor is a point in
 // open space (a shape set's centre), where there is no geometry to clear.
 export const ICON_ON = { x: 0, y: 0 };

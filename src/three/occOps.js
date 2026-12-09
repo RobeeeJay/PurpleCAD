@@ -149,14 +149,19 @@ function resolveAxisLocal(axis, allItems, profile) {
 
 // Build the makeRevolve arguments from a revolve recipe's source profile (live
 // polygon) + axis.  Returns null when the profile/axis can't be resolved.
-function revolveArgs(source, axis, allItems, precision) {
+// The profile is built about its AREA centroid, where buildBrushTransform
+// places it; about the vertex mean, the body landed off its sketch by the
+// difference (5 mm on the chess queen).  A revolve saved before that has its
+// centerOffset measured about the vertex mean, so rebuilding one passes
+// byArea false until a recalculation re-measures it.
+function revolveArgs(source, axis, allItems, precision, byArea = true) {
   const live = extrudeWithLivePolygon(source, allItems, precision);
   const poly = live.profile?.polygon2D;
   if (!poly || poly.length < 3) return null;
   const ax = resolveAxisLocal(axis, allItems, live.profile);
   if (!ax) return null;
   const holes = (live.profile?.holes || []).filter((h) => h && h.length >= 3);
-  const c = polyCentroid(poly);
+  const c = byArea ? polyAreaCentroid(poly) : polyCentroid(poly);
   return {
     ...profileLoopsForOcc(live.profile, poly, holes),
     cx: c.x,
@@ -885,7 +890,13 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
     }
 
     if (r.kind === "revolve") {
-      const args = revolveArgs(r.source, r.axis, allItems, precision);
+      const args = revolveArgs(
+        r.source,
+        r.axis,
+        allItems,
+        precision,
+        r.centroid === "area",
+      );
       if (!args) return null;
       const resultId = occ.makeRevolve(
         args.outerFlat,

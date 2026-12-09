@@ -87,9 +87,12 @@ const tris = (id) =>
     id,
   );
 
-// Where the body actually is in world units. The revolve profile is not
-// anchored in sketch space, so the spun piece lands wherever the solver left
-// it and anything placed against it is measured off this.
+// Where the body actually is in world units; anything placed against it is
+// measured off this. This used to say the spun piece "lands wherever the
+// solver left it". Most of that was a bug: the revolve was built about its
+// profile's vertex mean and placed by its area centroid, 5 mm apart on this
+// profile. It sits on its sketch now, but nothing pins the profile to the
+// origin, so a re-solve can still move it.
 const worldBox = (id) =>
   page.evaluate((n) => {
     const it = window.__store.getState().items.find((i) => i.id === n);
@@ -676,15 +679,32 @@ test.describe.serial("queen", () => {
     expect(sk.total).toBeCloseTo(V.TotalHeight, 0);
     expect(sk.waistR).toBeCloseTo(V.StemDia / 2, 0);
 
-    // The SOLID does not. The revolve is asked to rebuild and refuses -- it
-    // reports "the axis may cross the profile", because the profile's inner
-    // edge lies ON the spin axis and a re-solve can leave it a hair the wrong
-    // side of it -- so the piece keeps the shape it was spun with. The vase
-    // pins the same limit from the other direction. Asserted rather than
-    // wished away: if the revolve ever does re-derive, this fails and says so.
+    // ...and so does the SOLID. This used to assert the opposite: the
+    // profile's inner edge lies ON the spin axis, the re-solve left it a hair
+    // across it, OCC refused the revolve ("the axis may cross the profile"),
+    // and the piece kept the shape it was spun with. The addon now puts a
+    // vertex within solver noise of the axis onto it, so the revolve rebuilds.
+    const revolveId = await page.evaluate(
+      () =>
+        window.__store
+          .getState()
+          .items.find((i) => i.regenerator?.kind === "revolve").id,
+    );
+    const spun = await bbox(revolveId);
+    expect(spun.h, `revolve ${JSON.stringify(spun)}`).toBeCloseTo(
+      V.TotalHeight,
+      0,
+    );
+    expect(spun.w, `revolve ${JSON.stringify(spun)}`).toBeCloseTo(V.BaseDia, 0);
+    // The piece is as wide as its new base. Its height is not asserted: the
+    // finial and spikes are primitives placed by number, so they stay put,
+    // and the profile has no fixed point, so the re-solve shifts its foot
+    // (3 mm down here).
     const after = await bbox(queenId);
-    expect(after.h).toBeCloseTo(before.h, 0);
-    expect(after.w).toBeCloseTo(before.w, 0);
+    expect(
+      after.w,
+      `piece ${JSON.stringify(after)}, before ${before.w}`,
+    ).toBeCloseTo(V.BaseDia, 0);
   });
 
   test("the finished queen saves as a .pcad document", async ({}, testInfo) => {

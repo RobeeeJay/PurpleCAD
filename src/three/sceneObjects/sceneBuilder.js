@@ -100,6 +100,16 @@ export function csgDisplayGeometry({ positions, normals, indices, flat }) {
   return geometry;
 }
 
+// An ellipse run's outward normal at (x, y), unnormalised: the gradient of
+// (u/rx)^2 + (v/ry)^2 in the ellipse's own turned frame, turned back.
+function ellipseNormal(run, x, y) {
+  const cos = Math.cos(run.rotation ?? 0);
+  const sin = Math.sin(run.rotation ?? 0);
+  const u = ((x - run.cx) * cos + (y - run.cy) * sin) / run.rx ** 2;
+  const v = (-(x - run.cx) * sin + (y - run.cy) * cos) / run.ry ** 2;
+  return [u * cos - v * sin, u * sin + v * cos];
+}
+
 // THREE.ExtrudeGeometry draws one flat quad per polygon edge.  Where those
 // edges sample an exact curve (the profile's curves2D), the wall takes the
 // curve's own normal instead, so a plain extruded cylinder shades round, as
@@ -150,7 +160,7 @@ export function smoothCurvedWalls(geometry, loops, centre) {
         run.type === "arc"
           ? [x - run.cx, y - run.cy]
           : run.type === "ellipse"
-            ? [(x - run.cx) / run.rx ** 2, (y - run.cy) / run.ry ** 2]
+            ? ellipseNormal(run, x, y)
             : bezierSum.get(ks[j]);
       const len = Math.hypot(nx, ny);
       if (!(len > 0)) continue;

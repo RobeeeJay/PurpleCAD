@@ -37,24 +37,42 @@ export async function duplicateBody(sourceId, name) {
   const source = store.items.find((i) => i.id === sourceId);
   if (!canDuplicate(source))
     throw new Error("Only a visible solid body can be duplicated.");
+  return patternBody(
+    sourceId,
+    "copy",
+    {},
+    {},
+    name ?? duplicateName(source.name, store.items),
+  );
+}
+
+// A 3D pattern of body `sourceId` as its own object and step, holding the
+// copies (not the source); returns its id.  `params` are the pattern op's
+// arguments and `recipe` what the regenerator keeps of them (the Fusion
+// import's circular patterns pass the Pattern dialog's fields).
+export async function patternBody(sourceId, patternType, params, recipe, name) {
+  const store = useStore.getState();
+  const source = store.items.find((i) => i.id === sourceId);
+  if (!canDuplicate(source))
+    throw new Error("Only a visible solid body can be patterned.");
   const printPrecision = activePrecision(store);
   // Guarded like the other commits: a preview superseding mid-op calls
   // cancelOcc, which would abort this and hand back nothing.
   const result = await withCommitGuard(() =>
     pattern3dItem({
-      patternType: "copy",
+      patternType,
       sourceId,
-      params: {},
+      params,
       allItems: store.items,
       printPrecision,
     }),
   );
-  if (!result) throw new Error("The duplicate produced nothing.");
+  if (!result) throw new Error("The pattern produced nothing.");
   const now = useStore.getState();
   const id = maxItemId(now.history) + 1;
   now.addItem({
     id,
-    name: name ?? duplicateName(source.name, now.items),
+    name,
     type: "csg",
     children: [],
     position: result.position,
@@ -64,8 +82,9 @@ export async function duplicateBody(sourceId, name) {
     ...(source.material && { material: source.material }),
     regenerator: {
       kind: "pattern3d",
-      patternType: "copy",
+      patternType,
       sourceId,
+      ...recipe,
       centerOffset: result.centerOffset,
       regeneratedAt: printPrecision,
     },

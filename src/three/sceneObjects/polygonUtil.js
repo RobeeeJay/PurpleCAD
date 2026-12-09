@@ -2,6 +2,17 @@
 // extrude/fill code: winding (signed area), point-in-polygon, centroid, and
 // unsigned area.  No THREE imports.
 
+// The point at parameter t on a sketch ellipse: `rx` lies along the
+// direction `rotation` from +X (mirror, pattern and Rotate all turn it), so
+// sampling it as rx along X and ry along Y draws the unturned ellipse.
+export function ellipsePoint({ cx, cy, rx, ry, rotation = 0 }, t) {
+  const ex = rx * Math.cos(t);
+  const ey = ry * Math.sin(t);
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  return { x: cx + ex * cos - ey * sin, y: cy + ex * sin + ey * cos };
+}
+
 // Signed shoelace area: positive when the polygon is CCW (in a +Y-up
 // Cartesian frame), negative when CW.  Used to normalize hole windings before
 // handing them to THREE.ExtrudeGeometry — Three.js builds side-wall quads by
@@ -117,7 +128,7 @@ export function packCurveRuns(runs) {
       run.type === "arc"
         ? [run.cx, run.cy, run.r]
         : run.type === "ellipse"
-          ? [run.cx, run.cy, run.rx, run.ry]
+          ? [run.cx, run.cy, run.rx, run.ry, run.rotation ?? 0]
           : run.type === "bezier"
             ? [run.p0, run.p1, run.p2, run.p3].flatMap((p) => [p.x, p.y])
             : [];
@@ -167,9 +178,16 @@ export function packWorldCurveRuns(runs, toWorld) {
     if (run.type === "bezier")
       poles = [run.p0, run.p1, run.p2, run.p3].flatMap(w3);
     else if (run.type === "ellipse") {
+      // Its axes turned by its rotation: rx along (cos, sin), ry square to it.
+      const cos = Math.cos(run.rotation ?? 0);
+      const sin = Math.sin(run.rotation ?? 0);
       const c = w3({ x: run.cx, y: run.cy });
-      const ax = w3({ x: run.cx + 1, y: run.cy }).map((v, k) => v - c[k]);
-      const ay = w3({ x: run.cx, y: run.cy + 1 }).map((v, k) => v - c[k]);
+      const ax = w3({ x: run.cx + cos, y: run.cy + sin }).map(
+        (v, k) => v - c[k],
+      );
+      const ay = w3({ x: run.cx - sin, y: run.cy + cos }).map(
+        (v, k) => v - c[k],
+      );
       poles = [...c, ...ax, ...ay, run.rx, run.ry];
     }
     out.set(

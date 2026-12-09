@@ -60,6 +60,13 @@ genuine wedge worth chasing, not a slow machine. The variance predates the
 budget change (it fails the same way at 3e4ea95) and is unexplained; it is a
 question about the recalc path, not about the test.
 
+**Check `pmset -g log` before chasing a slow run.** An overnight vitest
+measurement had recalc steps of 108-940 s that take seconds: the Mac was
+asleep, waking for 20 s every 15.5 minutes, and Node's clock counts the time
+asleep (the worst step read 937.5 s; the gaps were 935-936 s). Whether the
+`timeline-walk` outliers above were the same can't be checked -- the power log
+keeps about a week. Run long measurements under `caffeinate -i`.
+
 A test that triggers a recalculation must wait until it has SEEN one start
 (subscribe to the store for a non-null `regenProgress`), never a fixed sleep
 followed by an idle poll. The Recalculate button imports the orchestrator chunk
@@ -552,8 +559,9 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   shell's faces by centroid and area (`InFixedFaceOrder`, occ_modify.cc).
   To test an op, replay it on FRESH copies of one input (`shapeFromBrep` of
   the same text): repeating it on the same object is always repeatable and
-  proves nothing. Booleans, fillets, chamfers, extrudes, push/pull, draft
-  and tessellation were replayed and don't vary (`shell.test.js`,
+  proves nothing. Booleans, fillets, chamfers, extrudes, push/pull (also of
+  faces offset together), draft, full round, thread and tessellation were
+  replayed and don't vary (`shell.test.js`,
   `docs/dependency-recalc-plan.md`).
 - OCC 8.0.0 removed `TopTools_ListIteratorOfListOfShape.hxx`. Iterate
   `TopTools_ListOfShape` (an `NCollection_List`) with a range-based `for` loop
@@ -1377,6 +1385,18 @@ Established landmines (each was a real bug — extend this list, never shrink it
   derivation counts a gizmo move made AFTER the op as offset, so a moved old
   body still rebuilds where it stood before the move -- measured on a
   synthetic push/pull; no document that old exists to check.
+- **A profile is placed by its AREA centroid, so it must be BUILT about it
+  too.** `buildBrushTransform` places every profile at `polyAreaCentroid`;
+  the revolve built its profile about the vertex mean (`polyCentroid`), so
+  every revolve sat off its sketch by the difference -- 5 mm on the queen,
+  27 mm on the trophy -- while a triangle or rectangle (where the two
+  coincide) showed nothing. The e2e flows measured the body and blamed the
+  solver. `revolveArgs` now builds about the area centroid and the revolve
+  records `centroid: "area"`; one saved before has its `centerOffset`
+  measured about the vertex mean, so `buildItemShapeLocal` keeps that centre
+  for it until a recalculation rebuilds it (and moves it onto its sketch).
+  `revolvePlacement.test.js`. A pipe is built in world and only uses the
+  centre to put the profile on its path, so it was not affected.
 
 **Checklist when adding/altering any op or feature that touches existing bodies:**
 

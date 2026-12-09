@@ -1,6 +1,10 @@
 import { describe, it, expect } from "vitest";
 import fs from "fs";
+import * as THREE from "three";
 import { planFromProbe, fusionDesignName, PROBE_VERSION } from "../plan.js";
+import { solveConstraints } from "../../sketchSolver.js";
+import { variablesToMap } from "../../../utils/formulas.js";
+import { applyDerivedShapes } from "../../sketchDerived.js";
 
 const read = (name) =>
   JSON.parse(fs.readFileSync(`test-files/${name}`, "utf8"));
@@ -310,6 +314,63 @@ describe("planFromProbe", () => {
     expect(plan.report.join("\n")).toMatch(/Symmetry x2/);
   });
 
+  // Symmetry picked on two curves in Fusion names the curves, not their ends.
+  // The glow worm holder's arcs are paired that way (and by their ends too);
+  // with the curves alone the pair was never found, and with both the curve
+  // one was left out though the mirror held it.
+  it("turns curves Fusion names whole as symmetric into mirror copies", () => {
+    const pt = (x, y) => ({ token: `${x},${y}`, xyz: [x, y, 0] });
+    const line = (a, b, construction = false) => ({
+      type: "adsk::fusion::SketchLine",
+      token: `${a.token}-${b.token}`,
+      construction,
+      start: a,
+      end: b,
+    });
+    const arc = (c, r, a0, a1) => ({
+      type: "adsk::fusion::SketchArc",
+      token: `arc@${c.token}:${a0}`,
+      construction: false,
+      center: c,
+      radius: r,
+      start: pt(c.xyz[0] + r * Math.cos(a0), c.xyz[1] + r * Math.sin(a0)),
+      end: pt(c.xyz[0] + r * Math.cos(a1), c.xyz[1] + r * Math.sin(a1)),
+    });
+    const axis = line(pt(1, 0), pt(1, 1), true);
+    const a = line(pt(0.25, 0), pt(0.75, 0.5));
+    const b = line(pt(1.25, 0.5), pt(1.75, 0));
+    const c = arc(pt(0.5, 0.75), 0.25, 0, Math.PI / 2);
+    const d = arc(pt(1.5, 0.75), 0.25, Math.PI / 2, Math.PI);
+    const sym = (p, q, type) => ({
+      type: "adsk::fusion::SymmetryConstraint",
+      entityOne: { type: `adsk::fusion::${type}`, entityToken: p.token },
+      entityTwo: { type: `adsk::fusion::${type}`, entityToken: q.token },
+      symmetryLine: {
+        type: "adsk::fusion::SketchLine",
+        entityToken: axis.token,
+      },
+    });
+    const probe = read("fusion-block-probe.json");
+    probe.version = PROBE_VERSION;
+    probe.timeline = [probe.timeline[0]];
+    const sk = probe.timeline[0].entity;
+    sk.curves = [axis, a, c, b, d];
+    sk.constraints = [
+      sym(b, a, "SketchLine"),
+      sym(c, d, "SketchArc"),
+      sym(c.start, d.end, "SketchPoint"),
+    ];
+    sk.dimensions = [];
+    const plan = planFromProbe(probe);
+    expect(
+      plan.steps[0].constraints.filter((k) => k.type === "mirror"),
+    ).toEqual([
+      { type: "mirror", shapeIdx: 3, origIdx: 1, lineIdx: 0 },
+      { type: "mirror", shapeIdx: 4, origIdx: 2, lineIdx: 0 },
+    ]);
+    expect(plan.report.join("\n")).not.toMatch(/left out/);
+  });
+
   // A Fusion canvas is a picture on a plane; PurpleCAD's nearest thing is a
   // sketch's underlay, which shows while that sketch is being edited.  A
   // canvas turned 30 degrees on the block's sketch plane must land on that
@@ -503,5 +564,1126 @@ describe("planFromProbe", () => {
     expect(
       planFromProbe(probe).steps.find((s) => s.name === "Extrude2").targets,
     ).toEqual(["Plate"]);
+  });
+});
+
+// Fusion's CircularPatternFeature of one body as the probe writes it: what it
+// patterns under `inputs` (read with the timeline rolled back), where each
+// instance is (row-major transforms, the first one the source itself), and
+// the bodies after it, the source among them.
+const BODY = "adsk::fusion::BRepBody";
+function circularPattern(
+  name,
+  source,
+  copies,
+  { count, degrees, at, origin = [0, 0, 0], patterns = BODY },
+) {
+  const o = new THREE.Vector3(...origin);
+  const turn = (deg) =>
+    new THREE.Matrix4()
+      .makeTranslation(o.x, o.y, o.z)
+      .multiply(
+        new THREE.Matrix4().makeRotationAxis(
+          new THREE.Vector3(0, 0, 1),
+          (deg * Math.PI) / 180,
+        ),
+      )
+      .multiply(new THREE.Matrix4().makeTranslation(-o.x, -o.y, -o.z))
+      .transpose().elements;
+  const body = (n) => ({ type: BODY, name: n });
+  return {
+    name,
+    entityType: "adsk::fusion::CircularPatternFeature",
+    entity: {
+      quantity: { value: count },
+      totalAngle: { value: (degrees * Math.PI) / 180 },
+      isSymmetric: false,
+      suppressedElementsIds: [],
+      bodies: {
+        count: copies.length + 1,
+        items: [...copies, source].map(body),
+      },
+    },
+    inputs: {
+      inputEntities: { items: [{ type: patterns, name: source }] },
+      axis: {
+        geometry: {
+          origin: { array: origin },
+          direction: { array: [0, 0, 1] },
+        },
+      },
+      patternElements: {
+        items: (at ?? []).map((deg, id) => ({
+          id,
+          transform: { array: turn(deg) },
+        })),
+      },
+    },
+  };
+}
+
+describe("circular patterns", () => {
+  const plate = () => read("fusion-plate-probe.json");
+  const body = (name) => ({ type: BODY, name });
+  const combine = (name, tools) => ({
+    name,
+    entityType: "adsk::fusion::CombineFeature",
+    entity: { operation: 0, isKeepToolBodies: false, isNewComponent: false },
+    inputs: {
+      targetBody: body("Plate"),
+      toolBodies: { items: tools.map(body) },
+    },
+  });
+
+  // A full turn is spaced as PurpleCAD spaces it, so it needs no instance
+  // to say which way it goes; a part turn is spaced end to end, so its
+  // count of 3 over 90 degrees puts copies 45 degrees apart, and the
+  // instances' transforms say which way.
+  it("plans a pattern of a body as one body of copies, turning as Fusion's instances do", () => {
+    const probe = plate();
+    probe.timeline.push(
+      circularPattern("Ring", "Plate", ["c1", "c2", "c3"], {
+        count: 4,
+        degrees: 360,
+      }),
+      circularPattern("Fan", "Plate", ["f1", "f2"], {
+        count: 3,
+        degrees: 90,
+        at: [0, -45, -90],
+        origin: [0.5, 0, 0],
+      }),
+    );
+    const plan = planFromProbe(probe);
+    const ring = plan.steps.find((s) => s.name === "Ring");
+    const fan = plan.steps.find((s) => s.name === "Fan");
+    expect(plan.report.join("\n")).not.toMatch(/Ring|Fan/);
+    expect(ring).toMatchObject({
+      kind: "pattern",
+      source: "Plate",
+      copies: ["c1", "c2", "c3"],
+      count: 4,
+    });
+    expect(ring.angleRad).toBeCloseTo(2 * Math.PI, 12);
+    // Fusion's Z-up axis is the scene's Y; an origin 5 mm along x stays there.
+    expect(
+      [ring.axisDir.x, ring.axisDir.y, ring.axisDir.z].map((v) => v + 0),
+    ).toEqual([0, 1, 0].map((v) => expect.closeTo(v, 12)));
+    expect(fan.count).toBe(3);
+    // PurpleCAD turns copy k by angleRad * k / count: -135 degrees over 3.
+    expect(fan.angleRad).toBeCloseTo((-3 * Math.PI) / 4, 12);
+    expect(fan.axisOrigin.x).toBeCloseTo(0.5, 12);
+  });
+
+  it("skips a pattern it can't make, saying why", () => {
+    const probe = plate();
+    probe.timeline.push(
+      circularPattern("Faces", "Plate", ["a1"], {
+        count: 2,
+        degrees: 360,
+        patterns: "adsk::fusion::BRepFace",
+      }),
+      // Symmetric: the instances spread both ways from the source.
+      circularPattern("Both", "Plate", ["b1", "b2"], {
+        count: 3,
+        degrees: 90,
+        at: [-45, 0, 45],
+      }),
+      circularPattern("Blind", "Plate", ["d1", "d2"], {
+        count: 3,
+        degrees: 90,
+      }),
+      circularPattern("Short", "Plate", ["e1"], { count: 3, degrees: 360 }),
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.filter((s) => s.kind === "pattern")).toEqual([]);
+    expect(plan.report).toEqual(
+      expect.arrayContaining([
+        "Faces: not imported yet, because it patterns a BRepFace, not a body",
+        "Both: not imported yet, because its instances aren't where a circular pattern puts them",
+        "Blind: not imported yet, because the dump doesn't say where its instances are",
+        "Short: not imported yet, because it makes 1 bodies for 2 copies",
+      ]),
+    );
+  });
+
+  // A pattern's copies are one body in PurpleCAD: a step taking some of them
+  // would change them all.  It is skipped, and whatever it would have
+  // consumed is still there for the next step, which takes them all.  A join
+  // that takes them all merges them into its body, so they're gone after it.
+  it("refuses a step that takes only some of a pattern's copies", () => {
+    const probe = plate();
+    const join = structuredClone(
+      probe.timeline.find((e) => e.name === "Extrude3"),
+    );
+    join.name = "Merge";
+    join.inputs = { participantBodies: ["Plate", "c2", "c3"].map(body) };
+    probe.timeline.push(
+      circularPattern("Ring", "Plate", ["c1", "c2", "c3"], {
+        count: 4,
+        degrees: 360,
+      }),
+      combine("Some", ["c1"]),
+      combine("All", ["c1", "c2", "c3"]),
+      circularPattern("Ring2", "Plate", ["r1", "r2"], {
+        count: 3,
+        degrees: 360,
+      }),
+      join,
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.map((s) => s.name)).toEqual(
+      expect.arrayContaining(["Ring", "All", "Ring2"]),
+    );
+    expect(plan.steps.map((s) => s.name)).not.toContain("Some");
+    expect(plan.report).toContain(
+      "Some: not imported yet, because it changes only some of Ring's copies, which PurpleCAD makes as one body",
+    );
+    // c2 and c3 went into the Plate with All, so Merge can't find them.
+    expect(plan.report).toContain(
+      "Merge: not imported yet, because its body c2, c3 was not imported",
+    );
+
+    const merged = plate();
+    const all = structuredClone(join);
+    all.inputs = { participantBodies: ["Plate", "r1", "r2"].map(body) };
+    merged.timeline.push(
+      circularPattern("Ring2", "Plate", ["r1", "r2"], {
+        count: 3,
+        degrees: 360,
+      }),
+      all,
+      combine("After", ["r1"]),
+    );
+    const after = planFromProbe(merged);
+    expect(after.steps.find((s) => s.name === "Merge").targets).toEqual([
+      "Plate",
+      "r1",
+      "r2",
+    ]);
+    expect(after.report).toContain(
+      "After: not imported yet, because its body r1 was not imported",
+    );
+  });
+
+  // Fusion keeps the target copy and cuts the others away from it; here the
+  // copies are one body, so there is nothing to keep apart.
+  it("refuses cutting or intersecting a pattern's copies with each other", () => {
+    const probe = plate();
+    const cut = combine("Cut", ["c2", "c3"]);
+    cut.inputs.targetBody = body("c1");
+    cut.entity.operation = 1;
+    const meet = structuredClone(cut);
+    meet.name = "Meet";
+    meet.entity.operation = 2;
+    probe.timeline.push(
+      circularPattern("Ring", "Plate", ["c1", "c2", "c3"], {
+        count: 4,
+        degrees: 360,
+      }),
+      cut,
+      meet,
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.map((s) => s.name)).not.toContain("Cut");
+    expect(plan.steps.map((s) => s.name)).not.toContain("Meet");
+    expect(plan.report).toContain(
+      "Cut: not imported yet, because it cuts Ring's copies with each other, which PurpleCAD makes as one body",
+    );
+    expect(plan.report).toContain(
+      "Meet: not imported yet, because it intersects Ring's copies with each other, which PurpleCAD makes as one body",
+    );
+  });
+});
+
+describe("offsets and points on circles", () => {
+  const ref = (kind, token) => ({
+    type: `adsk::fusion::${kind}`,
+    entityToken: token,
+  });
+  const pt = (token, x, y) => ({ token, xyz: [x, y, 0] });
+  const circle = (token, center, radius, construction = false) => ({
+    type: "adsk::fusion::SketchCircle",
+    token,
+    construction,
+    center,
+    radius,
+  });
+  const line = (token, start, end) => ({
+    type: "adsk::fusion::SketchLine",
+    token,
+    construction: false,
+    start,
+    end,
+  });
+  const offset = (token, parents, children, distance, expression) => [
+    {
+      type: "adsk::fusion::OffsetConstraint",
+      entityToken: token,
+      parentCurves: parents,
+      childCurves: children,
+      distance,
+    },
+    {
+      type: "adsk::fusion::SketchOffsetCurvesDimension",
+      isDriving: true,
+      offsetConstraint: ref("OffsetConstraint", token),
+      parameter: { expression, value: distance },
+    },
+  ];
+  // Fusion lists the sketch's origin point first.
+  const origin = pt("origin", 0, 0);
+  const probeOf = (
+    curves,
+    constraints,
+    dimensions,
+    userParameters = [],
+    loose = [],
+  ) => {
+    const probe = read("fusion-block-probe.json");
+    probe.version = PROBE_VERSION;
+    probe.userParameters = userParameters;
+    probe.timeline = [
+      {
+        name: "Sketch1",
+        entityType: "adsk::fusion::Sketch",
+        entity: {
+          name: "Sketch1",
+          transform: probe.timeline[0].entity.transform,
+          points: [origin, ...loose],
+          curves,
+          constraints,
+          dimensions,
+        },
+      },
+    ];
+    return probe;
+  };
+
+  // The cookie cutter's outline: a construction circle on the origin, sized by
+  // a variable, the cutter's wall offset 2 mm inside it, and a bead centred on
+  // the wall.  All four used to be left out, so a new diameter moved neither
+  // the wall nor the bead -- and with only the last three carried, the solver
+  // moved the whole ring to spare the bead.
+  const cookie = (innerRadius = 4.8) => {
+    const [off, dim] = offset(
+      "off",
+      [ref("SketchCircle", "outer")],
+      [ref("SketchCircle", "inner")],
+      -0.2,
+      "-2 mm",
+    );
+    return probeOf(
+      [
+        circle("outer", pt("o", 0, 0), 5, true),
+        circle("inner", pt("i", 0, 0), innerRadius),
+        circle("bead", pt("b", 0, innerRadius), 0.5),
+      ],
+      [
+        off,
+        {
+          type: "adsk::fusion::CoincidentConstraint",
+          point: ref("SketchPoint", "o"),
+          entity: ref("SketchPoint", "origin"),
+        },
+        {
+          type: "adsk::fusion::CoincidentConstraint",
+          point: ref("SketchPoint", "b"),
+          entity: ref("SketchCircle", "inner"),
+        },
+      ],
+      [
+        {
+          type: "adsk::fusion::SketchDiameterDimension",
+          isDriving: true,
+          entity: ref("SketchCircle", "outer"),
+          parameter: { expression: "D", value: 10 },
+        },
+        dim,
+      ],
+      [{ name: "D", expression: "100 mm", value: 10, unit: "mm" }],
+    );
+  };
+
+  it("keeps an offset circle, and a point on it, following the diameter, on the origin", () => {
+    const plan = planFromProbe(cookie());
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    expect(step.constraints).toContainEqual({
+      type: "offset",
+      shapeIdx: 1,
+      origIdx: 0,
+      distance: "-2",
+      offsetGroup: 1,
+    });
+    expect(step.constraints).toContainEqual({
+      type: "onLine",
+      pointShapeIdx: 2,
+      pointKey: "center",
+      lineShapeIdx: 1,
+    });
+    expect(step.constraints).toContainEqual({
+      type: "atOrigin",
+      pointShapeIdx: 0,
+      pointKey: "center",
+    });
+    // 120 mm across: the wall 2 mm inside it, the bead still on the wall.
+    const variables = plan.variables.map((v) =>
+      v.name === "D" ? { ...v, formula: "120" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    const [outer, inner, bead] = res.shapes;
+    expect(
+      Math.hypot(outer.cx, outer.cy),
+      `ring ${JSON.stringify(outer)}`,
+    ).toBeLessThan(1e-5);
+    expect(outer.r).toBeCloseTo(6, 5);
+    expect(inner.r).toBeCloseTo(5.8, 5);
+    expect(Math.hypot(bead.cx - inner.cx, bead.cy - inner.cy)).toBeCloseTo(
+      5.8,
+      5,
+    );
+  });
+
+  it("leaves out an offset its curves don't match", () => {
+    const plan = planFromProbe(cookie(4.7));
+    expect(plan.report.join("\n")).toMatch(
+      /Sketch1: 3 of 5 constraints and dimensions carried over; left out: Offset x1, OffsetCurvesDimension x1/,
+    );
+  });
+
+  // Fusion names the origin as either side of a coincidence.  A point that
+  // isn't on it there would be pulled to it, so that hold is left out.
+  it("holds a point on the origin whichever side names it, and only one there", () => {
+    const toOrigin = (token, originFirst) => ({
+      type: "adsk::fusion::CoincidentConstraint",
+      point: ref("SketchPoint", originFirst ? "origin" : token),
+      entity: ref("SketchPoint", originFirst ? token : "origin"),
+    });
+    const plan = planFromProbe(
+      probeOf(
+        [
+          line("L0", pt("a", 0, 0), pt("b", 2, 0)),
+          line("L1", pt("c", 0, 0), pt("d", 0, 2)),
+          line("L2", pt("e", 0.1, 3), pt("f", 2, 3)),
+        ],
+        [toOrigin("a", false), toOrigin("c", true), toOrigin("e", false)],
+        [],
+      ),
+    );
+    const holds = plan.steps[0].constraints.filter(
+      (c) => c.type === "atOrigin",
+    );
+    expect(holds).toEqual([
+      { type: "atOrigin", pointShapeIdx: 0, pointKey: "start" },
+      { type: "atOrigin", pointShapeIdx: 1, pointKey: "start" },
+    ]);
+    expect(plan.report.join("\n")).toMatch(
+      /Sketch1: 2 of 3 constraints and dimensions carried over; left out: Coincident x1/,
+    );
+  });
+
+  // Fusion's circular pattern of sketch curves is PurpleCAD's, when its step
+  // goes into a whole turn: three copies over 180 degrees are copies 1 and 2
+  // of a count of four.  Without it the copies were plain curves, and a new
+  // length moved the original alone.  These copies go clockwise, which
+  // PurpleCAD reaches the long way round.
+  it("keeps a circular pattern's copies turned copies of the original", () => {
+    const turn = (deg, x, y) => {
+      const a = (deg * Math.PI) / 180;
+      return [
+        x * Math.cos(a) - y * Math.sin(a),
+        x * Math.sin(a) + y * Math.cos(a),
+      ];
+    };
+    const slot = (token, deg) =>
+      line(
+        token,
+        pt(`${token}s`, ...turn(deg, 1.5, 0.5)),
+        pt(`${token}e`, ...turn(deg, 3.5, 0.5)),
+      );
+    const plan = planFromProbe(
+      probeOf(
+        [
+          circle("hub", pt("c", 0, 0), 1, true),
+          slot("L", 0),
+          slot("A", -90),
+          slot("B", -180),
+        ],
+        [
+          {
+            type: "adsk::fusion::CircularPatternConstraint",
+            entityToken: "ring",
+            centerPoint: ref("SketchPoint", "c"),
+            entities: [ref("SketchLine", "L")],
+            createdEntities: [ref("SketchLine", "A"), ref("SketchLine", "B")],
+            quantity: { expression: "3", value: 3 },
+            totalAngle: { expression: "180 deg", value: Math.PI },
+            isSymmetric: false,
+            isSuppressed: [false, false],
+          },
+        ],
+        [
+          {
+            type: "adsk::fusion::SketchLinearDimension",
+            isDriving: true,
+            orientation: 0,
+            entityOne: ref("SketchPoint", "Ls"),
+            entityTwo: ref("SketchPoint", "Le"),
+            parameter: { expression: "Len", value: 2 },
+          },
+        ],
+        [{ name: "Len", expression: "20 mm", value: 2, unit: "mm" }],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    expect(
+      step.constraints.filter((c) => c.type === "circularPattern"),
+    ).toEqual([
+      {
+        type: "circularPattern",
+        shapeIdx: 2,
+        origIdx: 1,
+        centerShapeIdx: 0,
+        centerPointKey: "center",
+        count: 4,
+        index: 3,
+      },
+      {
+        type: "circularPattern",
+        shapeIdx: 3,
+        origIdx: 1,
+        centerShapeIdx: 0,
+        centerPointKey: "center",
+        count: 4,
+        index: 2,
+      },
+    ]);
+    const variables = plan.variables.map((v) =>
+      v.name === "Len" ? { ...v, formula: "30" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    const shapes = applyDerivedShapes(res.shapes, step.constraints);
+    const [, l, a, b] = shapes;
+    for (const [copy, deg] of [
+      [a, -90],
+      [b, -180],
+    ]) {
+      const [x1, y1] = turn(deg, l.x1, l.y1);
+      const [x2, y2] = turn(deg, l.x2, l.y2);
+      const off = Math.max(
+        ...[copy.x1 - x1, copy.y1 - y1, copy.x2 - x2, copy.y2 - y2].map(
+          Math.abs,
+        ),
+      );
+      expect(off, `copy at ${deg}: ${JSON.stringify(copy)}`).toBeLessThan(1e-9);
+    }
+    expect(Math.hypot(a.x2 - a.x1, a.y2 - a.y1)).toBeCloseTo(3, 5);
+  });
+
+  // Fusion's dimension between two concentric circles is the gap between
+  // them, which PurpleCAD holds as an offset of the smaller.  Fusion may name
+  // the larger first, as the label cog does.
+  it("holds the gap between concentric circles as an offset of the smaller", () => {
+    const plan = planFromProbe(
+      probeOf(
+        [
+          circle("outer", pt("o", 0, 0), 3, true),
+          circle("inner", pt("i", 0, 0), 1),
+        ],
+        [],
+        [
+          {
+            type: "adsk::fusion::SketchConcentricCircleDimension",
+            isDriving: true,
+            circleOne: ref("SketchCircle", "outer"),
+            circleTwo: ref("SketchCircle", "inner"),
+            parameter: { expression: "Gap", value: 2 },
+          },
+          {
+            type: "adsk::fusion::SketchDiameterDimension",
+            isDriving: true,
+            entity: ref("SketchCircle", "inner"),
+            parameter: { expression: "20 mm", value: 2 },
+          },
+        ],
+        [{ name: "Gap", expression: "20 mm", value: 2, unit: "mm" }],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    expect(step.constraints).toContainEqual({
+      type: "offset",
+      shapeIdx: 0,
+      origIdx: 1,
+      distance: "Gap",
+      offsetGroup: 1,
+    });
+    const variables = plan.variables.map((v) =>
+      v.name === "Gap" ? { ...v, formula: "30" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    expect(res.shapes[1].r, JSON.stringify(res.shapes)).toBeCloseTo(1, 5);
+    expect(res.shapes[0].r, JSON.stringify(res.shapes)).toBeCloseTo(4, 5);
+  });
+
+  // A Fusion point that belongs to no curve -- here the middle of a width a
+  // post stands on -- is a point shape, or nothing that names it can be held
+  // and a new width leaves the post where it was.  One held by symmetry alone
+  // (a spline handle's end, in the sample designs) is left behind.
+  it("brings in a loose point the sketch's constraints hold, so what meets it follows", () => {
+    const coincident = (point, entity) => ({
+      type: "adsk::fusion::CoincidentConstraint",
+      point: ref("SketchPoint", point),
+      entity: ref("SketchPoint", entity),
+    });
+    const plan = planFromProbe(
+      probeOf(
+        [
+          line("base", pt("a", 0, 0), pt("b", 4, 0)),
+          line("post", pt("p", 2, 0), pt("q", 2, 3)),
+          line("axis", pt("u", 5, 0), pt("v", 5, 3)),
+        ],
+        [
+          coincident("a", "origin"),
+          {
+            type: "adsk::fusion::HorizontalConstraint",
+            line: ref("SketchLine", "base"),
+          },
+          {
+            type: "adsk::fusion::VerticalConstraint",
+            line: ref("SketchLine", "post"),
+          },
+          {
+            type: "adsk::fusion::MidPointConstraint",
+            point: ref("SketchPoint", "m"),
+            midPointCurve: ref("SketchLine", "base"),
+          },
+          coincident("p", "m"),
+          {
+            type: "adsk::fusion::SymmetryConstraint",
+            entityOne: ref("SketchPoint", "h1"),
+            entityTwo: ref("SketchPoint", "h2"),
+            symmetryLine: ref("SketchLine", "axis"),
+          },
+        ],
+        [
+          {
+            type: "adsk::fusion::SketchLinearDimension",
+            isDriving: true,
+            orientation: 0,
+            entityOne: ref("SketchPoint", "a"),
+            entityTwo: ref("SketchPoint", "b"),
+            parameter: { expression: "W", value: 4 },
+          },
+        ],
+        [{ name: "W", expression: "40 mm", value: 4, unit: "mm" }],
+        [pt("m", 2, 0), pt("h1", 4, 1), pt("h2", 6, 1)],
+      ),
+    );
+    const [step] = plan.steps;
+    expect(
+      step.shapes.filter((s) => s.type === "point"),
+      "only the midpoint comes in",
+    ).toEqual([{ type: "point", x: 2, y: 0 }]);
+    expect(plan.report.join("\n")).toMatch(
+      /Sketch1: 6 of 7 constraints and dimensions carried over; left out: Symmetry x1/,
+    );
+    const variables = plan.variables.map((v) =>
+      v.name === "W" ? { ...v, formula: "60" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    const post = res.shapes[1];
+    expect(post.x1, `post ${JSON.stringify(post)}`).toBeCloseTo(3, 5);
+    expect(post.x2, `post ${JSON.stringify(post)}`).toBeCloseTo(3, 5);
+  });
+
+  // Fusion's polygon keeps six lines a regular hexagon about a centre point.
+  // The lines and their shared corners always came across; regularity did
+  // not, so a new distance from the centre to one side moved that side alone
+  // and left the hexagon lopsided (sides 8.003 and 7.586 mm on the chess set).
+  it("keeps a polygon regular when its size changes", () => {
+    const apothem = 0.657;
+    const R = apothem / Math.cos(Math.PI / 6);
+    const corner = (k) => {
+      const a = Math.PI / 6 + (k * Math.PI) / 3;
+      return pt(`v${k % 6}`, R * Math.cos(a), R * Math.sin(a));
+    };
+    const sides = [0, 1, 2, 3, 4, 5].map((k) =>
+      line(`s${k}`, corner(k), corner(k + 1)),
+    );
+    const plan = planFromProbe(
+      probeOf(
+        sides,
+        [
+          {
+            type: "adsk::fusion::PolygonConstraint",
+            entityToken: "poly",
+            centerPoint: ref("SketchPoint", "c"),
+            lines: sides.map((l) => ref("SketchLine", l.token)),
+            points: [0, 1, 2, 3, 4, 5].map((k) => ref("SketchPoint", `v${k}`)),
+          },
+          {
+            type: "adsk::fusion::CoincidentConstraint",
+            point: ref("SketchPoint", "c"),
+            entity: ref("SketchPoint", "origin"),
+          },
+        ],
+        [
+          {
+            type: "adsk::fusion::SketchOffsetDimension",
+            isDriving: true,
+            line: ref("SketchLine", "s0"),
+            entityTwo: ref("SketchPoint", "c"),
+            parameter: { expression: "A", value: apothem },
+          },
+        ],
+        [{ name: "A", expression: "6.57 mm", value: apothem, unit: "mm" }],
+        [pt("c", 0, 0)],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    expect(step.shapes[6], "the polygon's circle").toMatchObject({
+      type: "circle",
+      cx: 0,
+      cy: 0,
+      dashed: true,
+    });
+    expect(step.shapes[6].r).toBeCloseTo(R, 12);
+    expect(step.shapes, "its centre is the circle's, not a point").toHaveLength(
+      7,
+    );
+    const variables = plan.variables.map((v) =>
+      v.name === "A" ? { ...v, formula: "8" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    const lines = res.shapes.slice(0, 6);
+    const lengths = lines.map((l) => Math.hypot(l.x2 - l.x1, l.y2 - l.y1));
+    const radii = lines.map((l) => Math.hypot(l.x1, l.y1));
+    // A regular hexagon's side is its corner's distance from the centre:
+    // 8 / cos 30 degrees, 9.238 mm.
+    const side = 0.8 / Math.cos(Math.PI / 6);
+    for (const [what, got] of [
+      ["sides", lengths],
+      ["corner distances", radii],
+    ])
+      for (const v of got)
+        expect(v, `${what} ${got.map((x) => x.toFixed(5))}`).toBeCloseTo(
+          side,
+          5,
+        );
+  });
+
+  // A Fusion spline has a tangent handle at each fit point: a line the dump
+  // never lists, with its middle held on the point and its two ends loose.
+  // PurpleCAD's splines have no handles, so constraints on them were counted
+  // with everything else left out, though the spline keeps Fusion's shape;
+  // and handle ends held symmetric across a mirrored pair of splines were
+  // counted left out although the mirror keeps them so.
+  it("reports constraints on spline handles apart, and a mirror's handle symmetry as carried", () => {
+    // One cubic span: control points as Fusion gives a NURBS, its ends the
+    // fit points.  Its tangent at the start is horizontal.
+    const spline = (token, ctrl) => ({
+      type: "adsk::fusion::SketchFittedSpline",
+      token,
+      construction: false,
+      fitPoints: [pt(`${token}.0`, ...ctrl[0]), pt(`${token}.1`, ...ctrl[3])],
+      nurbs: {
+        degree: 3,
+        controlPoints: ctrl.map(([x, y]) => [x, y, 0]),
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        weights: null,
+      },
+    });
+    const ctrl = [
+      [0.2, 0],
+      [0.4, 0],
+      [0.5, 0.4],
+      [0.6, 0.8],
+    ];
+    const reflect = ([x, y]) => [2 - x, y];
+    const axis = line("axis", pt("a0", 1, 0), pt("a1", 1, 1));
+    axis.construction = true;
+    const left = spline("L", ctrl);
+    const right = spline("R", ctrl.map(reflect));
+    const sym = (one, two) => ({
+      type: "adsk::fusion::SymmetryConstraint",
+      entityOne: ref("SketchPoint", one),
+      entityTwo: ref("SketchPoint", two),
+      symmetryLine: ref("SketchLine", "axis"),
+    });
+    const plan = planFromProbe(
+      probeOf(
+        [axis, left, right],
+        [
+          sym("L.0", "R.0"),
+          sym("L.1", "R.1"),
+          {
+            type: "adsk::fusion::MidPointConstraint",
+            point: ref("SketchPoint", "L.0"),
+            midPointCurve: ref("SketchLine", "handle"),
+          },
+          {
+            type: "adsk::fusion::HorizontalConstraint",
+            line: ref("SketchLine", "handle"),
+          },
+          sym("h1", "h3"),
+          sym("h2", "h4"),
+          // Two loose points that are no handle's ends.
+          sym("q1", "q2"),
+        ],
+        [],
+        [],
+        [
+          pt("h1", 0.1, 0),
+          pt("h2", 0.3, 0),
+          pt("h3", 1.9, 0),
+          pt("h4", 1.7, 0),
+          pt("q1", 0.5, 2),
+          pt("q2", 1.5, 2),
+        ],
+      ),
+    );
+    expect(
+      plan.steps[0].constraints.filter((c) => c.type === "mirror").length,
+      "the right spline is the left one's mirror copy",
+    ).toBeGreaterThan(0);
+    expect(plan.report.join("\n"), plan.report.join("\n")).toMatch(
+      /Sketch1: 4 of 7 constraints and dimensions carried over; left out: Symmetry x1; on spline tangent handles, which PurpleCAD's splines don't have \(each spline keeps Fusion's shape\): MidPoint x1, Horizontal x1/,
+    );
+  });
+
+  // A vertical dimension from a point to the origin measures only Y.
+  // PurpleCAD's origin is no shape a dimension can name, so this one was left
+  // out, and the edging stake's hole stayed put when its depth changed.
+  it("holds a point a set distance above or below the origin, and follows its variable", () => {
+    const plan = planFromProbe(
+      probeOf(
+        [circle("hole", pt("h", 0.0188, -3), 0.2)],
+        [],
+        [
+          {
+            type: "adsk::fusion::SketchLinearDimension",
+            entityToken: "depth",
+            isDriving: true,
+            orientation: 2,
+            entityOne: ref("SketchPoint", "h"),
+            entityTwo: ref("SketchPoint", "origin"),
+            parameter: { expression: "D", value: 3 },
+          },
+        ],
+        [{ name: "D", expression: "30 mm", value: 3, unit: "mm" }],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    expect(step.shapes[1], "a construction line along X").toEqual({
+      type: "line",
+      x1: 0,
+      y1: 0,
+      x2: 3,
+      y2: 0,
+      dashed: true,
+    });
+    const variables = plan.variables.map((v) =>
+      v.name === "D" ? { ...v, formula: "40" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    const [hole, axis] = res.shapes;
+    expect(
+      Math.abs(hole.cy - axis.y1),
+      `hole ${JSON.stringify(hole)}, line ${JSON.stringify(axis)}`,
+    ).toBeCloseTo(4, 5);
+    expect(axis.y1, "the line stays on the origin").toBeCloseTo(0, 5);
+    expect(axis.y2, "and along X").toBeCloseTo(0, 5);
+  });
+
+  // The glow worm holder has a construction line drawn over another and held
+  // symmetric to it about itself.  Each end of the axis is its own
+  // reflection, so the line's ends are held on the axis's: two coincidents.
+  it("holds a line held symmetric about itself on its axis", () => {
+    const sym = (one, two) => ({
+      type: "adsk::fusion::SymmetryConstraint",
+      entityOne: ref("SketchPoint", one),
+      entityTwo: ref("SketchPoint", two),
+      symmetryLine: ref("SketchLine", "axis"),
+    });
+    const axis = line("axis", pt("p", 0, 0), pt("q", 0, 2));
+    const over = line("over", pt("r", 0, 0), pt("s", 0, 2));
+    const plan = planFromProbe(
+      probeOf(
+        [axis, over],
+        [
+          sym("p", "r"),
+          sym("s", "q"),
+          {
+            type: "adsk::fusion::CoincidentConstraint",
+            point: ref("SketchPoint", "p"),
+            entity: ref("SketchPoint", "origin"),
+          },
+          {
+            type: "adsk::fusion::VerticalConstraint",
+            line: ref("SketchLine", "axis"),
+          },
+        ],
+        [
+          {
+            type: "adsk::fusion::SketchLinearDimension",
+            isDriving: true,
+            orientation: 0,
+            entityOne: ref("SketchPoint", "p"),
+            entityTwo: ref("SketchPoint", "q"),
+            parameter: { expression: "H", value: 2 },
+          },
+        ],
+        [{ name: "H", expression: "20 mm", value: 2, unit: "mm" }],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const variables = plan.variables.map((v) =>
+      v.name === "H" ? { ...v, formula: "35" } : v,
+    );
+    const res = solveConstraints(
+      plan.steps[0].shapes,
+      plan.steps[0].constraints,
+      {
+        variables: variablesToMap(variables),
+      },
+    );
+    expect(res.ok).toBe(true);
+    const [a, o] = res.shapes;
+    expect(a.y2).toBeCloseTo(3.5, 5);
+    for (const k of ["x1", "y1", "x2", "y2"])
+      expect(o[k], `${k}: ${JSON.stringify([a, o])}`).toBeCloseTo(a[k], 5);
+  });
+
+  // Fusion measures one of the two angles where two lines cross, and which
+  // one shows only in the value: 60 between lines running apart at 60, and 45
+  // between lines running apart at 135.  Taking the wrong one would turn the
+  // line the other way round as soon as the angle's variable changed.
+  it("measures each angle on the side Fusion did, and follows its variable", () => {
+    const angular = (one, two, expression, degrees) => ({
+      type: "adsk::fusion::SketchAngularDimension",
+      isDriving: true,
+      lineOne: ref("SketchLine", one),
+      lineTwo: ref("SketchLine", two),
+      parameter: { expression, value: (degrees * Math.PI) / 180 },
+    });
+    const o = pt("o", 0, 0);
+    const at = (deg) => [
+      4 * Math.cos((deg * Math.PI) / 180),
+      4 * Math.sin((deg * Math.PI) / 180),
+    ];
+    const plan = planFromProbe(
+      probeOf(
+        [
+          line("L0", o, pt("a", 4, 0)),
+          line("L1", o, pt("b", ...at(60))),
+          line("L2", o, pt("c", ...at(135))),
+        ],
+        [
+          {
+            type: "adsk::fusion::CoincidentConstraint",
+            point: ref("SketchPoint", "o"),
+            entity: ref("SketchPoint", "origin"),
+          },
+          {
+            type: "adsk::fusion::HorizontalConstraint",
+            line: ref("SketchLine", "L0"),
+          },
+        ],
+        [angular("L0", "L1", "60 deg", 60), angular("L0", "L2", "A", 45)],
+        [{ name: "A", expression: "45 deg", value: Math.PI / 4, unit: "deg" }],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    const angles = step.constraints.filter((c) => c.type === "angleDimension");
+    expect(angles).toEqual([
+      {
+        type: "angleDimension",
+        shapeAIdx: 0,
+        shapeBIdx: 1,
+        sense: 1,
+        angle: "60",
+      },
+      {
+        type: "angleDimension",
+        shapeAIdx: 0,
+        shapeBIdx: 2,
+        sense: -1,
+        angle: "A",
+      },
+    ]);
+    const variables = plan.variables.map((v) =>
+      v.name === "A" ? { ...v, formula: "30" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    const direction = (l) =>
+      (Math.atan2(l.y2 - l.y1, l.x2 - l.x1) * 180) / Math.PI;
+    expect(direction(res.shapes[1]), "L1 stays at 60").toBeCloseTo(60, 4);
+    expect(direction(res.shapes[2]), "L2 opens to 150").toBeCloseTo(150, 4);
+  });
+
+  // Fusion names a dimension's own parameter (d7) in another's expression to
+  // keep two the same.  PurpleCAD has no such names, so d7 has to become a
+  // variable, both dimensions set by it -- before, the second named nothing
+  // and held nothing: a new d7 left it where it was.
+  it("makes a variable of a dimension's parameter another one names", () => {
+    const linear = (a, b, parameter) => ({
+      type: "adsk::fusion::SketchLinearDimension",
+      isDriving: true,
+      orientation: 0,
+      entityOne: ref("SketchPoint", a),
+      entityTwo: ref("SketchPoint", b),
+      parameter,
+    });
+    const probe = probeOf(
+      [
+        line("L0", pt("a", 0, 0), pt("b", 2, 0)),
+        line("L1", pt("c", 0, 1), pt("d", 2, 1)),
+      ],
+      [],
+      [
+        linear("a", "b", { name: "d7", expression: "20 mm", value: 2 }),
+        linear("c", "d", { name: "d8", expression: "d7", value: 2 }),
+      ],
+    );
+    probe.allParameters = [
+      { type: "adsk::fusion::ModelParameter", name: "d7", expression: "20 mm" },
+      { type: "adsk::fusion::ModelParameter", name: "d8", expression: "d7" },
+    ];
+    const plan = planFromProbe(probe);
+    expect(plan.variables).toContainEqual({ name: "d7", formula: "20" });
+    expect(plan.variables.map((v) => v.name)).not.toContain("d8");
+    const [step] = plan.steps;
+    expect(
+      step.constraints
+        .filter((c) => c.type === "distance")
+        .map((c) => c.distance),
+    ).toEqual(["d7", "d7"]);
+    const variables = plan.variables.map((v) =>
+      v.name === "d7" ? { ...v, formula: "30" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    for (const l of res.shapes)
+      expect(
+        Math.hypot(l.x2 - l.x1, l.y2 - l.y1),
+        JSON.stringify(l),
+      ).toBeCloseTo(3, 5);
+  });
+
+  // A parameter PurpleCAD can't say (a function) is left out, and a dimension
+  // naming it would name nothing: a length then holds nothing, and an angle
+  // holds 0, which throws away the whole sketch's constraints.  It takes its
+  // value instead.
+  it("holds a dimension whose formula names a left-out parameter at its value", () => {
+    const plan = planFromProbe(
+      probeOf(
+        [line("L0", pt("a", 0, 0), pt("b", 4, 0))],
+        [],
+        [
+          {
+            type: "adsk::fusion::SketchLinearDimension",
+            isDriving: true,
+            orientation: 0,
+            entityOne: ref("SketchPoint", "a"),
+            entityTwo: ref("SketchPoint", "b"),
+            parameter: { name: "d1", expression: "Root * 2", value: 4 },
+          },
+        ],
+        [{ name: "Root", expression: "sqrt(400 mm)", value: 2, unit: "mm" }],
+      ),
+    );
+    expect(plan.report).toContain(
+      "Parameter Root (sqrt(400 mm)) is not a length or angle formula; left out",
+    );
+    expect(plan.report.join("\n")).not.toMatch(/Sketch1/);
+    expect(plan.steps[0].constraints).toContainEqual(
+      expect.objectContaining({ type: "distance", distance: "40" }),
+    );
+  });
+
+  // Fusion gives an offset one distance, but which side that is depends on
+  // which way each line runs.  The corner's two parent lines here run
+  // opposite ways round it, so one pair needs its side flipped, or a new
+  // distance puts that copy on the wrong side.
+  it("offsets each line of a chain to its own side", () => {
+    const [off, dim] = offset(
+      "off",
+      [ref("SketchLine", "L0"), ref("SketchLine", "L1")],
+      [ref("SketchLine", "C0"), ref("SketchLine", "C1")],
+      0.5,
+      "5 mm",
+    );
+    const corner = pt("q", 4.5, -0.5);
+    const plan = planFromProbe(
+      probeOf(
+        [
+          line("L0", pt("a", 0, 0), pt("k", 4, 0)),
+          line("L1", pt("t", 4, 3), pt("k", 4, 0)),
+          line("C0", pt("c", 0, -0.5), corner),
+          line("C1", pt("u", 4.5, 3), corner),
+        ],
+        [off],
+        [dim],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    const offsets = step.constraints.filter((c) => c.type === "offset");
+    expect(offsets.map((c) => c.sideSign ?? 1)).toEqual([1, -1]);
+    // 10 mm instead of 5, as the offset's dimension edit sets it.
+    const res = solveConstraints(
+      step.shapes,
+      step.constraints.map((c) =>
+        c.type === "offset" ? { ...c, distance: "10" } : c,
+      ),
+    );
+    expect(res.ok).toBe(true);
+    const [L0, L1, C0, C1] = res.shapes;
+    expect(L0.y1 - C0.y1, `C0 ${JSON.stringify(C0)}`).toBeCloseTo(1, 5);
+    expect(C1.x1 - L1.x1, `C1 ${JSON.stringify(C1)}`).toBeCloseTo(1, 5);
   });
 });

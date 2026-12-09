@@ -29,7 +29,7 @@ import { polyArea, polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
 import { extrudeProfile } from "../../api/profiles.js";
 import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
 import { waitForSettled } from "../../api/settle.js";
-import { duplicateBody } from "../duplicateBody.js";
+import { duplicateBody, patternBody } from "../duplicateBody.js";
 import { commitBoolean } from "../booleanCommit.js";
 
 // How far a region's area may differ from the Fusion profile it stands for.
@@ -246,14 +246,28 @@ async function addExtrude(step, sketchId, texts, bodies, finished, notes) {
     );
   } else if (step.op === "join") {
     const maxId = maxItemId(store.history);
-    const hosts = step.targets.map((name) => bodies.get(name));
+    // A pattern's copies are one body here, named once.
+    const hosts = [...new Set(step.targets.map((name) => bodies.get(name)))];
     await runExtrudeUnion(defsFrom(maxId + 2), hosts, maxId + 1);
     named(maxId + 1, step.bodyNames[0]);
   } else {
+    // One cut step per body.  A pattern's copies are one body, cut once; it
+    // keeps its own name, and every copy's name follows it.
+    const hosts = new Map();
     for (const name of step.targets) {
-      const maxId = maxItemId(useStore.getState().history);
-      await runCutExtrudes(defsFrom(maxId + 2), bodies.get(name), maxId + 1);
-      named(maxId + 1, name);
+      const id = bodies.get(name);
+      hosts.set(id, [...(hosts.get(id) ?? []), name]);
+    }
+    for (const [host, names] of hosts) {
+      const now = useStore.getState();
+      const maxId = maxItemId(now.history);
+      const keep =
+        names.length === 1
+          ? names[0]
+          : now.items.find((i) => i.id === host).name;
+      await runCutExtrudes(defsFrom(maxId + 2), host, maxId + 1);
+      named(maxId + 1, keep);
+      for (const n of names) bodies.set(n, maxId + 1);
     }
   }
   await waitForSettled();
@@ -679,15 +693,18 @@ export async function executeFusionPlan(plan) {
           notes,
         );
         if (done !== false)
-          for (const name of step.bodyNames)
-            built.push({ step: step.name, id: bodies.get(name) });
+          for (const id of new Set(step.bodyNames.map((n) => bodies.get(n))))
+            built.push({ step: step.name, id });
       } else if (step.kind === "loft") {
         for (const id of await addLoft(step, sketches, bodies))
           built.push({ step: step.name, id });
       } else if (step.kind === "combine") {
         const store = useStore.getState();
-        const ordered = [step.target, ...step.tools].map((n) =>
-          store.items.find((i) => i.id === bodies.get(n)),
+        const ids = new Set(
+          [step.target, ...step.tools].map((n) => bodies.get(n)),
+        );
+        const ordered = [...ids].map((id) =>
+          store.items.find((i) => i.id === id),
         );
         const id = await commitBoolean(ordered, step.op, {
           keepTools: step.keepTools,
@@ -703,11 +720,31 @@ export async function executeFusionPlan(plan) {
         built.push({ step: step.name, id });
         await waitForSettled();
       } else if (step.kind === "move") {
-        for (const name of step.bodyNames) {
-          const id = bodies.get(name);
+        for (const id of new Set(step.bodyNames.map((n) => bodies.get(n)))) {
           moveBody(id, step.matrix);
           built.push({ step: step.name, id });
         }
+        await waitForSettled();
+      } else if (step.kind === "pattern") {
+        // As the Pattern dialog commits a circular one.  Fusion's copies are
+        // separate bodies; here every copy's name stands for this one.
+        const circle = {
+          count: step.count,
+          angleRad: step.angleRad,
+          axialOffset: 0,
+        };
+        const id = await patternBody(
+          bodies.get(step.source),
+          "circular",
+          { origin: step.axisOrigin, axis: step.axisDir, ...circle },
+          { axisOrigin: step.axisOrigin, axisDir: step.axisDir, ...circle },
+          step.name,
+        );
+        for (const c of step.copies) bodies.set(c, id);
+        built.push({ step: step.name, id });
+        notes.push(
+          `${step.name}: Fusion's ${step.copies.length} copies (${step.copies[0]} to ${step.copies.at(-1)}) are one body here, "${step.name}"`,
+        );
         await waitForSettled();
       } else if (step.kind === "fillet" || step.kind === "chamfer") {
         const id = bodies.get(step.bodyName);

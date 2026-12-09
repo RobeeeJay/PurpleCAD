@@ -7,7 +7,13 @@ import {
 import { resolveConstraintDistance, resolveValue } from "./geometryParams.js";
 // Used by the solver internals (onLine projection + bevel recompute); also
 // re-exported below for consumers that import them from this module.
-import { norm2, projectOntoLine, buildBevelArc } from "./sketchGeometry.js";
+import {
+  norm2,
+  projectOntoLine,
+  projectOntoCurve,
+  isOnCurveTarget,
+  buildBevelArc,
+} from "./sketchGeometry.js";
 
 // True only if EVERY constraint holds in `shapes` (within tolerance).  Used to
 // validate a proposed transformation: resolve the constraints, then check the
@@ -21,6 +27,9 @@ export function allConstraintsSatisfied(shapes, constraints, variables = null) {
       const a = getShapePoint(shapes[c.shapeAIdx], c.pointA);
       const b = getShapePoint(shapes[c.shapeBIdx], c.pointB);
       if (!a || !b || Math.hypot(a.x - b.x, a.y - b.y) > POS_TOL) return false;
+    } else if (c.type === "atOrigin") {
+      const p = getShapePoint(shapes[c.pointShapeIdx], c.pointKey);
+      if (!p || Math.hypot(p.x, p.y) > POS_TOL) return false;
     } else if (c.type === "distance") {
       const target = resolveConstraintDistance(c, variables);
       if (!(target > 0)) continue;
@@ -40,7 +49,12 @@ export function allConstraintsSatisfied(shapes, constraints, variables = null) {
     } else if (c.type === "onLine") {
       const line = shapes[c.lineShapeIdx];
       const p = getShapePoint(shapes[c.pointShapeIdx], c.pointKey);
-      if (!line || line.type !== "line" || !p) return false;
+      if (!isOnCurveTarget(line) || !p) return false;
+      if (line.type !== "line") {
+        const off = Math.hypot(p.x - line.cx, p.y - line.cy) - line.r;
+        if (Math.abs(off) > POS_TOL) return false;
+        continue;
+      }
       const dx = line.x2 - line.x1,
         dy = line.y2 - line.y1;
       const len = Math.hypot(dx, dy);
@@ -392,10 +406,10 @@ export function enforceConstraints(
     if (!updated.has(c.lineShapeIdx) && !updated.has(c.pointShapeIdx)) continue;
     const lineShape = shapes[c.lineShapeIdx];
     const ptShape = shapes[c.pointShapeIdx];
-    if (!lineShape || lineShape.type !== "line" || !ptShape) continue;
+    if (!isOnCurveTarget(lineShape) || !ptShape) continue;
     const currentPt = getShapePoint(ptShape, c.pointKey);
     if (!currentPt) continue;
-    const projected = projectOntoLine(currentPt, lineShape);
+    const projected = projectOntoCurve(currentPt, lineShape);
     if (Math.hypot(projected.x - currentPt.x, projected.y - currentPt.y) < 1e-8)
       continue;
     let newPtShape = moveShapePoint(ptShape, c.pointKey, projected);
@@ -760,10 +774,10 @@ export function enforceConstraints(
       if (c.type !== "onLine") continue;
       const lineShape = shapes[c.lineShapeIdx];
       const ptShape = shapes[c.pointShapeIdx];
-      if (!lineShape || lineShape.type !== "line" || !ptShape) continue;
+      if (!isOnCurveTarget(lineShape) || !ptShape) continue;
       const cur = getShapePoint(ptShape, c.pointKey);
       if (!cur) continue;
-      const proj = projectOntoLine(cur, lineShape);
+      const proj = projectOntoCurve(cur, lineShape);
       if (Math.hypot(proj.x - cur.x, proj.y - cur.y) < 1e-7) continue;
       let moved = moveShapePoint(ptShape, c.pointKey, proj);
       if (!moved) continue;

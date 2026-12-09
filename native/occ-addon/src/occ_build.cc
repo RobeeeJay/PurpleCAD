@@ -97,10 +97,21 @@ static TopoDS_Wire BuildPolyWire(const double* pts, size_t n,
 // A loop's exact curves, packed by the caller (packCurveRuns): per run
 // [start, count, kind, params...], edge k running from vertex k to k+1.
 // kind 1 = circle arc (cx, cy, r), 2 = cubic bezier (p0..p3), 3 = ellipse
-// (cx, cy, rx, ry), 4 = a smooth curve with no closed form (a cog's involute
-// flank): a B-spline through the run's own vertices, which are exact points
-// on it.
+// (cx, cy, rx, ry, rotation), 4 = a smooth curve with no closed form (a cog's
+// involute flank): a B-spline through the run's own vertices, which are exact
+// points on it.
 static constexpr size_t kCurveRunWidth = 11;
+
+// An ellipse run's curve about centre c: rx along the direction `rotation`
+// (q[7], radians from X) and ry square to it.  gp_Elips wants its major
+// radius along its own X direction, so a tall ellipse takes the square one.
+// Built axis-aligned, a mirrored or turned ellipse came out unturned.
+static gp_Elips RunEllipse(const double* q, const gp_Pnt& c) {
+  const bool wide = q[5] >= q[6];
+  const double a = q[7] + (wide ? 0.0 : M_PI / 2);
+  return gp_Elips(gp_Ax2(c, gp::DZ(), gp_Dir(std::cos(a), std::sin(a), 0)),
+                  wide ? q[5] : q[6], wide ? q[6] : q[5]);
+}
 
 // A B-spline through the given points, as an edge between va and vb.  Null
 // when there are too few points or the interpolation fails.
@@ -154,10 +165,7 @@ static TopoDS_Edge CurveRunEdge(const double* q, const gp_Pnt& pa,
     um = ElCLib::Parameter(circ, pm);
     ub = ElCLib::Parameter(circ, pb);
   } else {
-    // gp_Elips wants its major radius along its X direction.
-    const bool wide = q[5] >= q[6];
-    gp_Ax2 ax(c, gp::DZ(), wide ? gp::DX() : gp::DY());
-    gp_Elips el(ax, wide ? q[5] : q[6], wide ? q[6] : q[5]);
+    const gp_Elips el = RunEllipse(q, c);
     conic = new Geom_Ellipse(el);
     ua = ElCLib::Parameter(el, pa);
     um = ElCLib::Parameter(el, pm);
@@ -185,10 +193,14 @@ using EdgeRanges =
 // between, sharing one vertex per polygon point so the wire closes exactly.
 // A run whose curve can't be built falls back to its sampled segments.
 // `ranges`, when given, records which polygon edges each wire edge covers.
+// `vtol`, when given, is a tolerance for each vertex that was moved off its
+// curve (MakeRevolve's snap onto the axis): without it the curve no longer
+// passes through its end and the run falls back to straight segments.
 static TopoDS_Wire BuildCurveWire(const double* pts, size_t n, double cx,
                                   double cy, const double* runs,
                                   size_t nRuns,
-                                  EdgeRanges* ranges = nullptr) {
+                                  EdgeRanges* ranges = nullptr,
+                                  const std::vector<double>* vtol = nullptr) {
   if (n < 3) return TopoDS_Wire();
   auto P = [&](size_t i) {
     i %= n;
@@ -215,10 +227,7 @@ static TopoDS_Wire BuildCurveWire(const double* pts, size_t n, double cx,
     if (q[2] == 1) {
       e = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(c, gp::DZ()), q[5])).Edge();
     } else if (q[2] == 3) {
-      const bool wide = q[5] >= q[6];
-      gp_Elips el(gp_Ax2(c, gp::DZ(), wide ? gp::DX() : gp::DY()),
-                  wide ? q[5] : q[6], wide ? q[6] : q[5]);
-      e = BRepBuilderAPI_MakeEdge(el).Edge();
+      e = BRepBuilderAPI_MakeEdge(RunEllipse(q, c)).Edge();
     }
     if (!e.IsNull()) {
       double area2 = 0;
@@ -234,8 +243,10 @@ static TopoDS_Wire BuildCurveWire(const double* pts, size_t n, double cx,
   }
 
   std::vector<TopoDS_Vertex> V(n);
-  for (size_t i = 0; i < n; i++)
+  for (size_t i = 0; i < n; i++) {
     V[i] = BRepBuilderAPI_MakeVertex(P(i)).Vertex();
+    if (vtol && (*vtol)[i] > 0) BRep_Builder().UpdateVertex(V[i], (*vtol)[i]);
+  }
   // Start where an edge changes owner, so no run is cut in two.
   size_t s0 = 0;
   for (size_t i = 0; i < n; i++)
@@ -297,12 +308,13 @@ static bool CurveRunsArg(Js& js, Val v, F64& out) {
 // One profile loop: from its exact curves when `curves` holds them, else
 // from its polygon.
 static TopoDS_Wire LoopWire(Js& js, const F64& pts, Val curves, double cx,
-                            double cy, EdgeRanges* ranges = nullptr) {
+                            double cy, EdgeRanges* ranges = nullptr,
+                            const std::vector<double>* vtol = nullptr) {
   F64 runs;
   if (curves != nullptr && CurveRunsArg(js, curves, runs))
     return BuildCurveWire(pts.Data(), pts.ElementLength() / 2, cx, cy,
                           runs.Data(), runs.ElementLength() / kCurveRunWidth,
-                          ranges);
+                          ranges, vtol);
   return BuildPolyWire(pts.Data(), pts.ElementLength() / 2, cx, cy);
 }
 
@@ -310,11 +322,14 @@ static TopoDS_Face BuildProfileFace(Js& js, const F64& outer, Val holes,
                                     double cx, double cy,
                                     Val outerCurves = nullptr,
                                     Val holeCurves = nullptr,
-                                    EdgeRanges* outerRanges = nullptr) {
+                                    EdgeRanges* outerRanges = nullptr,
+                                    const std::vector<double>* outerVtol =
+                                        nullptr) {
   auto loopWire = [&](const F64& pts, Val curves) {
     return LoopWire(js, pts, curves, cx, cy);
   };
-  TopoDS_Wire ow = LoopWire(js, outer, outerCurves, cx, cy, outerRanges);
+  TopoDS_Wire ow =
+      LoopWire(js, outer, outerCurves, cx, cy, outerRanges, outerVtol);
   if (ow.IsNull()) throw std::runtime_error("outer wire builder failed");
   BRepBuilderAPI_MakeFace faceMk(ow, true);
   if (!faceMk.IsDone())
@@ -551,7 +566,7 @@ static TopoDS_Wire WorldWireArg(Js& js, const F64& pts, Val curves,
 //   segments (loft the profile wire between successive rotations) fused into one
 //   solid, giving N flat sides.
 Val MakeRevolve(Js& js) {
-  F64 outer = js.f64(js[0]);
+  F64 given = js.f64(js[0]);
   Val holes        = js[1];
   double cx  = js.num(js[2]), cy  = js.num(js[3]);
   // Axis endpoints in the profile sketch's frame (3D — the axis may come from
@@ -574,12 +589,40 @@ Val MakeRevolve(Js& js) {
   // subtracted to match the face; z carried through as-is).
   gp_Ax1 axis(gp_Pnt(ax1 - cx, ay1 - cy, az1), axisDir);
 
+  // A profile edge drawn ON the axis is seldom exactly on it: the sketch
+  // solver settles a constraint to within 1e-3, its own success tolerance,
+  // and OCC refuses a profile that crosses its axis by any amount.  The chess
+  // queen's edge, re-solved after its variables changed, crossed by 4e-6 at
+  // the top and every recalculation refused it; a semicircle whose ends sat
+  // 3e-6 over failed the same way.  So a vertex that close to an axis in the
+  // profile's plane is put on it, and given a tolerance covering the move so
+  // an exact curve ending there still builds as that curve.
+  constexpr double kOnAxis = 1e-3;
+  std::vector<double> pts(given.Data(), given.Data() + given.ElementLength());
+  std::vector<double> vtol(pts.size() / 2, 0.0);
+  if (std::abs(az1) < 1e-9 && std::abs(az2) < 1e-9) {
+    const double ux = dx / len, uy = dy / len;
+    for (size_t i = 0; i < vtol.size(); i++) {
+      const double px = pts[2 * i] - ax1, py = pts[2 * i + 1] - ay1;
+      const double off = std::abs(px * uy - py * ux);
+      if (off == 0 || off >= kOnAxis) continue;
+      const double t = px * ux + py * uy;
+      pts[2 * i] = ax1 + t * ux;
+      pts[2 * i + 1] = ay1 + t * uy;
+      vtol[i] = off + Precision::Confusion();
+    }
+  }
+  F64 outer;
+  outer.ptr = pts.data();
+  outer.n = pts.size();
+
   // Helical sweep: thread the profile through one multi-section loft, each
   // section rotated about the axis AND advanced along it by the pitch.  Used
   // whenever a non-zero offset/turn is set (the only way to exceed a full
   // turn meaningfully).  Outer boundary only (holes aren't lofted).
   if (std::abs(pitch) > 1e-9) {
-    TopoDS_Wire base = LoopWire(js, outer, outerCurves, cx, cy);
+    TopoDS_Wire base =
+        LoopWire(js, outer, outerCurves, cx, cy, nullptr, &vtol);
     if (base.IsNull())
       throw std::runtime_error("revolve profile wire builder failed");
     const int perTurn = prismSides >= 3 ? prismSides : 24;
@@ -608,7 +651,8 @@ Val MakeRevolve(Js& js) {
   if (angleRad > 2 * M_PI) angleRad = 2 * M_PI;
 
   if (prismSides >= 3) {
-    TopoDS_Wire base = LoopWire(js, outer, outerCurves, cx, cy);
+    TopoDS_Wire base =
+        LoopWire(js, outer, outerCurves, cx, cy, nullptr, &vtol);
     if (base.IsNull())
       throw std::runtime_error("revolve profile wire builder failed");
     // Fuse N ruled wedges (each a loft between two successive rotations of the
@@ -656,8 +700,8 @@ Val MakeRevolve(Js& js) {
     return js.makeNumber(StoreShape(result));
   }
 
-  TopoDS_Face face =
-      BuildProfileFace(js, outer, holes, cx, cy, outerCurves, holeCurves);
+  TopoDS_Face face = BuildProfileFace(js, outer, holes, cx, cy, outerCurves,
+                                      holeCurves, nullptr, &vtol);
   BRepPrimAPI_MakeRevol rev(face, axis, angleRad);
   if (!rev.IsDone())
     throw std::runtime_error(

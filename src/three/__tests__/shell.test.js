@@ -265,3 +265,66 @@ describe("a shell of the same body comes out the same every time", () => {
       ).toEqual([1, 1]);
     });
 });
+
+// The shell's offset was the one op found to vary, so the others that run on
+// OCC's offset code were replayed the same way: push/pull of faces that don't
+// all face one way (offset together, BRepOffset_MakeOffset) and a full round
+// (an offset rail and a sweep).  Both came out the same from 8 fresh copies
+// of their input, as did a thread groove; these keep it that way.
+describe("OCC's other offsets come out the same every time", () => {
+  const steppedBrep = () => {
+    const base = occ.makeBox(-2, 0, -1.5, 2, 1, 1.5);
+    const step = occ.makeBox(-1, 1, -1, 1, 2, 1);
+    const id = occ.booleanOp([base, step], "union");
+    const brep = occ.shapeToBrep(id);
+    for (const s of [base, step, id]) occ.releaseShape(s);
+    return brep;
+  };
+  const ringBrep = () => {
+    const outer = occ.makeCylinder(0, 0.9, 1);
+    const inner = occ.makeCylinder(-0.5, 0.7, 2);
+    const id = occ.booleanOp([outer, inner], "difference");
+    const brep = occ.shapeToBrep(id);
+    for (const s of [outer, inner, id]) occ.releaseShape(s);
+    return brep;
+  };
+  const meshOf = (id) => {
+    const m = occ.tessellate(id, 0.01);
+    return `${Array.from(m.positions).join(",")}|${Array.from(m.indices).join(",")}`;
+  };
+  const replay = (brep, op) => {
+    const meshes = new Set();
+    for (let k = 0; k < 8; k++) {
+      const input = occ.shapeFromBrep(brep);
+      const id = op(input);
+      expect(id, "the op failed").toBeGreaterThan(0);
+      meshes.add(meshOf(id));
+      occ.releaseShape(input);
+      occ.releaseShape(id);
+    }
+    return meshes.size;
+  };
+  const topAndSide = {
+    faces: [
+      { nx: 0, ny: 1, nz: 0, cx: 0, cy: 2, cz: 0 },
+      { nx: 1, ny: 0, nz: 0, cx: 1, cy: 1.5, cz: 0 },
+    ],
+  };
+
+  it("push/pull of a top and a side together", () => {
+    const brep = steppedBrep();
+    for (const d of [0.1, -0.1]) {
+      const n = replay(brep, (id) => occ.pushPullFaces(id, topAndSide, d));
+      expect(n, `${n} different meshes from 8 builds at ${d}`).toBe(1);
+    }
+  });
+
+  it("a full round of a ring's top", () => {
+    const top = {
+      edges: [],
+      faces: [{ nx: 0, ny: 1, nz: 0, cx: 0, cy: 1, cz: 0 }],
+    };
+    const n = replay(ringBrep(), (id) => occ.fullRoundFaces(id, top, 0.1));
+    expect(n, `${n} different meshes from 8 builds`).toBe(1);
+  });
+});

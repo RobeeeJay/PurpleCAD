@@ -420,9 +420,11 @@ export default function SketchOverlays({
       )}
       {sketchMode && sketchConstraintMode === "coincident" && (
         <div className="sketch-placement-hint">
-          {sketchConstraintFirstPoint
-            ? "Select second point · Esc to cancel"
-            : "Select a point · Esc to cancel"}
+          {sketchConstraintFirstPoint?.origin
+            ? "Now click the point to hold on the origin · Esc to cancel"
+            : sketchConstraintFirstPoint
+              ? "Select a second point, the origin, or a line or curve to hold it on · Esc to cancel"
+              : "Select a point, or the origin · Esc to cancel"}
         </div>
       )}
       {sketchMode &&

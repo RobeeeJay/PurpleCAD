@@ -751,6 +751,8 @@ export function createSweepHelpers({
       prismSides,
       offsetPerRotation,
       centerOffset,
+      // The frame centerOffset is measured in (occOps.js#revolveArgs).
+      centroid: "area",
       regeneratedAt: printPrecision,
     };
     clearSweepPreview();

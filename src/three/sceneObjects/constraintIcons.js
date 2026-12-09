@@ -19,6 +19,7 @@ import {
   ICON_BELOW,
   ICON_LEFT,
   ICON_RIGHT,
+  ICON_DOWN_LEFT,
   ICON_UP_RIGHT,
   makeConstraintIconSprite,
 } from "./constraintIconSprites.js";
@@ -42,7 +43,11 @@ export function lengthDimensionSides(constraints, shapes) {
   }
   return sides;
 }
-import { shapeMidpoint, cornerSetback } from "../sketchGeometry.js";
+import {
+  shapeMidpoint,
+  cornerSetback,
+  isOnCurveTarget,
+} from "../sketchGeometry.js";
 import { MM_PER_UNIT } from "./dimensions.js";
 import { DIM_OFFSET, dimensionOffsets } from "./dimensionLayout.js";
 import { resolveConstraintDistance } from "../geometryParams.js";
@@ -276,6 +281,16 @@ export function addConstraintIconsToGroup(
         [c.shapeAIdx, c.shapeBIdx],
         CONSTRAINT_COINCIDENT_COLOR,
       );
+    } else if (c.type === "atOrigin") {
+      // A coincidence with the origin, where the sketch's axes cross, so it
+      // takes the Coincident tool's icon.
+      placeIcon(
+        { x: 0, y: 0 },
+        ICON_DOWN_LEFT,
+        [c.pointShapeIdx],
+        CONSTRAINT_COINCIDENT_COLOR,
+        "coincident",
+      );
     } else if (c.type === "distance") {
       const sA = shapes[c.shapeAIdx],
         sB = shapes[c.shapeBIdx];
@@ -494,11 +509,14 @@ export function addConstraintIconsToGroup(
     } else if (c.type === "onLine") {
       const lineShape = shapes[c.lineShapeIdx];
       const ptShape = shapes[c.pointShapeIdx];
-      if (!lineShape || lineShape.type !== "line" || !ptShape) return;
+      if (!isOnCurveTarget(lineShape) || !ptShape) return;
       const pt = getShapePoint(ptShape, c.pointKey);
       if (!pt) return;
-      const dx = lineShape.x2 - lineShape.x1,
-        dy = lineShape.y2 - lineShape.y1;
+      // A tick across the curve: square to a line, along the radius of a
+      // circle or arc.
+      const round = lineShape.type !== "line";
+      const dx = round ? lineShape.cy - pt.y : lineShape.x2 - lineShape.x1,
+        dy = round ? pt.x - lineShape.cx : lineShape.y2 - lineShape.y1;
       const len = Math.hypot(dx, dy);
       if (len < 1e-10) return;
       const nx = (-dy / len) * R,

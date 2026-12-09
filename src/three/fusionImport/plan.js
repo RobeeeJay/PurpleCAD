@@ -10,14 +10,23 @@
 
 import { planTexts } from "./texts.js";
 import * as THREE from "three";
-import { lengthFormula } from "./expressions.js";
+import { angleFormula, lengthFormula } from "./expressions.js";
 import { nurbsPoint, nurbsToCubics } from "./nurbs.js";
-import { mapConstraints, shapeEnd, symmetricCurves } from "./constraints.js";
+import {
+  HORIZONTAL,
+  VERTICAL,
+  mapConstraints,
+  patternCopies,
+  shapeEnd,
+  symmetricCurves,
+} from "./constraints.js";
+import { rotateShapeGeometry } from "../sketchCircularPattern.js";
 import { mirrorShapeGeometry } from "../sketchMirror.js";
 import {
   bevelSteps,
   combineStep,
   copyStep,
+  patternStep,
   extrudeStep,
   kind,
   loftStep,
@@ -63,9 +72,11 @@ function sketchShapes(sketch, report) {
     index.points.get(pt.token).push({ shapeIdx, key });
   };
   const pairs = symmetricCurves(sketch);
+  const patterned = patternCopies(sketch);
   const ranges = [];
   const pending = [];
-  const mirroredPoints = new Set();
+  const turns = [];
+  const mirrored = new Set();
   let deviation = 0;
   sketch.curves.forEach((c, i) => {
     const built = curveShapes(c, report, sketch.name);
@@ -73,7 +84,10 @@ function sketchShapes(sketch, report) {
     const n = shapes.length;
     const pair = pairs.get(i);
     const copy = pair && reflectionOf(c, built, pair, sketch, shapes, ranges);
-    const own = copy ?? built;
+    const pattern = !copy && patterned.get(i);
+    const turned =
+      pattern && rotationOf(c, built, pattern, sketch, shapes, ranges);
+    const own = copy ?? turned ?? built;
     deviation = Math.max(deviation, own.deviation);
     ranges[i] = { start: n, count: own.shapes.length };
     if (built.type)
@@ -90,10 +104,102 @@ function sketchShapes(sketch, report) {
           axis: pair.axis,
         }),
       );
-      for (const pt of curvePoints(c)) mirroredPoints.add(pt.token);
+      mirrored.add(c.token);
+      for (const pt of curvePoints(c)) mirrored.add(pt.token);
+    } else if (turned) {
+      for (const { pt } of built.ends)
+        at(pt, ...nearestEnd(own.shapes, n, pt.xyz));
+      own.shapes.forEach((_, j) =>
+        turns.push({
+          ...pattern,
+          curve: i,
+          shapeIdx: n + j,
+          origIdx: ranges[pattern.source].start + j,
+          index: turned.index,
+        }),
+      );
     } else for (const e of built.ends) at(e.pt, n + e.offset, e.key);
     shapes.push(...own.shapes);
   });
+  // Fusion's polygon constraint keeps its lines a regular polygon about a
+  // centre point.  PurpleCAD has no such constraint, but a construction
+  // circle with every corner held on it and the sides held equal keeps the
+  // same shape, so each polygon gets one, and the circle's centre stands for
+  // Fusion's centre point.  Without it a new size moved only the side the
+  // dimension named.
+  const polygons = new Map(); // constraint token -> circle shape index
+  for (const c of sketch.constraints) {
+    if (kind(c.type) !== "PolygonConstraint") continue;
+    const sides = (c.lines ?? []).map((r) => index.curves.get(r.entityToken));
+    const centre = sketch.points?.find(
+      (p) => p.token === c.centerPoint?.entityToken,
+    );
+    const corner = shapes[sides[0]?.shapeIdx];
+    if (
+      sides.length < 3 ||
+      sides.some((l) => l?.type !== "line") ||
+      !(c.points ?? []).every((p) => index.points.has(p.entityToken)) ||
+      !centre
+    )
+      continue;
+    polygons.set(c.entityToken, shapes.length);
+    at(centre, shapes.length, "center");
+    shapes.push({
+      type: "circle",
+      ...cxy(centre),
+      r: Math.hypot(corner.x1 - centre.xyz[0], corner.y1 - centre.xyz[1]),
+      dashed: true,
+    });
+  }
+  // Fusion points no curve owns, where constraints or dimensions hold them: a
+  // line's midpoint other curves meet at, a corner where construction lines
+  // meet.  A point held only by symmetry, or by a polygon that couldn't be
+  // built, isn't brought in -- in the sample designs those are spline handle
+  // ends, which PurpleCAD doesn't have.  A polygon's centre is its circle's.
+  // Appended, so curve shapes keep their indices.
+  const owned = new Set(sketch.curves.flatMap(curvePoints).map((p) => p.token));
+  const held = new Set();
+  for (const c of [...sketch.constraints, ...sketch.dimensions]) {
+    const k = kind(c.type);
+    if (k === "SymmetryConstraint" || k === "PolygonConstraint") continue;
+    for (const v of Object.values(c))
+      if (v?.entityToken) held.add(v.entityToken);
+  }
+  for (const p of (sketch.points ?? []).slice(1)) {
+    if (owned.has(p.token) || index.points.has(p.token) || !held.has(p.token))
+      continue;
+    at(p, shapes.length, "p");
+    shapes.push({ type: "point", x: p.xyz[0], y: p.xyz[1] });
+  }
+  // A horizontal or vertical dimension to the sketch origin measures along
+  // one axis, and PurpleCAD's origin is no shape a dimension can name.  So it
+  // gets a dashed line from the origin along the other axis, as long as the
+  // dimension, and becomes the distance from that line: the edging stake's
+  // hole sits 30 mm below the origin, 0.19 mm to one side of it.
+  const originAxes = new Map(); // dimension token -> line shape index
+  const origin = sketch.points?.[0]?.token;
+  for (const d of sketch.dimensions) {
+    const ends = [d.entityOne?.entityToken, d.entityTwo?.entityToken];
+    const len = d.parameter?.value ?? d.value;
+    if (
+      kind(d.type) !== "SketchLinearDimension" ||
+      (d.orientation !== HORIZONTAL && d.orientation !== VERTICAL) ||
+      !origin ||
+      !ends.includes(origin) ||
+      !ends.some((t) => t !== origin && index.points.has(t)) ||
+      !(len > 0)
+    )
+      continue;
+    originAxes.set(d.entityToken, shapes.length);
+    shapes.push({
+      type: "line",
+      x1: 0,
+      y1: 0,
+      x2: d.orientation === VERTICAL ? len : 0,
+      y2: d.orientation === VERTICAL ? 0 : len,
+      dashed: true,
+    });
+  }
   // The axis may come after the curves it mirrors.
   const mirrors = pending
     .filter((m) => ranges[m.axis])
@@ -103,11 +209,43 @@ function sketchShapes(sketch, report) {
       origIdx: m.origIdx,
       lineIdx: ranges[m.axis].start,
     }));
+  // A pattern is kept only whole: every copy turned, about a centre that is a
+  // point here.  Otherwise its copies are plain curves where Fusion put them.
+  const copied = new Set([
+    ...mirrors.map((m) => m.shapeIdx),
+    ...turns.map((t) => t.shapeIdx),
+  ]);
+  const patterns = [];
+  const kept = new Set();
+  for (const token of new Set(turns.map((t) => t.token))) {
+    const mine = turns.filter((t) => t.token === token);
+    const curves = [...patterned.values()].filter((p) => p.token === token);
+    const centre = index.points
+      .get(curves[0].center)
+      ?.find((e) => !copied.has(e.shapeIdx));
+    if (!centre || new Set(mine.map((t) => t.curve)).size !== curves.length)
+      continue;
+    kept.add(token);
+    for (const t of mine)
+      patterns.push({
+        type: "circularPattern",
+        shapeIdx: t.shapeIdx,
+        origIdx: t.origIdx,
+        centerShapeIdx: centre.shapeIdx,
+        centerPointKey: centre.key,
+        count: t.count,
+        index: t.index,
+      });
+  }
   return {
     shapes,
     index,
     mirrors,
-    mirroredPoints,
+    mirrored,
+    patterns,
+    patterned: kept,
+    polygons,
+    originAxes,
     splineDeviationMm: deviation * 10,
   };
 }
@@ -210,8 +348,7 @@ const EXACT_TOLERANCE = 1e-5;
 // Otherwise null, and the curve is built from its own values.
 function reflectionOf(c, built, pair, sketch, shapes, ranges) {
   const axis = sketch.curves[pair.axis];
-  const source = ranges[pair.source];
-  if (!source || kind(axis?.type) !== "SketchLine") return null;
+  if (kind(axis?.type) !== "SketchLine") return null;
   const line = {
     type: "line",
     x1: axis.start.xyz[0],
@@ -219,21 +356,49 @@ function reflectionOf(c, built, pair, sketch, shapes, ranges) {
     x2: axis.end.xyz[0],
     y2: axis.end.xyz[1],
   };
+  return copyOf(c, built, ranges[pair.source], shapes, (s) =>
+    mirrorShapeGeometry(s, line),
+  );
+}
+
+// The same for a circular pattern's copy: the source turned about the centre
+// to where this curve is.  PurpleCAD only turns anticlockwise, so a copy
+// Fusion made the other way round is the count's complement.
+function rotationOf(c, built, pattern, sketch, shapes, ranges) {
+  const at = [
+    ...sketch.curves.flatMap(curvePoints),
+    ...(sketch.points ?? []),
+  ].find((p) => p.token === pattern.center)?.xyz;
+  if (!at) return null;
+  const center = { x: at[0], y: at[1] };
+  for (const index of [pattern.index, pattern.count - pattern.index]) {
+    const angle = (index * 2 * Math.PI) / pattern.count;
+    const turned = copyOf(c, built, ranges[pattern.source], shapes, (s) =>
+      rotateShapeGeometry(s, center, angle),
+    );
+    if (turned) return { ...turned, index };
+  }
+  return null;
+}
+
+// The source's shapes moved by `move`, when they lie on curve `c`.
+function copyOf(c, built, source, shapes, move) {
+  if (!source) return null;
   const dashed = c.construction ? { dashed: true } : {};
-  const reflected = shapes
+  const moved = shapes
     .slice(source.start, source.start + source.count)
     .map((s) => {
-      const { dashed: _, ...plain } = mirrorShapeGeometry(s, line);
+      const { dashed: _, ...plain } = move(s);
       return { ...plain, ...dashed };
     });
   if (built.type === null) {
-    const off = chainDistance(c.nurbs, reflected);
+    const off = chainDistance(c.nurbs, moved);
     return off <= 2 * SPLINE_TOLERANCE
-      ? { type: null, deviation: off, shapes: reflected }
+      ? { type: null, deviation: off, shapes: moved }
       : null;
   }
-  return sameCurve(built.shapes[0], reflected[0])
-    ? { type: built.type, deviation: 0, shapes: reflected }
+  return sameCurve(built.shapes[0], moved[0])
+    ? { type: built.type, deviation: 0, shapes: moved }
     : null;
 }
 
@@ -343,24 +508,36 @@ const cxy = (center) => {
 
 function sketchStep(entry, toScene, variables, report) {
   const sk = entry.entity;
-  const { shapes, index, mirrors, mirroredPoints, splineDeviationMm } =
-    sketchShapes(sk, report);
+  const { shapes, index, splineDeviationMm, ...copies } = sketchShapes(
+    sk,
+    report,
+  );
   const total = sk.constraints.length + sk.dimensions.length;
-  const m = mapConstraints(sk, shapes, index, variables, {
-    mirrors,
-    mirroredPoints,
-  });
+  const m = mapConstraints(sk, shapes, index, variables, copies);
   if (m.rejected)
     report.push(
       `${sk.name}: its constraints were left out, because ${m.rejected}; the sketch is at Fusion's solved values`,
     );
-  else if (m.dropped.size)
-    report.push(
-      `${sk.name}: ${total - [...m.dropped.values()].reduce((a, b) => a + b, 0)} of ${total} constraints and dimensions carried over; left out: ${[...m.dropped].map(([k, n]) => `${k.replace(/^Sketch|Constraint$/g, "")} x${n}`).join(", ")}`,
+  else if (m.dropped.size || m.onHandles.size) {
+    const out = [...m.dropped.values(), ...m.onHandles.values()].reduce(
+      (a, b) => a + b,
+      0,
     );
+    const list = (counts) =>
+      [...counts]
+        .map(([k, n]) => `${k.replace(/^Sketch|Constraint$/g, "")} x${n}`)
+        .join(", ");
+    report.push(
+      `${sk.name}: ${total - out} of ${total} constraints and dimensions carried over` +
+        (m.dropped.size ? `; left out: ${list(m.dropped)}` : "") +
+        (m.onHandles.size
+          ? `; on spline tangent handles, which PurpleCAD's splines don't have (each spline keeps Fusion's shape): ${list(m.onHandles)}`
+          : ""),
+    );
+  }
   if (m.unnamed.length)
     report.push(
-      `${sk.name}: ${m.unnamed.length === 1 ? "a dimension has" : `${m.unnamed.length} dimensions have`} no parameter in Fusion, so ${m.unnamed.length === 1 ? "it is" : "they are"} held at ${m.unnamed.map((v) => `${v} mm`).join(", ")} as a number, with no variable to change`,
+      `${sk.name}: ${m.unnamed.length === 1 ? "a dimension has" : `${m.unnamed.length} dimensions have`} no parameter in Fusion, so ${m.unnamed.length === 1 ? "it is" : "they are"} held at ${m.unnamed.join(", ")} as a number, with no variable to change`,
     );
   return {
     kind: "sketch",
@@ -515,7 +692,7 @@ export function fusionDesignName(probe, fileName = "") {
 
 // The probe version this importer was written against: VERSION in
 // tools/fusion-probe/PurpleCADProbe/PurpleCADProbe.py.
-export const PROBE_VERSION = 5;
+export const PROBE_VERSION = 6;
 
 // A first line for the import's alert when the dump isn't from the current
 // probe: an older one can't carry everything (and the notes below may come
@@ -529,6 +706,52 @@ export function probeVersionNote(version) {
   return null;
 }
 
+// Why a planned step can't take a pattern's copies, or null.  The copies are
+// one body here, so a step must take all of them or none: turning one copy
+// would turn them all.
+function splitPattern(step, patterns) {
+  const takes = new Set(
+    [
+      ...(step.op !== "new" ? (step.targets ?? []) : []),
+      step.target,
+      ...(step.tools ?? []),
+      step.from,
+      ...(step.kind === "move" ? step.bodyNames : []),
+      step.bodyName,
+      step.source,
+    ].filter(Boolean),
+  );
+  for (const [name, copies] of patterns) {
+    const n = copies.filter((c) => takes.has(c)).length;
+    if (n > 0 && n < copies.length)
+      return `it changes only some of ${name}'s copies`;
+  }
+  return null;
+}
+
+// The same for a Combine that cuts or intersects a pattern's copies with
+// each other: Fusion keeps the target copy apart from the ones it takes, and
+// here there is nothing to keep apart.
+function patternWithItself(step, patterns) {
+  if (step.kind !== "combine" || step.op === "union") return null;
+  for (const [name, copies] of patterns)
+    if (
+      copies.includes(step.target) &&
+      step.tools.some((t) => copies.includes(t))
+    )
+      return `it ${step.op === "difference" ? "cuts" : "intersects"} ${name}'s copies with each other`;
+  return null;
+}
+
+// Every parameter expression anywhere under `node`.
+function forEachExpression(node, visit) {
+  if (Array.isArray(node)) for (const v of node) forEachExpression(v, visit);
+  else if (node && typeof node === "object")
+    for (const [k, v] of Object.entries(node))
+      if (k === "expression" && typeof v === "string") visit(v);
+      else forEachExpression(v, visit);
+}
+
 export function planFromProbe(probe, { up } = {}) {
   const report = [];
   // Told, else the preference the probe recorded (version 3), else Z.
@@ -539,12 +762,38 @@ export function planFromProbe(probe, { up } = {}) {
   const versionNote = probeVersionNote(probe.version);
   if (versionNote) report.push(versionNote);
 
+  // Fusion makes a model parameter for every dimension and feature, named
+  // like d36, and an expression can name one: four of the EMC probes' offsets
+  // are "d36".  One that is named becomes a variable too, or the expression
+  // names nothing here and its dimension holds nothing.  The dimension that
+  // owns it is then set by the variable (constraints.js), so a new value
+  // moves them all, as editing that dimension does in Fusion.
+  const model = new Map(
+    (probe.allParameters ?? [])
+      .filter((p) => kind(p.type) === "ModelParameter")
+      .map((p) => [p.name, p]),
+  );
+  const named = new Set();
+  const nameIn = (expression) => {
+    for (const n of String(expression).match(/[A-Za-z_]\w*/g) ?? [])
+      if (model.has(n) && !named.has(n)) {
+        named.add(n);
+        nameIn(model.get(n).expression);
+      }
+  };
+  for (const p of probe.userParameters) nameIn(p.expression);
+  forEachExpression(probe.timeline, nameIn);
+  // An angle is a variable like any other: PurpleCAD's are plain numbers, and
+  // an angle dimension reads its formula in degrees.
   const variables = [];
-  for (const p of probe.userParameters) {
-    const formula = lengthFormula(p.expression);
+  for (const p of [
+    ...probe.userParameters,
+    ...[...model.values()].filter((p) => named.has(p.name)),
+  ]) {
+    const formula = lengthFormula(p.expression) ?? angleFormula(p.expression);
     if (formula == null)
       report.push(
-        `Parameter ${p.name} (${p.expression}) is not a length formula; left out`,
+        `Parameter ${p.name} (${p.expression}) is not a length or angle formula; left out`,
       );
     else variables.push({ name: p.name, formula });
   }
@@ -555,44 +804,58 @@ export function planFromProbe(probe, { up } = {}) {
   // Each sketch's texts as planned, for the extrudes of text to find.
   const sketchTexts = new Map();
   const canvases = [];
+  // Each imported pattern's copies, which are one body here.
+  const patterns = new Map();
   for (const entry of probe.timeline ?? []) {
     if (entry.isSuppressed || entry.isGroup) continue;
     const k = kind(entry.entityType);
+    const before = new Set(bodies);
+    let planned = [];
     if (k === "Sketch") {
       sketchTransforms.set(entry.entity.name, entry.entity.transform);
       const step = sketchStep(entry, toScene, variables, report);
       sketchTexts.set(step.name, step.texts);
       steps.push(step);
-    } else if (k === "ExtrudeFeature") {
-      const s = extrudeStep(
-        entry,
-        bodies,
-        sketchTransforms,
-        sketchTexts,
-        report,
-      );
-      if (s) steps.push(s);
-    } else if (k === "LoftFeature") {
-      const s = loftStep(entry, bodies, report);
-      if (s) steps.push(s);
-    } else if (k === "FilletFeature")
-      steps.push(...bevelSteps(entry, bodies, toScene, report));
+    } else if (k === "ExtrudeFeature")
+      planned = [
+        extrudeStep(entry, bodies, sketchTransforms, sketchTexts, report),
+      ];
+    else if (k === "LoftFeature") planned = [loftStep(entry, bodies, report)];
+    else if (k === "FilletFeature")
+      planned = bevelSteps(entry, bodies, toScene, report);
     else if (k === "ChamferFeature")
-      steps.push(...bevelSteps(entry, bodies, toScene, report, true));
-    else if (k === "CombineFeature") {
-      const s = combineStep(entry, bodies, report);
-      if (s) steps.push(s);
-    } else if (k === "CopyPasteBody") {
-      const s = copyStep(entry, bodies, report);
-      if (s) steps.push(s);
-    } else if (k === "MoveFeature") {
-      const s = moveStep(entry, bodies, toScene, report);
-      if (s) steps.push(s);
-    } else if (k === "Canvas") {
+      planned = bevelSteps(entry, bodies, toScene, report, true);
+    else if (k === "CombineFeature")
+      planned = [combineStep(entry, bodies, report)];
+    else if (k === "CopyPasteBody") planned = [copyStep(entry, bodies, report)];
+    else if (k === "MoveFeature")
+      planned = [moveStep(entry, bodies, toScene, report)];
+    else if (k === "CircularPatternFeature")
+      planned = [patternStep(entry, bodies, toScene, report)];
+    else if (k === "Canvas") {
       const c = canvasImage(entry, report);
       if (c) canvases.push({ ...c, at: steps.length });
     } else
       report.push(`${entry.name}: ${k || "this step"} is not imported yet`);
+    planned = planned.filter(Boolean);
+    const why = planned
+      .flatMap((s) => [
+        splitPattern(s, patterns),
+        patternWithItself(s, patterns),
+      ])
+      .find(Boolean);
+    if (why) {
+      report.push(
+        `${entry.name}: not imported yet, because ${why}, which PurpleCAD makes as one body`,
+      );
+      bodies.clear();
+      for (const b of before) bodies.add(b);
+      continue;
+    }
+    for (const s of planned) {
+      if (s.kind === "pattern") patterns.set(s.name, s.copies);
+      steps.push(s);
+    }
   }
   // Last, so a canvas also reaches the sketches drawn after it; insertions
   // go from the back so earlier positions stay put.

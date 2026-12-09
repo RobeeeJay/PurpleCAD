@@ -228,14 +228,30 @@ export function createSketchHoverHelpers(
     const sketchGroup = sketchShapesGroupRef?.current;
 
     // ── Point / circle-center hover (highest priority) ───────────────────────
-    const snap = findSnap(screenX, screenY, selItem?.shapes || [], sketchMesh);
+    // The Coincident tool can pick the origin too, so it lights up like a
+    // point, and by the tool's rule for a point on the origin.
+    const st = useStore.getState();
+    const snap = findSnap(
+      screenX,
+      screenY,
+      selItem?.shapes || [],
+      sketchMesh,
+      14,
+      st.sketchConstraintMode === "coincident"
+        ? st.sketchConstraintFirstPoint
+          ? "behind"
+          : "ahead"
+        : null,
+    );
     if (snap) {
       showHoverPointIndicator(snap, sketchMesh);
       // Also highlight the line this point belongs to, in the distinct amber
       // colour, so it's clear which segment the endpoint drives.
-      const ownerLine = sketchGroup?.children.find(
-        (c) => c.userData.shapeIdx === snap.shapeIdx && c.material?.color,
-      );
+      const ownerLine = snap.origin
+        ? null
+        : sketchGroup?.children.find(
+            (c) => c.userData.shapeIdx === snap.shapeIdx && c.material?.color,
+          );
       if (ownerLine)
         applyHoverLineHighlight(ownerLine, SKETCH_HOVER_POINT_LINE_COLOR);
       else clearHoverLineHighlight();
@@ -289,6 +305,7 @@ export function createSketchHoverHelpers(
         if (dimHintRef.current) {
           const CONSTRAINT_LABELS = {
             coincident: "Coincident",
+            atOrigin: "On Origin",
             distance: "Distance",
             onLine: "On Line",
             horizontal: "Horizontal",

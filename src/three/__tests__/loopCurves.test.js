@@ -16,6 +16,7 @@ import { makeCogShape } from "../cogGeometry.js";
 import * as THREE from "three";
 import { smoothCurvedWalls } from "../sceneObjects/sceneBuilder.js";
 import { polyAreaCentroid, withWinding } from "../sceneObjects/polygonUtil.js";
+import { getSketchShapePoints } from "../sceneObjects/sketchShapes.js";
 
 const line = (x1, y1, x2, y2) => ({ type: "line", x1, y1, x2, y2 });
 const circle = (cx, cy, r) => ({ type: "circle", cx, cy, r });
@@ -41,8 +42,11 @@ function checkRuns(polygon, runs, label) {
           `${label}: vertex ${(run.start + k) % n} is ${d} from the centre, radius ${run.r}`,
         ).toBeLessThan(1e-9);
       } else if (run.type === "ellipse") {
-        const q =
-          ((v.x - run.cx) / run.rx) ** 2 + ((v.y - run.cy) / run.ry) ** 2;
+        // In the ellipse's own frame, turned by its rotation.
+        const a = run.rotation ?? 0;
+        const u = (v.x - run.cx) * Math.cos(a) + (v.y - run.cy) * Math.sin(a);
+        const w = -(v.x - run.cx) * Math.sin(a) + (v.y - run.cy) * Math.cos(a);
+        const q = (u / run.rx) ** 2 + (w / run.ry) ** 2;
         expect(
           Math.abs(q - 1),
           `${label}: off the ellipse by ${q}`,
@@ -151,6 +155,38 @@ describe("a loop records the exact curves under its polygon", () => {
     const [d] = findClosedLoopsWithShapes(shapes, 32, 0.05);
     expect(d.curves.map((r) => r.type)).toEqual(["bezier"]);
     expect(checkRuns(d.polygon, d.curves, "bezier")).toBe(d.polygon.length - 1);
+  });
+
+  // Mirror, pattern and the Rotate tool all turn an ellipse by setting its
+  // `rotation`, and the loop, its run and the sketch drawing all ignored it:
+  // an ellipse mirrored about y = x still drew, and extruded, 4 wide and 2
+  // tall instead of 2 wide and 4 tall.
+  it("a turned ellipse is turned in its loop, its run and its drawing", () => {
+    const tall = {
+      type: "ellipse",
+      cx: 0.5,
+      cy: -0.3,
+      rx: 2,
+      ry: 1,
+      rotation: Math.PI / 2,
+    };
+    const extent = (pts) => ({
+      x: Math.max(...pts.map((p) => Math.abs(p.x - 0.5))),
+      y: Math.max(...pts.map((p) => Math.abs(p.y + 0.3))),
+    });
+    const [ell] = findClosedLoopsWithShapes([tall], 32, 0.05);
+    expect(ell.curves[0].rotation).toBe(Math.PI / 2);
+    checkRuns(ell.polygon, ell.curves, "turned ellipse");
+    const drawn = getSketchShapePoints(tall, new THREE.Object3D());
+    for (const [what, pts] of [
+      ["loop", ell.polygon],
+      ["drawing", drawn],
+    ]) {
+      const e = extent(pts);
+      // The loop's samples needn't land on an axis; unturned, x read 2.
+      expect(e.x, `${what} ${JSON.stringify(e)}`).toBeCloseTo(1, 2);
+      expect(e.y, `${what} ${JSON.stringify(e)}`).toBeCloseTo(2, 2);
+    }
   });
 
   it("overlapping circles past the cycle limit still carry their arcs", () => {
@@ -288,6 +324,26 @@ describe("a plain extrude's curved walls shade round", () => {
       }
     });
     expect(bore).toBeGreaterThan(100);
+  });
+
+  it("a turned ellipse's wall faces out of the turned ellipse", () => {
+    const a = Math.PI / 3;
+    const { geometry, loops, c } = extrudeOf([
+      { type: "ellipse", cx: 0.2, cy: 0.1, rx: 1.5, ry: 0.5, rotation: a },
+    ]);
+    smoothCurvedWalls(geometry, loops, c);
+    const walls = wallNormals(geometry, c);
+    for (const [x, y, nx, ny] of walls) {
+      // The gradient of (u/rx)^2 + (w/ry)^2, turned back to the sketch.
+      const u = ((x - 0.2) * Math.cos(a) + (y - 0.1) * Math.sin(a)) / 1.5 ** 2;
+      const w = (-(x - 0.2) * Math.sin(a) + (y - 0.1) * Math.cos(a)) / 0.5 ** 2;
+      const gx = u * Math.cos(a) - w * Math.sin(a);
+      const gy = u * Math.sin(a) + w * Math.cos(a);
+      const g = Math.hypot(gx, gy);
+      const err = Math.hypot(nx - gx / g, ny - gy / g);
+      expect(err, `wall at (${x}, ${y}) off by ${err}`).toBeLessThan(1e-5);
+    }
+    expect(walls.length).toBeGreaterThan(100);
   });
 
   it("a slot's line walls are left alone and its arc walls face outward", () => {

@@ -4,6 +4,8 @@
 // and describe what should replace the line — nothing (delete), one shorter
 // segment (shrink), or two segments (split).  No store / scene dependency.
 
+import { ellipsePoint } from "./sceneObjects/polygonUtil.js";
+
 const PARALLEL_EPS = 1e-12;
 const INTERIOR_EPS = 1e-7;
 // Two cut params closer than this collapse to one (e.g. a shared vertex hit by
@@ -108,7 +110,9 @@ function shapeEdges(shape) {
       );
     case "ellipse":
       return edgesOf(
-        sampleCircle(shape.cx, shape.cy, shape.rx, shape.ry, 64),
+        Array.from({ length: 65 }, (_, i) =>
+          ellipsePoint(shape, (i / 64) * Math.PI * 2),
+        ),
         false,
       );
     case "arc":

@@ -69,6 +69,20 @@ const faceCounts = (step) => ({
   cylinders: (step.match(/CYLINDRICAL_SURFACE\(/g) || []).length,
 });
 
+// How far points lie off a (turned) sketch ellipse: the largest
+// |(u/rx)^2 + (w/ry)^2 - 1|, u and w in the ellipse's own frame.
+function offEllipse(points, { cx, cy, rx, ry, rotation }) {
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  let worst = 0;
+  for (const [x, y] of points) {
+    const u = (x - cx) * cos + (y - cy) * sin;
+    const w = -(x - cx) * sin + (y - cy) * cos;
+    worst = Math.max(worst, Math.abs((u / rx) ** 2 + (w / ry) ** 2 - 1));
+  }
+  return worst;
+}
+
 async function exportBoth(item) {
   const args = { items: [item], allItems: [sketch, item], precision: 0.05 };
   return Promise.all([
@@ -86,6 +100,66 @@ describe("an extrude built from its exact curves", () => {
         faces: 7,
         cylinders: 1,
       });
+    }
+  }, 30000);
+
+  // Mirror, pattern and the Rotate tool turn an ellipse by its `rotation`,
+  // and the addon built every ellipse axis-aligned: a turned one extruded
+  // unturned.  The extrude is centred on the ellipse, so every vertex of
+  // its mesh lies on the turned ellipse.
+  it("a turned ellipse extrudes turned in both OCC implementations", async () => {
+    const ell = {
+      type: "ellipse",
+      cx: 0.2,
+      cy: -0.1,
+      rx: 1.2,
+      ry: 0.6,
+      rotation: Math.PI / 3,
+    };
+    const sk = {
+      id: 1,
+      type: "sketch",
+      shapes: [ell],
+      position: O,
+      rotation: O,
+    };
+    const [g] = regionsWithShapes([ell], 32, 0.05);
+    const item = {
+      id: 2,
+      type: "extrude",
+      position: O,
+      rotation: O,
+      scale: S,
+      depth: 1,
+      profile: {
+        sketchId: 1,
+        polygon2D: g.polygon,
+        holes: [],
+        loopShapes: g.loopShapes,
+        curves2D: g.curves,
+        profileCentroid: { x: 0.2, y: -0.1 },
+      },
+    };
+    for (const [name, impl] of [
+      ["occOps", ops],
+      ["bridge", bridge],
+    ]) {
+      const { geometryData } = await impl.tessellateItem(
+        JSON.parse(
+          JSON.stringify({
+            source: item,
+            allItems: [sk, item],
+            printPrecision: 0.05,
+          }),
+        ),
+      );
+      const p = geometryData.positions;
+      const pts = [];
+      for (let i = 0; i < p.length; i += 3) pts.push([p[i], p[i + 1]]);
+      const off = offEllipse(pts, { ...ell, cx: 0, cy: 0 });
+      expect(off, `${name}: ${pts.length} vertices, worst ${off}`).toBeLessThan(
+        1e-5,
+      );
     }
   }, 30000);
 
@@ -456,6 +530,58 @@ describe("revolve, sweep and loft built from exact curves", () => {
       const c = faceCounts(step);
       expect(c.faces, JSON.stringify(c)).toBe(3);
       expect((step.match(/= ELLIPSE\(/g) || []).length).toBeGreaterThan(0);
+    }
+  }, 30000);
+
+  // The loft takes an ellipse by its centre and world axes, which were the
+  // sketch's own X and Y whatever the ellipse's rotation.
+  it("a loft from a turned ellipse starts on the turned ellipse", async () => {
+    const ell = {
+      type: "ellipse",
+      cx: 0.2,
+      cy: -0.1,
+      rx: 1.2,
+      ry: 0.6,
+      rotation: Math.PI / 3,
+    };
+    const a = {
+      id: 47,
+      type: "sketch",
+      position: O,
+      rotation: O,
+      shapes: [ell],
+    };
+    const b = circleSketch(48, 0, 0, 0.5, [], { x: 0, y: 0, z: 4 });
+    const src = sourceOf(a, true);
+    src.profile.profileCentroid = { x: 0.2, y: -0.1 };
+    const item = recipeItem({
+      kind: "loft",
+      profileSource: src,
+      secondProfileSource: sourceOf(b, true),
+    });
+    for (const [name, impl] of [
+      ["occOps", ops],
+      ["bridge", bridge],
+    ]) {
+      const { geometryData } = await impl.tessellateItem(
+        JSON.parse(
+          JSON.stringify({
+            source: item,
+            allItems: [a, b],
+            printPrecision: 0.05,
+          }),
+        ),
+      );
+      const p = geometryData.positions;
+      const foot = [];
+      for (let i = 0; i < p.length; i += 3)
+        if (Math.abs(p[i + 2]) < 1e-9) foot.push([p[i], p[i + 1]]);
+      const off = offEllipse(foot, ell);
+      expect(foot.length, name).toBeGreaterThan(50);
+      expect(
+        off,
+        `${name}: ${foot.length} foot vertices, worst ${off}`,
+      ).toBeLessThan(1e-5);
     }
   }, 30000);
 

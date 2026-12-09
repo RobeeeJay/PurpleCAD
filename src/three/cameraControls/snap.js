@@ -47,24 +47,45 @@ export function createSnapHelpers({ scene, renderer, cameraRef }) {
     scene.add(currentSnapIndicator);
   };
 
-  const findSnap = (screenX, screenY, shapes, sketchMesh, thresholdPx = 14) => {
+  // `origin` offers the sketch origin too, as `{ origin: true, x: 0, y: 0 }`:
+  // "behind" a shape point on the same spot, which wins the tie, or "ahead"
+  // of it.
+  const findSnap = (
+    screenX,
+    screenY,
+    shapes,
+    sketchMesh,
+    thresholdPx = 14,
+    origin = null,
+  ) => {
     if (!shapes || shapes.length === 0) return null;
     const rect = renderer.domElement.getBoundingClientRect();
-    const snapPts = getSnapPoints(shapes);
-    let best = null;
-    let bestDist = thresholdPx;
-    for (const pt of snapPts) {
+    const screenDist = (pt) => {
       const world = new THREE.Vector3(pt.x, pt.y, 0.003);
       world.applyQuaternion(sketchMesh.quaternion);
       world.add(sketchMesh.position);
-      const ndc = world.clone().project(cameraRef.current);
+      const ndc = world.project(cameraRef.current);
       const sx = ((ndc.x + 1) / 2) * rect.width + rect.left;
       const sy = ((-ndc.y + 1) / 2) * rect.height + rect.top;
-      const dist = Math.hypot(screenX - sx, screenY - sy);
+      return Math.hypot(screenX - sx, screenY - sy);
+    };
+    let best = null;
+    let bestDist = thresholdPx;
+    for (const pt of getSnapPoints(shapes)) {
+      const dist = screenDist(pt);
       if (dist < bestDist) {
         bestDist = dist;
         best = pt;
       }
+    }
+    if (origin) {
+      const d = screenDist({ x: 0, y: 0 });
+      if (
+        origin === "ahead"
+          ? d < thresholdPx && d <= bestDist + 1
+          : d < bestDist - 1
+      )
+        best = { origin: true, x: 0, y: 0 };
     }
     return best;
   };
