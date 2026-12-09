@@ -12,7 +12,13 @@ import { planTexts } from "./texts.js";
 import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
 import { nurbsPoint, nurbsToCubics } from "./nurbs.js";
-import { mapConstraints, shapeEnd, symmetricCurves } from "./constraints.js";
+import {
+  mapConstraints,
+  patternCopies,
+  shapeEnd,
+  symmetricCurves,
+} from "./constraints.js";
+import { rotateShapeGeometry } from "../sketchCircularPattern.js";
 import { mirrorShapeGeometry } from "../sketchMirror.js";
 import {
   bevelSteps,
@@ -64,8 +70,10 @@ function sketchShapes(sketch, report) {
     index.points.get(pt.token).push({ shapeIdx, key });
   };
   const pairs = symmetricCurves(sketch);
+  const patterned = patternCopies(sketch);
   const ranges = [];
   const pending = [];
+  const turns = [];
   const mirrored = new Set();
   let deviation = 0;
   sketch.curves.forEach((c, i) => {
@@ -74,7 +82,10 @@ function sketchShapes(sketch, report) {
     const n = shapes.length;
     const pair = pairs.get(i);
     const copy = pair && reflectionOf(c, built, pair, sketch, shapes, ranges);
-    const own = copy ?? built;
+    const pattern = !copy && patterned.get(i);
+    const turned =
+      pattern && rotationOf(c, built, pattern, sketch, shapes, ranges);
+    const own = copy ?? turned ?? built;
     deviation = Math.max(deviation, own.deviation);
     ranges[i] = { start: n, count: own.shapes.length };
     if (built.type)
@@ -93,6 +104,18 @@ function sketchShapes(sketch, report) {
       );
       mirrored.add(c.token);
       for (const pt of curvePoints(c)) mirrored.add(pt.token);
+    } else if (turned) {
+      for (const { pt } of built.ends)
+        at(pt, ...nearestEnd(own.shapes, n, pt.xyz));
+      own.shapes.forEach((_, j) =>
+        turns.push({
+          ...pattern,
+          curve: i,
+          shapeIdx: n + j,
+          origIdx: ranges[pattern.source].start + j,
+          index: turned.index,
+        }),
+      );
     } else for (const e of built.ends) at(e.pt, n + e.offset, e.key);
     shapes.push(...own.shapes);
   });
@@ -123,11 +146,41 @@ function sketchShapes(sketch, report) {
       origIdx: m.origIdx,
       lineIdx: ranges[m.axis].start,
     }));
+  // A pattern is kept only whole: every copy turned, about a centre that is a
+  // point here.  Otherwise its copies are plain curves where Fusion put them.
+  const copied = new Set([
+    ...mirrors.map((m) => m.shapeIdx),
+    ...turns.map((t) => t.shapeIdx),
+  ]);
+  const patterns = [];
+  const kept = new Set();
+  for (const token of new Set(turns.map((t) => t.token))) {
+    const mine = turns.filter((t) => t.token === token);
+    const curves = [...patterned.values()].filter((p) => p.token === token);
+    const centre = index.points
+      .get(curves[0].center)
+      ?.find((e) => !copied.has(e.shapeIdx));
+    if (!centre || new Set(mine.map((t) => t.curve)).size !== curves.length)
+      continue;
+    kept.add(token);
+    for (const t of mine)
+      patterns.push({
+        type: "circularPattern",
+        shapeIdx: t.shapeIdx,
+        origIdx: t.origIdx,
+        centerShapeIdx: centre.shapeIdx,
+        centerPointKey: centre.key,
+        count: t.count,
+        index: t.index,
+      });
+  }
   return {
     shapes,
     index,
     mirrors,
     mirrored,
+    patterns,
+    patterned: kept,
     splineDeviationMm: deviation * 10,
   };
 }
@@ -230,8 +283,7 @@ const EXACT_TOLERANCE = 1e-5;
 // Otherwise null, and the curve is built from its own values.
 function reflectionOf(c, built, pair, sketch, shapes, ranges) {
   const axis = sketch.curves[pair.axis];
-  const source = ranges[pair.source];
-  if (!source || kind(axis?.type) !== "SketchLine") return null;
+  if (kind(axis?.type) !== "SketchLine") return null;
   const line = {
     type: "line",
     x1: axis.start.xyz[0],
@@ -239,21 +291,49 @@ function reflectionOf(c, built, pair, sketch, shapes, ranges) {
     x2: axis.end.xyz[0],
     y2: axis.end.xyz[1],
   };
+  return copyOf(c, built, ranges[pair.source], shapes, (s) =>
+    mirrorShapeGeometry(s, line),
+  );
+}
+
+// The same for a circular pattern's copy: the source turned about the centre
+// to where this curve is.  PurpleCAD only turns anticlockwise, so a copy
+// Fusion made the other way round is the count's complement.
+function rotationOf(c, built, pattern, sketch, shapes, ranges) {
+  const at = [
+    ...sketch.curves.flatMap(curvePoints),
+    ...(sketch.points ?? []),
+  ].find((p) => p.token === pattern.center)?.xyz;
+  if (!at) return null;
+  const center = { x: at[0], y: at[1] };
+  for (const index of [pattern.index, pattern.count - pattern.index]) {
+    const angle = (index * 2 * Math.PI) / pattern.count;
+    const turned = copyOf(c, built, ranges[pattern.source], shapes, (s) =>
+      rotateShapeGeometry(s, center, angle),
+    );
+    if (turned) return { ...turned, index };
+  }
+  return null;
+}
+
+// The source's shapes moved by `move`, when they lie on curve `c`.
+function copyOf(c, built, source, shapes, move) {
+  if (!source) return null;
   const dashed = c.construction ? { dashed: true } : {};
-  const reflected = shapes
+  const moved = shapes
     .slice(source.start, source.start + source.count)
     .map((s) => {
-      const { dashed: _, ...plain } = mirrorShapeGeometry(s, line);
+      const { dashed: _, ...plain } = move(s);
       return { ...plain, ...dashed };
     });
   if (built.type === null) {
-    const off = chainDistance(c.nurbs, reflected);
+    const off = chainDistance(c.nurbs, moved);
     return off <= 2 * SPLINE_TOLERANCE
-      ? { type: null, deviation: off, shapes: reflected }
+      ? { type: null, deviation: off, shapes: moved }
       : null;
   }
-  return sameCurve(built.shapes[0], reflected[0])
-    ? { type: built.type, deviation: 0, shapes: reflected }
+  return sameCurve(built.shapes[0], moved[0])
+    ? { type: built.type, deviation: 0, shapes: moved }
     : null;
 }
 
@@ -363,15 +443,12 @@ const cxy = (center) => {
 
 function sketchStep(entry, toScene, variables, report) {
   const sk = entry.entity;
-  const { shapes, index, mirrors, mirrored, splineDeviationMm } = sketchShapes(
+  const { shapes, index, splineDeviationMm, ...copies } = sketchShapes(
     sk,
     report,
   );
   const total = sk.constraints.length + sk.dimensions.length;
-  const m = mapConstraints(sk, shapes, index, variables, {
-    mirrors,
-    mirrored,
-  });
+  const m = mapConstraints(sk, shapes, index, variables, copies);
   if (m.rejected)
     report.push(
       `${sk.name}: its constraints were left out, because ${m.rejected}; the sketch is at Fusion's solved values`,

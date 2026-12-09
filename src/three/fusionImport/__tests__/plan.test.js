@@ -4,6 +4,7 @@ import * as THREE from "three";
 import { planFromProbe, fusionDesignName, PROBE_VERSION } from "../plan.js";
 import { solveConstraints } from "../../sketchSolver.js";
 import { variablesToMap } from "../../../utils/formulas.js";
+import { applyDerivedShapes } from "../../sketchDerived.js";
 
 const read = (name) =>
   JSON.parse(fs.readFileSync(`test-files/${name}`, "utf8"));
@@ -984,6 +985,110 @@ describe("offsets and points on circles", () => {
     expect(plan.report.join("\n")).toMatch(
       /Sketch1: 2 of 3 constraints and dimensions carried over; left out: Coincident x1/,
     );
+  });
+
+  // Fusion's circular pattern of sketch curves is PurpleCAD's, when its step
+  // goes into a whole turn: three copies over 180 degrees are copies 1 and 2
+  // of a count of four.  Without it the copies were plain curves, and a new
+  // length moved the original alone.  These copies go clockwise, which
+  // PurpleCAD reaches the long way round.
+  it("keeps a circular pattern's copies turned copies of the original", () => {
+    const turn = (deg, x, y) => {
+      const a = (deg * Math.PI) / 180;
+      return [
+        x * Math.cos(a) - y * Math.sin(a),
+        x * Math.sin(a) + y * Math.cos(a),
+      ];
+    };
+    const slot = (token, deg) =>
+      line(
+        token,
+        pt(`${token}s`, ...turn(deg, 1.5, 0.5)),
+        pt(`${token}e`, ...turn(deg, 3.5, 0.5)),
+      );
+    const plan = planFromProbe(
+      probeOf(
+        [
+          circle("hub", pt("c", 0, 0), 1, true),
+          slot("L", 0),
+          slot("A", -90),
+          slot("B", -180),
+        ],
+        [
+          {
+            type: "adsk::fusion::CircularPatternConstraint",
+            entityToken: "ring",
+            centerPoint: ref("SketchPoint", "c"),
+            entities: [ref("SketchLine", "L")],
+            createdEntities: [ref("SketchLine", "A"), ref("SketchLine", "B")],
+            quantity: { expression: "3", value: 3 },
+            totalAngle: { expression: "180 deg", value: Math.PI },
+            isSymmetric: false,
+            isSuppressed: [false, false],
+          },
+        ],
+        [
+          {
+            type: "adsk::fusion::SketchLinearDimension",
+            isDriving: true,
+            orientation: 0,
+            entityOne: ref("SketchPoint", "Ls"),
+            entityTwo: ref("SketchPoint", "Le"),
+            parameter: { expression: "Len", value: 2 },
+          },
+        ],
+        [{ name: "Len", expression: "20 mm", value: 2, unit: "mm" }],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    expect(
+      step.constraints.filter((c) => c.type === "circularPattern"),
+    ).toEqual([
+      {
+        type: "circularPattern",
+        shapeIdx: 2,
+        origIdx: 1,
+        centerShapeIdx: 0,
+        centerPointKey: "center",
+        count: 4,
+        index: 3,
+      },
+      {
+        type: "circularPattern",
+        shapeIdx: 3,
+        origIdx: 1,
+        centerShapeIdx: 0,
+        centerPointKey: "center",
+        count: 4,
+        index: 2,
+      },
+    ]);
+    const variables = plan.variables.map((v) =>
+      v.name === "Len" ? { ...v, formula: "30" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    const shapes = applyDerivedShapes(res.shapes, step.constraints);
+    const [, l, a, b] = shapes;
+    for (const [copy, deg] of [
+      [a, -90],
+      [b, -180],
+    ]) {
+      const [x1, y1] = turn(deg, l.x1, l.y1);
+      const [x2, y2] = turn(deg, l.x2, l.y2);
+      const off = Math.max(
+        ...[copy.x1 - x1, copy.y1 - y1, copy.x2 - x2, copy.y2 - y2].map(
+          Math.abs,
+        ),
+      );
+      expect(off, `copy at ${deg}: ${JSON.stringify(copy)}`).toBeLessThan(1e-9);
+    }
+    expect(Math.hypot(a.x2 - a.x1, a.y2 - a.y1)).toBeCloseTo(3, 5);
   });
 
   // Fusion's dimension between two concentric circles is the gap between

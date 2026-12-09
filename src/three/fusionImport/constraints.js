@@ -7,7 +7,7 @@
 // wrong one can never move geometry that matched Fusion.
 
 import { constraintResidual, solveConstraints } from "../sketchSolver.js";
-import { applyMirrorConstraints } from "../sketchMirror.js";
+import { applyDerivedShapes } from "../sketchDerived.js";
 import { variablesToMap } from "../../utils/formulas.js";
 import {
   angleFormula,
@@ -113,6 +113,50 @@ export function symmetricCurves(sketch) {
   return pairs;
 }
 
+// Fusion's circular pattern constraint copies curves round a point, and
+// PurpleCAD's circular pattern spreads `count` copies evenly round a whole
+// turn.  So a Fusion pattern maps when its step goes into a turn a whole
+// number of times: 3 over 360 degrees, or 3 over 180, which is steps of 90 --
+// the copies 1 and 2 of a count of 4.  Returns copy curve index -> { source,
+// index, count, center, token }; the planner checks each copy lies where the
+// turn puts it.  Fusion lists the copies a whole set at a time, in the order
+// of the curves they copy (both sample patterns do).
+export function patternCopies(sketch) {
+  const curveAt = new Map(sketch.curves.map((c, i) => [c.token, i]));
+  const copies = new Map();
+  for (const c of sketch.constraints) {
+    if (kind(c.type) !== "CircularPatternConstraint") continue;
+    const quantity = Math.round(c.quantity?.value);
+    const total = c.totalAngle?.value;
+    if (!(quantity >= 2) || !(total > 0) || c.isSymmetric) continue;
+    if (c.isSuppressed?.some(Boolean)) continue;
+    const step =
+      total >= 2 * Math.PI - 1e-9
+        ? (2 * Math.PI) / quantity
+        : total / (quantity - 1);
+    const count = Math.round((2 * Math.PI) / step);
+    if (Math.abs(count * step - 2 * Math.PI) > 1e-9) continue;
+    const at = (refs) => (refs ?? []).map((r) => curveAt.get(r.entityToken));
+    const sources = at(c.entities);
+    const created = at(c.createdEntities);
+    if (
+      created.length !== sources.length * (quantity - 1) ||
+      [...sources, ...created].some((i) => i == null)
+    )
+      continue;
+    created.forEach((copy, n) =>
+      copies.set(copy, {
+        source: sources[n % sources.length],
+        index: Math.floor(n / sources.length) + 1,
+        count,
+        center: c.centerPoint?.entityToken,
+        token: c.entityToken,
+      }),
+    );
+  }
+  return copies;
+}
+
 // `index` is what the planner recorded while turning curves into shapes:
 //   points: Fusion point token -> [{ shapeIdx, key }] (every shape end on it)
 //   curves: Fusion curve token -> { shapeIdx, type }  (splines are absent)
@@ -123,7 +167,12 @@ export function mapConstraints(
   shapes,
   index,
   variables,
-  { mirrors = [], mirrored = new Set() } = {},
+  {
+    mirrors = [],
+    mirrored = new Set(),
+    patterns = [],
+    patterned = new Set(),
+  } = {},
 ) {
   const out = [];
   const dropped = new Map();
@@ -139,7 +188,7 @@ export function mapConstraints(
   // A mirror copy is the reflection and nothing else: a constraint on it
   // would fight the mirror, and a coincident to it could pull the original
   // toward the copy's old place before the copy is re-reflected.
-  const copies = new Set(mirrors.map((m) => m.shapeIdx));
+  const copies = new Set([...mirrors, ...patterns].map((m) => m.shapeIdx));
   const onCopy = (m) =>
     [
       m.shapeIdx,
@@ -229,12 +278,14 @@ export function mapConstraints(
   for (const c of sketch.constraints) {
     const k = kind(c.type);
     let mapped = null;
-    // Held by the mirror the planner built for it.
+    // Held by the mirror or pattern the planner built for it.
     if (
       k === "SymmetryConstraint" &&
       (mirrored.has(c.entityOne?.entityToken) ||
         mirrored.has(c.entityTwo?.entityToken))
     )
+      continue;
+    if (k === "CircularPatternConstraint" && patterned.has(c.entityToken))
       continue;
     if (k === "HorizontalConstraint" || k === "VerticalConstraint") {
       const l = line(c.line);
@@ -446,13 +497,13 @@ export function mapConstraints(
         );
     } else drop(d);
   }
-  out.push(...mirrors);
+  out.push(...mirrors, ...patterns);
 
   // Held at Fusion's values, or not kept at all.
   const res = solveConstraints(shapes, out, { variables: values });
   // The copies follow their originals after the solve, as in the store.
   const moved = res.ok
-    ? largestMove(shapes, applyMirrorConstraints(res.shapes, out))
+    ? largestMove(shapes, applyDerivedShapes(res.shapes, out))
     : Infinity;
   const held = res.ok && moved <= HOLD_TOLERANCE;
   return {
