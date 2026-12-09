@@ -420,6 +420,7 @@ function offsetSide(o, n, d) {
 
 export function shapeEnd(s, key) {
   if (!s) return null;
+  if (s.type === "point") return { x: s.x, y: s.y };
   if (s.type === "line")
     return key === "start" ? { x: s.x1, y: s.y1 } : { x: s.x2, y: s.y2 };
   if (s.type === "bezier") return key === "p0" ? s.p0 : s.p3;

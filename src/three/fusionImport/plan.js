@@ -95,6 +95,24 @@ function sketchShapes(sketch, report) {
     } else for (const e of built.ends) at(e.pt, n + e.offset, e.key);
     shapes.push(...own.shapes);
   });
+  // Fusion points no curve owns, where constraints or dimensions hold them: a
+  // line's midpoint other curves meet at, a polygon's centre.  A point held
+  // only by symmetry or a polygon isn't brought in -- in the sample designs
+  // those are spline handle ends and polygon centres nothing else uses, and
+  // PurpleCAD has neither.  Appended, so curve shapes keep their indices.
+  const owned = new Set(sketch.curves.flatMap(curvePoints).map((p) => p.token));
+  const held = new Set();
+  for (const c of [...sketch.constraints, ...sketch.dimensions]) {
+    const k = kind(c.type);
+    if (k === "SymmetryConstraint" || k === "PolygonConstraint") continue;
+    for (const v of Object.values(c))
+      if (v?.entityToken) held.add(v.entityToken);
+  }
+  for (const p of (sketch.points ?? []).slice(1)) {
+    if (owned.has(p.token) || !held.has(p.token)) continue;
+    at(p, shapes.length, "p");
+    shapes.push({ type: "point", x: p.xyz[0], y: p.xyz[1] });
+  }
   // The axis may come after the curves it mirrors.
   const mirrors = pending
     .filter((m) => ranges[m.axis])

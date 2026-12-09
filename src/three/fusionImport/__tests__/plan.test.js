@@ -774,7 +774,13 @@ describe("offsets and points on circles", () => {
   ];
   // Fusion lists the sketch's origin point first.
   const origin = pt("origin", 0, 0);
-  const probeOf = (curves, constraints, dimensions, userParameters = []) => {
+  const probeOf = (
+    curves,
+    constraints,
+    dimensions,
+    userParameters = [],
+    loose = [],
+  ) => {
     const probe = read("fusion-block-probe.json");
     probe.version = PROBE_VERSION;
     probe.userParameters = userParameters;
@@ -785,7 +791,7 @@ describe("offsets and points on circles", () => {
         entity: {
           name: "Sketch1",
           transform: probe.timeline[0].entity.transform,
-          points: [origin],
+          points: [origin, ...loose],
           curves,
           constraints,
           dimensions,
@@ -921,6 +927,80 @@ describe("offsets and points on circles", () => {
     expect(plan.report.join("\n")).toMatch(
       /Sketch1: 2 of 3 constraints and dimensions carried over; left out: Coincident x1/,
     );
+  });
+
+  // A Fusion point that belongs to no curve -- here the middle of a width a
+  // post stands on -- is a point shape, or nothing that names it can be held
+  // and a new width leaves the post where it was.  One held by symmetry alone
+  // (a spline handle's end, in the sample designs) is left behind.
+  it("brings in a loose point the sketch's constraints hold, so what meets it follows", () => {
+    const coincident = (point, entity) => ({
+      type: "adsk::fusion::CoincidentConstraint",
+      point: ref("SketchPoint", point),
+      entity: ref("SketchPoint", entity),
+    });
+    const plan = planFromProbe(
+      probeOf(
+        [
+          line("base", pt("a", 0, 0), pt("b", 4, 0)),
+          line("post", pt("p", 2, 0), pt("q", 2, 3)),
+          line("axis", pt("u", 5, 0), pt("v", 5, 3)),
+        ],
+        [
+          coincident("a", "origin"),
+          {
+            type: "adsk::fusion::HorizontalConstraint",
+            line: ref("SketchLine", "base"),
+          },
+          {
+            type: "adsk::fusion::VerticalConstraint",
+            line: ref("SketchLine", "post"),
+          },
+          {
+            type: "adsk::fusion::MidPointConstraint",
+            point: ref("SketchPoint", "m"),
+            midPointCurve: ref("SketchLine", "base"),
+          },
+          coincident("p", "m"),
+          {
+            type: "adsk::fusion::SymmetryConstraint",
+            entityOne: ref("SketchPoint", "h1"),
+            entityTwo: ref("SketchPoint", "h2"),
+            symmetryLine: ref("SketchLine", "axis"),
+          },
+        ],
+        [
+          {
+            type: "adsk::fusion::SketchLinearDimension",
+            isDriving: true,
+            orientation: 0,
+            entityOne: ref("SketchPoint", "a"),
+            entityTwo: ref("SketchPoint", "b"),
+            parameter: { expression: "W", value: 4 },
+          },
+        ],
+        [{ name: "W", expression: "40 mm", value: 4, unit: "mm" }],
+        [pt("m", 2, 0), pt("h1", 4, 1), pt("h2", 6, 1)],
+      ),
+    );
+    const [step] = plan.steps;
+    expect(
+      step.shapes.filter((s) => s.type === "point"),
+      "only the midpoint comes in",
+    ).toEqual([{ type: "point", x: 2, y: 0 }]);
+    expect(plan.report.join("\n")).toMatch(
+      /Sketch1: 6 of 7 constraints and dimensions carried over; left out: Symmetry x1/,
+    );
+    const variables = plan.variables.map((v) =>
+      v.name === "W" ? { ...v, formula: "60" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    const post = res.shapes[1];
+    expect(post.x1, `post ${JSON.stringify(post)}`).toBeCloseTo(3, 5);
+    expect(post.x2, `post ${JSON.stringify(post)}`).toBeCloseTo(3, 5);
   });
 
   // Fusion gives an offset one distance, but which side that is depends on
