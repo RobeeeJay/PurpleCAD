@@ -66,7 +66,7 @@ function sketchShapes(sketch, report) {
   const pairs = symmetricCurves(sketch);
   const ranges = [];
   const pending = [];
-  const mirroredPoints = new Set();
+  const mirrored = new Set();
   let deviation = 0;
   sketch.curves.forEach((c, i) => {
     const built = curveShapes(c, report, sketch.name);
@@ -91,7 +91,8 @@ function sketchShapes(sketch, report) {
           axis: pair.axis,
         }),
       );
-      for (const pt of curvePoints(c)) mirroredPoints.add(pt.token);
+      mirrored.add(c.token);
+      for (const pt of curvePoints(c)) mirrored.add(pt.token);
     } else for (const e of built.ends) at(e.pt, n + e.offset, e.key);
     shapes.push(...own.shapes);
   });
@@ -126,7 +127,7 @@ function sketchShapes(sketch, report) {
     shapes,
     index,
     mirrors,
-    mirroredPoints,
+    mirrored,
     splineDeviationMm: deviation * 10,
   };
 }
@@ -362,12 +363,14 @@ const cxy = (center) => {
 
 function sketchStep(entry, toScene, variables, report) {
   const sk = entry.entity;
-  const { shapes, index, mirrors, mirroredPoints, splineDeviationMm } =
-    sketchShapes(sk, report);
+  const { shapes, index, mirrors, mirrored, splineDeviationMm } = sketchShapes(
+    sk,
+    report,
+  );
   const total = sk.constraints.length + sk.dimensions.length;
   const m = mapConstraints(sk, shapes, index, variables, {
     mirrors,
-    mirroredPoints,
+    mirrored,
   });
   if (m.rejected)
     report.push(

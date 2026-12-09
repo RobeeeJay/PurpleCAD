@@ -313,6 +313,63 @@ describe("planFromProbe", () => {
     expect(plan.report.join("\n")).toMatch(/Symmetry x2/);
   });
 
+  // Symmetry picked on two curves in Fusion names the curves, not their ends.
+  // The glow worm holder's arcs are paired that way (and by their ends too);
+  // with the curves alone the pair was never found, and with both the curve
+  // one was left out though the mirror held it.
+  it("turns curves Fusion names whole as symmetric into mirror copies", () => {
+    const pt = (x, y) => ({ token: `${x},${y}`, xyz: [x, y, 0] });
+    const line = (a, b, construction = false) => ({
+      type: "adsk::fusion::SketchLine",
+      token: `${a.token}-${b.token}`,
+      construction,
+      start: a,
+      end: b,
+    });
+    const arc = (c, r, a0, a1) => ({
+      type: "adsk::fusion::SketchArc",
+      token: `arc@${c.token}:${a0}`,
+      construction: false,
+      center: c,
+      radius: r,
+      start: pt(c.xyz[0] + r * Math.cos(a0), c.xyz[1] + r * Math.sin(a0)),
+      end: pt(c.xyz[0] + r * Math.cos(a1), c.xyz[1] + r * Math.sin(a1)),
+    });
+    const axis = line(pt(1, 0), pt(1, 1), true);
+    const a = line(pt(0.25, 0), pt(0.75, 0.5));
+    const b = line(pt(1.25, 0.5), pt(1.75, 0));
+    const c = arc(pt(0.5, 0.75), 0.25, 0, Math.PI / 2);
+    const d = arc(pt(1.5, 0.75), 0.25, Math.PI / 2, Math.PI);
+    const sym = (p, q, type) => ({
+      type: "adsk::fusion::SymmetryConstraint",
+      entityOne: { type: `adsk::fusion::${type}`, entityToken: p.token },
+      entityTwo: { type: `adsk::fusion::${type}`, entityToken: q.token },
+      symmetryLine: {
+        type: "adsk::fusion::SketchLine",
+        entityToken: axis.token,
+      },
+    });
+    const probe = read("fusion-block-probe.json");
+    probe.version = PROBE_VERSION;
+    probe.timeline = [probe.timeline[0]];
+    const sk = probe.timeline[0].entity;
+    sk.curves = [axis, a, c, b, d];
+    sk.constraints = [
+      sym(b, a, "SketchLine"),
+      sym(c, d, "SketchArc"),
+      sym(c.start, d.end, "SketchPoint"),
+    ];
+    sk.dimensions = [];
+    const plan = planFromProbe(probe);
+    expect(
+      plan.steps[0].constraints.filter((k) => k.type === "mirror"),
+    ).toEqual([
+      { type: "mirror", shapeIdx: 3, origIdx: 1, lineIdx: 0 },
+      { type: "mirror", shapeIdx: 4, origIdx: 2, lineIdx: 0 },
+    ]);
+    expect(plan.report.join("\n")).not.toMatch(/left out/);
+  });
+
   // A Fusion canvas is a picture on a plane; PurpleCAD's nearest thing is a
   // sketch's underlay, which shows while that sketch is being edited.  A
   // canvas turned 30 degrees on the block's sketch plane must land on that
@@ -927,6 +984,57 @@ describe("offsets and points on circles", () => {
     expect(plan.report.join("\n")).toMatch(
       /Sketch1: 2 of 3 constraints and dimensions carried over; left out: Coincident x1/,
     );
+  });
+
+  // Fusion's dimension between two concentric circles is the gap between
+  // them, which PurpleCAD holds as an offset of the smaller.  Fusion may name
+  // the larger first, as the label cog does.
+  it("holds the gap between concentric circles as an offset of the smaller", () => {
+    const plan = planFromProbe(
+      probeOf(
+        [
+          circle("outer", pt("o", 0, 0), 3, true),
+          circle("inner", pt("i", 0, 0), 1),
+        ],
+        [],
+        [
+          {
+            type: "adsk::fusion::SketchConcentricCircleDimension",
+            isDriving: true,
+            circleOne: ref("SketchCircle", "outer"),
+            circleTwo: ref("SketchCircle", "inner"),
+            parameter: { expression: "Gap", value: 2 },
+          },
+          {
+            type: "adsk::fusion::SketchDiameterDimension",
+            isDriving: true,
+            entity: ref("SketchCircle", "inner"),
+            parameter: { expression: "20 mm", value: 2 },
+          },
+        ],
+        [{ name: "Gap", expression: "20 mm", value: 2, unit: "mm" }],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    expect(step.constraints).toContainEqual({
+      type: "offset",
+      shapeIdx: 0,
+      origIdx: 1,
+      distance: "Gap",
+      offsetGroup: 1,
+    });
+    const variables = plan.variables.map((v) =>
+      v.name === "Gap" ? { ...v, formula: "30" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    expect(res.shapes[1].r, JSON.stringify(res.shapes)).toBeCloseTo(1, 5);
+    expect(res.shapes[0].r, JSON.stringify(res.shapes)).toBeCloseTo(4, 5);
   });
 
   // A Fusion point that belongs to no curve -- here the middle of a width a

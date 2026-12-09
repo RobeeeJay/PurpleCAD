@@ -67,20 +67,34 @@ export function symmetricCurves(sketch) {
     return pts.filter((p) => p?.token).length;
   });
   const linked = new Map(); // "source>copy@axis" -> paired ends of each
+  const pairedEnds = (source, copy, axis) => {
+    const key = `${source}>${copy}@${axis}`;
+    if (!linked.has(key)) linked.set(key, { src: new Set(), cp: new Set() });
+    return linked.get(key);
+  };
   for (const c of sketch.constraints) {
     if (kind(c.type) !== "SymmetryConstraint") continue;
     const axis = curveAt.get(c.symmetryLine?.entityToken);
     if (axis == null) continue;
+    // Fusion can also name the two curves themselves, which pairs every end.
+    const one = curveAt.get(c.entityOne?.entityToken);
+    const two = curveAt.get(c.entityTwo?.entityToken);
+    if (one != null && two != null) {
+      if (one === two || one === axis || two === axis) continue;
+      const [source, copy] = one < two ? [one, two] : [two, one];
+      const got = pairedEnds(source, copy, axis);
+      for (let e = 0; e < endCount[source]; e++) got.src.add(e);
+      for (let e = 0; e < endCount[copy]; e++) got.cp.add(e);
+      continue;
+    }
     for (const a of ends.get(c.entityOne?.entityToken) ?? [])
       for (const b of ends.get(c.entityTwo?.entityToken) ?? []) {
         if (a.curve === b.curve || a.curve === axis || b.curve === axis)
           continue;
         const [src, cp] = a.curve < b.curve ? [a, b] : [b, a];
-        const key = `${src.curve}>${cp.curve}@${axis}`;
-        if (!linked.has(key))
-          linked.set(key, { src: new Set(), cp: new Set() });
-        linked.get(key).src.add(src.end);
-        linked.get(key).cp.add(cp.end);
+        const got = pairedEnds(src.curve, cp.curve, axis);
+        got.src.add(src.end);
+        got.cp.add(cp.end);
       }
   }
   const pairs = new Map();
@@ -103,13 +117,13 @@ export function symmetricCurves(sketch) {
 //   points: Fusion point token -> [{ shapeIdx, key }] (every shape end on it)
 //   curves: Fusion curve token -> { shapeIdx, type }  (splines are absent)
 // `mirrors` are the mirror constraints for curves built as reflections, and
-// `mirroredPoints` every Fusion point on those curves.
+// `mirrored` those curves and every Fusion point on them.
 export function mapConstraints(
   sketch,
   shapes,
   index,
   variables,
-  { mirrors = [], mirroredPoints = new Set() } = {},
+  { mirrors = [], mirrored = new Set() } = {},
 ) {
   const out = [];
   const dropped = new Map();
@@ -218,8 +232,8 @@ export function mapConstraints(
     // Held by the mirror the planner built for it.
     if (
       k === "SymmetryConstraint" &&
-      (mirroredPoints.has(c.entityOne?.entityToken) ||
-        mirroredPoints.has(c.entityTwo?.entityToken))
+      (mirrored.has(c.entityOne?.entityToken) ||
+        mirrored.has(c.entityTwo?.entityToken))
     )
       continue;
     if (k === "HorizontalConstraint" || k === "VerticalConstraint") {
@@ -379,6 +393,27 @@ export function mapConstraints(
           lineShapeIdx: l.shapeIdx,
           distance: length(param),
         };
+    } else if (k === "SketchConcentricCircleDimension") {
+      // The gap between two concentric circles: PurpleCAD's offset of the
+      // smaller by the gap, which holds them concentric as well.
+      const one = round(d.circleOne);
+      const two = round(d.circleTwo);
+      if (one && two) {
+        const [o, n] =
+          shapes[one.shapeIdx].r <= shapes[two.shapeIdx].r
+            ? [one, two]
+            : [two, one];
+        if (
+          offsetSide(shapes[o.shapeIdx], shapes[n.shapeIdx], param.value) === 1
+        )
+          mapped = {
+            type: "offset",
+            shapeIdx: n.shapeIdx,
+            origIdx: o.shapeIdx,
+            distance: length(param),
+            offsetGroup: ++offsetGroups,
+          };
+      }
     } else if (k === "SketchAngularDimension") {
       const a = line(d.lineOne);
       const b = line(d.lineTwo);
