@@ -1377,6 +1377,117 @@ describe("offsets and points on circles", () => {
     );
   });
 
+  // A vertical dimension from a point to the origin measures only Y.
+  // PurpleCAD's origin is no shape a dimension can name, so this one was left
+  // out, and the edging stake's hole stayed put when its depth changed.
+  it("holds a point a set distance above or below the origin, and follows its variable", () => {
+    const plan = planFromProbe(
+      probeOf(
+        [circle("hole", pt("h", 0.0188, -3), 0.2)],
+        [],
+        [
+          {
+            type: "adsk::fusion::SketchLinearDimension",
+            entityToken: "depth",
+            isDriving: true,
+            orientation: 2,
+            entityOne: ref("SketchPoint", "h"),
+            entityTwo: ref("SketchPoint", "origin"),
+            parameter: { expression: "D", value: 3 },
+          },
+        ],
+        [{ name: "D", expression: "30 mm", value: 3, unit: "mm" }],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const [step] = plan.steps;
+    expect(step.shapes[1], "a construction line along X").toEqual({
+      type: "line",
+      x1: 0,
+      y1: 0,
+      x2: 3,
+      y2: 0,
+      dashed: true,
+    });
+    const variables = plan.variables.map((v) =>
+      v.name === "D" ? { ...v, formula: "40" } : v,
+    );
+    const res = solveConstraints(step.shapes, step.constraints, {
+      variables: variablesToMap(variables),
+    });
+    expect(res.ok).toBe(true);
+    const [hole, axis] = res.shapes;
+    expect(
+      Math.abs(hole.cy - axis.y1),
+      `hole ${JSON.stringify(hole)}, line ${JSON.stringify(axis)}`,
+    ).toBeCloseTo(4, 5);
+    expect(axis.y1, "the line stays on the origin").toBeCloseTo(0, 5);
+    expect(axis.y2, "and along X").toBeCloseTo(0, 5);
+  });
+
+  // The glow worm holder has a construction line drawn over another and held
+  // symmetric to it about itself.  Each end of the axis is its own
+  // reflection, so the line's ends are held on the axis's: two coincidents.
+  it("holds a line held symmetric about itself on its axis", () => {
+    const sym = (one, two) => ({
+      type: "adsk::fusion::SymmetryConstraint",
+      entityOne: ref("SketchPoint", one),
+      entityTwo: ref("SketchPoint", two),
+      symmetryLine: ref("SketchLine", "axis"),
+    });
+    const axis = line("axis", pt("p", 0, 0), pt("q", 0, 2));
+    const over = line("over", pt("r", 0, 0), pt("s", 0, 2));
+    const plan = planFromProbe(
+      probeOf(
+        [axis, over],
+        [
+          sym("p", "r"),
+          sym("s", "q"),
+          {
+            type: "adsk::fusion::CoincidentConstraint",
+            point: ref("SketchPoint", "p"),
+            entity: ref("SketchPoint", "origin"),
+          },
+          {
+            type: "adsk::fusion::VerticalConstraint",
+            line: ref("SketchLine", "axis"),
+          },
+        ],
+        [
+          {
+            type: "adsk::fusion::SketchLinearDimension",
+            isDriving: true,
+            orientation: 0,
+            entityOne: ref("SketchPoint", "p"),
+            entityTwo: ref("SketchPoint", "q"),
+            parameter: { expression: "H", value: 2 },
+          },
+        ],
+        [{ name: "H", expression: "20 mm", value: 2, unit: "mm" }],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).not.toMatch(
+      /left out/,
+    );
+    const variables = plan.variables.map((v) =>
+      v.name === "H" ? { ...v, formula: "35" } : v,
+    );
+    const res = solveConstraints(
+      plan.steps[0].shapes,
+      plan.steps[0].constraints,
+      {
+        variables: variablesToMap(variables),
+      },
+    );
+    expect(res.ok).toBe(true);
+    const [a, o] = res.shapes;
+    expect(a.y2).toBeCloseTo(3.5, 5);
+    for (const k of ["x1", "y1", "x2", "y2"])
+      expect(o[k], `${k}: ${JSON.stringify([a, o])}`).toBeCloseTo(a[k], 5);
+  });
+
   // Fusion measures one of the two angles where two lines cross, and which
   // one shows only in the value: 60 between lines running apart at 60, and 45
   // between lines running apart at 135.  Taking the wrong one would turn the

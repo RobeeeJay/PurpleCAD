@@ -22,8 +22,8 @@ const kind = (type) =>
 
 // adsk.fusion.DimensionOrientations
 const ALIGNED = 0;
-const HORIZONTAL = 1;
-const VERTICAL = 2;
+export const HORIZONTAL = 1;
+export const VERTICAL = 2;
 
 // How far the solver may move anything at Fusion's own values: 0.1 um.
 const HOLD_TOLERANCE = 1e-5;
@@ -218,6 +218,7 @@ export function mapConstraints(
     patterns = [],
     patterned = new Set(),
     polygons = new Map(),
+    originAxes = new Map(),
   } = {},
 ) {
   const out = [];
@@ -446,6 +447,31 @@ export function mapConstraints(
           pointKey: p.key,
           lineShapeIdx: (onLine ?? round(c.entity)).shapeIdx,
         };
+    } else if (k === "SymmetryConstraint") {
+      // A point on the symmetry line is its own reflection, so a point held
+      // symmetric to one of that line's own ends is on it: the glow worm
+      // holder has a construction line drawn over another and held
+      // symmetric to it about itself.
+      const axis = sketch.curves.find(
+        (x) => x.token === c.symmetryLine?.entityToken,
+      );
+      const ends = [axis?.start?.token, axis?.end?.token];
+      const p = point(c.entityOne);
+      const q = point(c.entityTwo);
+      if (
+        kind(axis?.type) === "SketchLine" &&
+        p &&
+        q &&
+        (ends.includes(c.entityOne.entityToken) ||
+          ends.includes(c.entityTwo.entityToken))
+      )
+        mapped = {
+          type: "coincident",
+          shapeAIdx: p.shapeIdx,
+          pointA: p.key,
+          shapeBIdx: q.shapeIdx,
+          pointB: q.key,
+        };
     } else if (k === "OffsetConstraint") mapped = offsetOf(c);
     else if (k === "PolygonConstraint" && polygons.has(c.entityToken)) {
       // Every corner on the planner's circle, and every side as long as the
@@ -492,7 +518,29 @@ export function mapConstraints(
       drop(d);
       continue;
     }
-    if (k === "SketchLinearDimension") {
+    if (originAxes.has(d.entityToken)) {
+      // Measured along one axis from the origin: the distance from the
+      // planner's line through the origin along the other axis.
+      const helper = originAxes.get(d.entityToken);
+      const p = point(
+        d.entityOne?.entityToken === origin ? d.entityTwo : d.entityOne,
+      );
+      if (p)
+        mapped = [
+          { type: "atOrigin", pointShapeIdx: helper, pointKey: "start" },
+          {
+            type: d.orientation === VERTICAL ? "horizontal" : "vertical",
+            shapeIdx: helper,
+          },
+          {
+            type: "pointLineDistance",
+            pointShapeIdx: p.shapeIdx,
+            pointKey: p.key,
+            lineShapeIdx: helper,
+            distance: length(param),
+          },
+        ];
+    } else if (k === "SketchLinearDimension") {
       const a = point(d.entityOne);
       const b = point(d.entityTwo);
       // Horizontal and vertical dimensions measure one axis; PurpleCAD's is
@@ -588,12 +636,13 @@ export function mapConstraints(
             (c) => constraintResidual(shapes, c, values) <= ANGLE_TOLERANCE,
           );
     }
-    if (mapped && !onCopy(mapped)) {
-      out.push(mapped);
+    const all = [].concat(mapped ?? []);
+    if (all.length && !all.some(onCopy)) {
+      out.push(...all);
       if (!d.parameter)
         unnamed.push(
-          mapped.type === "angleDimension"
-            ? `${mapped.angle} degrees`
+          all[0].type === "angleDimension"
+            ? `${all[0].angle} degrees`
             : `${length(param)} mm`,
         );
     } else drop(d);

@@ -13,6 +13,8 @@ import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
 import { nurbsPoint, nurbsToCubics } from "./nurbs.js";
 import {
+  HORIZONTAL,
+  VERTICAL,
   mapConstraints,
   patternCopies,
   shapeEnd,
@@ -169,6 +171,35 @@ function sketchShapes(sketch, report) {
     at(p, shapes.length, "p");
     shapes.push({ type: "point", x: p.xyz[0], y: p.xyz[1] });
   }
+  // A horizontal or vertical dimension to the sketch origin measures along
+  // one axis, and PurpleCAD's origin is no shape a dimension can name.  So it
+  // gets a dashed line from the origin along the other axis, as long as the
+  // dimension, and becomes the distance from that line: the edging stake's
+  // hole sits 30 mm below the origin, 0.19 mm to one side of it.
+  const originAxes = new Map(); // dimension token -> line shape index
+  const origin = sketch.points?.[0]?.token;
+  for (const d of sketch.dimensions) {
+    const ends = [d.entityOne?.entityToken, d.entityTwo?.entityToken];
+    const len = d.parameter?.value ?? d.value;
+    if (
+      kind(d.type) !== "SketchLinearDimension" ||
+      (d.orientation !== HORIZONTAL && d.orientation !== VERTICAL) ||
+      !origin ||
+      !ends.includes(origin) ||
+      !ends.some((t) => t !== origin && index.points.has(t)) ||
+      !(len > 0)
+    )
+      continue;
+    originAxes.set(d.entityToken, shapes.length);
+    shapes.push({
+      type: "line",
+      x1: 0,
+      y1: 0,
+      x2: d.orientation === VERTICAL ? len : 0,
+      y2: d.orientation === VERTICAL ? 0 : len,
+      dashed: true,
+    });
+  }
   // The axis may come after the curves it mirrors.
   const mirrors = pending
     .filter((m) => ranges[m.axis])
@@ -214,6 +245,7 @@ function sketchShapes(sketch, report) {
     patterns,
     patterned: kept,
     polygons,
+    originAxes,
     splineDeviationMm: deviation * 10,
   };
 }
