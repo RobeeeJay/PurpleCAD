@@ -42,6 +42,7 @@ import {
 import { createSketchKeyboardHandler } from "./sketchKeyboard.js";
 import { createSketchSvgPlacement } from "./sketchSvgPlacement.js";
 import { createSketchTrimTool } from "./sketchTrimTool.js";
+import { createLongPressItems } from "./sketchLongPress.js";
 import { createSketchMarquee } from "./sketchMarquee.js";
 import { createSketchClickHandler } from "./sketchClickHandler.js";
 
@@ -686,12 +687,23 @@ export function createSketchInteraction(
     },
   );
 
+  const { buildLongPressItems } = createLongPressItems(
+    {
+      cameraRef,
+      renderer,
+      itemsRef,
+      selectedIdRef,
+      objectsRef,
+      sketchShapesGroupRef,
+    },
+    { hitTestSketchLines },
+  );
+
   const {
     sketchDragRef,
     updateSketchLineGeo,
     propagateConstraints,
     solveDrag,
-    buildLongPressItems,
     startSketchDrag,
     applySketchDragMove,
     commitSketchDrag,
