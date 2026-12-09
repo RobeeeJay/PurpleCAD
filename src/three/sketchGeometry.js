@@ -1,6 +1,6 @@
 // Pure 2D geometry helpers for sketches: projection, chamfer/bevel corner math,
 // and the constraints a chamfer produces.  No constraint-solving or store
-// dependencies — kept apart from the solver in sketchConstraints.js so each
+// dependencies — kept apart from the solver in sketchEnforce.js so each
 // file stays focused.
 
 import { cogRadii } from "./cogGeometry.js";
@@ -235,7 +235,7 @@ export function buildChamferEdit(shapes, junc, mode, dist, constraints = []) {
   let newConstraints;
   if (mode === "chamfer") {
     // Carry the junction so the solver can re-derive the cut from its legs on
-    // every edit (see sketchConstraints' corner recomputation) — the same robust
+    // every edit (see sketchEnforce's corner recomputation) — the same robust
     // approach as the bevel arc.  Angle-lock constraints (chamferConstraints) used
     // to hold the shape but break when a *connected* line is dragged, because the
     // chamfer line ends up coincident- AND angle-bound to legs that have rotated.
