@@ -427,11 +427,19 @@ async function runRecalcPass(force = false) {
         it.regenerator.kind === "emboss" ||
         it.regenerator.kind === "draft" ||
         it.regenerator.kind === "revolve";
+      // A step whose source was relinked, or whose own parameters were
+      // edited, carries a position that no longer places it (`reanchor`, set
+      // by relinkSourceChain and the parameter edits).  A forced recalc
+      // re-anchored such a step anyway, because its input had just been
+      // rebuilt; a recalc that rebuilt only the step kept the stale position:
+      // deleting the Pi 3 lid's fillet left the shell 2.3 units under the
+      // body, the union's anchor less the fillet's centre.
       const recenter =
         (singleInput &&
           (src?.type === "extrude" ||
             src?.regenerator?.kind === "boolean" ||
-            inputRecomputed)) ||
+            inputRecomputed ||
+            it.regenerator.reanchor === true)) ||
         // Pipe and loft are built in world and their position IS the bbox
         // centre; drop it so a sketch edit to an input re-centres the result.
         ((it.regenerator.kind === "pipe" || it.regenerator.kind === "loft") &&
@@ -456,6 +464,7 @@ async function runRecalcPass(force = false) {
           ...it.regenerator,
           ...(refreshSource ? { source: prevItemState } : null),
           regeneratedAt: "dirty",
+          reanchor: undefined,
         },
         geometryData: null,
         ...(recenter ? { position: undefined } : {}),

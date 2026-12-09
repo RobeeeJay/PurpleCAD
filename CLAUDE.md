@@ -449,6 +449,16 @@ args)`.
   when adding an op — and `e2e/bridge-parity.spec.js` covers the real IPC
   path. Those catch result drift; a bridge-only crash or an op the suites
   don't cover still needs this rule + an Electron smoke check.
+  A PLACEMENT measured through the store and recalc is measured on occOps
+  unless the test imports `src/three/__tests__/bridgeShim.js` first, which
+  points occClient at the bridge (`combinedAnchor.test.js`). Confirm a
+  placement finding there before building on it: a "fillet 0.136 off the Pi
+  3 lid" was once written up from vitest that the app never showed.
+  The two must agree to the BIT, not to a tolerance: OCC's mesher picks
+  other triangles for a body placed 3e-14 away. csgUtils rotated an
+  extrude's centroid with THREE's quaternion `applyEuler` and the bridge by
+  matrix, and 34 of 37 steps meshed differently; both now use csgUtils'
+  `applyEulerXYZ`, and `recalcPathsAgree.test.js` compares the meshes.
 
 ## Native OCC addon (native/occ-addon)
 
@@ -533,6 +543,18 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   triangles from the plane beside it; `RecognizePass` (mesh_recognize.cpp) now moves a triangle
   onto a neighbour's surface it LIES on (within 1% of the tolerance) -- only
   "nearer" fragmented a freeform top from 36 leftover triangles to 122.
+- **OCC hashes a shape by its ADDRESS** (`std::hash<TopoDS_Shape>`: the
+  `TShape` pointer), so an algorithm that walks a map of shapes can return
+  its result in an order set by where its input sits in memory. The shell
+  did: one body shelled from fresh copies came back in a different face
+  order almost every time, and a fillet on it follows the order (three
+  meshes from four recalcs of the Pi 3 lid). `MakeShell` now sorts each
+  shell's faces by centroid and area (`InFixedFaceOrder`, occ_modify.cc).
+  To test an op, replay it on FRESH copies of one input (`shapeFromBrep` of
+  the same text): repeating it on the same object is always repeatable and
+  proves nothing. Booleans, fillets, chamfers, extrudes, push/pull, draft
+  and tessellation were replayed and don't vary (`shell.test.js`,
+  `docs/dependency-recalc-plan.md`).
 - OCC 8.0.0 removed `TopTools_ListIteratorOfListOfShape.hxx`. Iterate
   `TopTools_ListOfShape` (an `NCollection_List`) with a range-based `for` loop
   instead of that iterator. If a future OCC bump reintroduces a similar
@@ -975,8 +997,12 @@ compatibility click after a tap) can only be checked on an iPad.
   unit run means nothing here; the divergence is bridge-vs-occOps, caught only
   by reasoning about the stored-polygon path (occClient.test.js pins
   `bakeArgPolygons` on `broken-extrude.pcad`, whose Extrude 2 froze a triangle
-  over a live quad). Both `bakeArgPolygons` and `resolveArgDepths` are
-  Electron-branch-only for the same reason: occOps handles both internally.
+  over a live quad). `resolveArgDepths` is Electron-branch-only: occOps
+  resolves formula depths itself. `bakeArgPolygons` runs on BOTH paths now:
+  occOps re-derives an extrude's SHAPE from its sketch but placed it by the
+  polygon it was given (`buildBrushTransform`'s centroid), so under vitest a
+  stale stored polygon put the Pi 3 base's cut 0.136 units from where the
+  app builds it.
 
 ## Precision: prefer decimal.js
 
@@ -1078,28 +1104,59 @@ Established landmines (each was a real bug — extend this list, never shrink it
   (tests) AND `electron/occ-bridge.cjs` (the shipped app). A green suite with an
   un-mirrored bridge is the trap that hid every bug above — see the ⚠️ note under
   "OCC execution boundary".
-- **EVERY structural timeline mutation must relink + forward-invalidate.**
+- **EVERY structural timeline mutation must relink + flag what it reaches.**
   Ops carry FROZEN source snapshots, so any change to entry ORDER — insert,
-  delete, and REORDER — must run `relinkSourceChain` (re-bind each later op's
-  source to the new accumulation) AND `dirtyEntriesFrom` (rebuild from the first
-  affected index). `reorderHistory` once did neither: a chamfer moved before an
-  emboss kept the embossed body as its source (chamfer step still showed the
-  emboss) and the emboss re-stamped on its stale input (doubled relief) — steps
-  chained to the old order's GEOMETRY, not the new order's OPERATIONS. When
-  adding any new timeline mutation, mirror `deleteHistoryEntry`'s tail
-  (`reorderRelink.test.js` is the template).
-- **An edit invalidates from the first step it reaches, never the whole
-  timeline.** A step only references what came before it, so
-  `invalidateEdit` (internals.js) marks entries dirty -- and live bodies stale
-  -- from the earliest entry the edit rewrote (`firstChangedIndex`); a
-  variable starts at the first entry naming it or a variable computed from it
-  (`firstEntryNaming`).  Only a resolution change marks everything.  The
-  extrude edits used to mark EVERY entry: editing the last extrude of
-  `recalc-overload.pcad` re-sewed its 14k-triangle import and re-ran every
-  boolean and chamfer, 11.7 s for nothing.  Sketch edits marked NO entry, so a
-  grown circle never reached the extrusion on it (`dirtyFromStep.test.js`).
-  A new edit path returns `invalidateEdit(state.history, newHistory, items)`
-  rather than `markCsgDirty` / `dirtyAllEntries`.
+  delete, REORDER, and a transform made while viewing an earlier step
+  (`recordTransformHistory`, both its insert and its rewrite) — must run
+  `relinkSourceChain` (re-bind each later op's
+  source to the new accumulation) AND `dirtyReached(state.history, newHistory)`
+  (flag the steps the change reaches, below). `reorderHistory` once did
+  neither: a chamfer moved before an emboss kept the embossed body as its
+  source (chamfer step still showed the emboss) and the emboss re-stamped on
+  its stale input (doubled relief) — steps chained to the old order's
+  GEOMETRY, not the new order's OPERATIONS. A reorder relinks only when the
+  moved step crosses another step on the same body; past a step on another
+  body the chain is unchanged and nothing rebuilds. When adding any new
+  timeline mutation, mirror `deleteHistoryEntry`'s tail
+  (`reorderRelink.test.js` is the template). A mid-timeline move missing
+  from this list was lost at the tip even after Recalculate: the body's
+  first op kept its pre-move source and position and put the body back.
+  A relinked op, and one whose parameters were edited, carries
+  `regenerator.reanchor`, and the recalc places it from scratch: its stored
+  position was measured on the OLD source's frame (or the old result's
+  bounds), and shifting it by how far the new source "moved" shifted it by a
+  frame difference -- the Pi 3 lid's shell sat 2.3 units low after its
+  fillet was deleted, until a Recalculate, which re-anchors any step whose
+  input it rebuilt.
+- **An edit rebuilds only the steps it reaches.** A step only builds on what
+  it NAMES -- ids under keys ending `Id`/`Ids` at any depth of its
+  instruction (`profile.sketchId`, `inputIds`, `sourceId`, `planeId`, a
+  frozen source's own ids), the body a modify/transform/delete acts on, a
+  Split's `splitFrom` -- so `reachedEntries` (`store/timelineDeps.js`)
+  compares the history before and after a change: a step is reached when its
+  instruction was rewritten or is new, or when an id it reads was last written
+  by a reached step, or by a different step than before (a reorder, insert or
+  delete).  `invalidateEdit` flags those and marks the bodies they build
+  stale; a variable change passes the steps naming it (or a variable computed
+  from it) as `roots`.  Only a resolution change marks everything.  Each rule
+  before this one cost something: the extrude edits marked EVERY entry
+  (editing the last extrude of `recalc-overload.pcad` re-ran every boolean and
+  chamfer, 11.7 s for nothing), sketch edits marked NONE (a grown circle never
+  reached its extrusion, `dirtyFromStep.test.js`), and "every step from the
+  first change" rebuilt a chamfer on another body as readily as one on this.
+  The danger is the other direction: a step that reads another body WITHOUT
+  naming its id would be skipped and keep stale geometry, silently.  A new op
+  must name every body it reads by an `...Id` key, and
+  `dependencyRecalc.test.js` checks on real documents that every step of a
+  recalc matches a forced recalc's, mesh in order and position, through both
+  OCC implementations (`dependencyRecalcBridge.test.js`).
+  A sketch's `hostSolidId` is deliberately not a read (the sketch keeps a copy of the
+  frame; a plane's sketches are moved by `carrySketchesWithPlane`), nor are a
+  sketch's projected shapes (the viewport re-projects them as a sketch edit).
+  Compare INSTRUCTIONS, not entries: `withOrphanFlags` copies every entry on
+  every store write, so entry identity says nothing.  A new edit path returns
+  `invalidateEdit(state.history, newHistory, items)` rather than
+  `markCsgDirty` / `dirtyAllEntries`.
 - **A relink that SWAPS the source kind changes the op's FRAME — two traps.**
   A relinked source is a different object delivering a different local frame (an
   extrude = raw local, z 0..depth; a csg = bbox-centred by its `centerOffset`),
@@ -1281,7 +1338,21 @@ Established landmines (each was a real bug — extend this list, never shrink it
   while the rebuilt one was shifted whole by the move, so the next chamfer,
   shell or boolean worked on a body that wasn't where it was drawn.
   `regenerateItems.js` now stores the new anchor for `boolean`,
-  `extrudeUnion` and `extrudeCut` (`extrudeUnion.test.js`).
+  `extrudeUnion` and `extrudeCut` (`extrudeUnion.test.js`). That fixed the
+  BODY, not the copies ops froze of it before: in the Pi 3 files the
+  union's `originalCenter` and its snapshots' sit 0.136 units off the
+  position. **This note used to say that put the saved fillet 0.136 off the
+  lid. It never did in the app**: the bridge localised combined bodies by
+  `position` and ignored `originalCenter`, and the offset was measured under
+  vitest (occOps). The bridge was wrong the other way -- a position includes
+  any move, so a move made before a combined body's first op was put back
+  by that op. Now the bridge honours `originalCenter`, and loading repairs
+  the stale ones (`backfillCombinedAnchors`, internals.js): a step that BUILDS
+  a combined body always has the two equal, so one with them apart was left
+  behind, and every copy of that body is centred on its own position --
+  where the app put it before. Never reset the anchor of any other body: one
+  that differs from the position is what carries a move
+  (`combinedAnchor.test.js`, through the bridge).
 - **Frozen sources nest — NEVER let dense meshes ride the chain.** Each op's
   `regenerator.source` snapshot contains the prior item INCLUDING its
   `geometryData` and ITS nested source… stacking ops on one body stores
@@ -1297,6 +1368,15 @@ Established landmines (each was a real bug — extend this list, never shrink it
   3–10× the equilateral estimate — a 9.4M-tri mesh where 0.6M was expected),
   and `refineMesh` enforces the `HARD_MAX_TRIS` ceiling DURING refinement as
   ground truth. Estimates alone cannot see sliver cascades.
+- **An op body saved without `centerOffset` has it worked out, in both OCC
+  implementations.** Files from before 2026-05-25 lack the field; occOps
+  derived it from where the body sits against its source
+  (`chamferCenterOffset`), but the bridge shifted by nothing, so in the app
+  the next op on such a body worked on a copy off by the whole offset
+  (`bridgeParity.test.js`, now `resultCenterOffset` there too). The
+  derivation counts a gizmo move made AFTER the op as offset, so a moved old
+  body still rebuilds where it stood before the move -- measured on a
+  synthetic push/pull; no document that old exists to check.
 
 **Checklist when adding/altering any op or feature that touches existing bodies:**
 

@@ -1,6 +1,7 @@
-// Phase 0 of the JIT timeline: per-entry cache invalidation helpers.  Each
-// history entry carries a `dirty` flag that the JIT evaluator clears on
-// recompute; these helpers set it per the spec's forward-invalidation rules.
+// Per-entry cache invalidation helpers.  Each history entry carries a `dirty`
+// flag that the JIT evaluator clears on recompute.  dirtyEntriesFrom is what a
+// new Resolution uses to mark the whole timeline; an edit flags only the steps
+// it reaches (timelineDeps.test.js).
 
 import { describe, it, expect } from "vitest";
 import { dirtyEntriesFrom, dirtyAllEntries } from "../internals.js";

@@ -30,9 +30,8 @@ import {
   saveTimeline,
   withOrphanFlags,
   withUndo,
-  dirtyEntriesFrom,
-  firstChangedIndex,
-  markCsgDirtyFrom,
+  dirtyReached,
+  markCsgDirtyReached,
 } from "./internals.js";
 
 export const variablesInitial = {
@@ -71,12 +70,12 @@ function changedVariableNames(before = [], after = []) {
   return changed;
 }
 
-// The first entry with a string naming one of `names` -- a depth "Thick", a
+// The entries with a string naming one of `names` -- a depth "Thick", a
 // dimension "Width / 2", a chamfer "Edge".  Whole identifiers only, in string
-// values only; packed meshes are skipped.  -1 if none does.
+// values only; packed meshes are skipped.
 const MESH_KEYS = new Set(["geometryData", "positions", "normals", "indices"]);
-function firstEntryNaming(history, names) {
-  if (names.size === 0) return -1;
+function entriesNaming(history, names) {
+  if (names.size === 0) return [];
   const names_ = (v) => {
     if (typeof v === "string") {
       for (const n of namesIn(v)) if (names.has(n)) return true;
@@ -87,7 +86,7 @@ function firstEntryNaming(history, names) {
       return Object.entries(v).some(([k, x]) => !MESH_KEYS.has(k) && names_(x));
     return false;
   };
-  return history.findIndex((e) => names_(e.instruction));
+  return history.flatMap((e, i) => (names_(e.instruction) ? [i] : []));
 }
 
 export const createVariablesSlice = (set) => ({
@@ -256,30 +255,27 @@ export const createVariablesSlice = (set) => ({
               }
               return entry;
             });
-      // Forward-invalidate from the first step the change reaches: the JIT
-      // recalc reads each entry's `dirty` flag (not the live items), and would
-      // otherwise skip every step as clean and keep the stale geometry.  A step
-      // is reached when it names a changed variable (or one computed from it),
-      // or when re-solving rewrote it (a sketch).  Nothing earlier can see the
-      // change.
-      const reached = [
-        firstEntryNaming(
-          rewritten,
-          changedVariableNames(state.variables, variables),
-        ),
-        firstChangedIndex(state.history, rewritten),
-      ].filter((i) => i >= 0);
-      const from = reached.length ? Math.min(...reached) : -1;
-      const newHistory = dirtyEntriesFrom(
+      // Flag the steps the change reaches: the JIT recalc reads each entry's
+      // `dirty` flag (not the live items), and would otherwise skip every step
+      // as clean and keep the stale geometry.  A step is reached when it names
+      // a changed variable (or one computed from it), when re-solving rewrote
+      // it (a sketch), or when it builds on one of those.
+      const { history: newHistory, reached } = dirtyReached(
+        state.history,
         rewritten,
-        from < 0 ? Infinity : from,
+        {
+          roots: entriesNaming(
+            rewritten,
+            changedVariableNames(state.variables, variables),
+          ),
+        },
       );
       saveTimeline(newHistory, state.activeHistoryId);
       return {
         ...withUndo(state),
         variables,
         dimensionConflicts,
-        items: markCsgDirtyFrom(updatedItems, newHistory, from),
+        items: markCsgDirtyReached(updatedItems, newHistory, reached),
         history: withOrphanFlags(newHistory),
         ...(anyFailed
           ? {

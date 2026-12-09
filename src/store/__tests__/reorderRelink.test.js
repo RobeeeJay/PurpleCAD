@@ -1,5 +1,5 @@
 // Reordering timeline steps must re-bind the frozen source chain to the NEW
-// order and forward-invalidate — the reorder-timeline-fail regression.  Moving a
+// order and flag the steps it reaches — the reorder-timeline-fail regression.  Moving a
 // chamfer before an emboss used to keep the chamfer's frozen source = the
 // EMBOSSED body (so the chamfer step still showed the emboss) and the emboss
 // then re-stamped on top of it (doubled relief): the steps were chained to the
@@ -83,8 +83,38 @@ describe("reorderHistory relinks frozen sources to the new order", () => {
     const embossSrc = h[2].instruction.patches.regenerator.source;
     expect(embossSrc.regenerator?.kind).toBe("chamfer");
 
-    // Forward invalidation from the first affected index: both moved-span
-    // entries rebuild; the create stays clean.
+    // Both moved steps build on the box and now read it from a different
+    // step, so both rebuild; the create stays clean.
     expect(h.map((e) => !!e.dirty)).toEqual([false, true, true]);
+  });
+});
+
+describe("a reorder rebuilds only the steps it reaches", () => {
+  it("moving a chamfer past an emboss on another body neither relinks nor flags anything", () => {
+    const other = { ...box, id: 6, name: "Box 2" };
+    const twoBoxes = [
+      { id: "h1", instruction: { type: "create", item: box } },
+      { id: "h1b", instruction: { type: "create", item: other } },
+      history()[1],
+      {
+        id: "h3",
+        instruction: {
+          type: "modify",
+          itemId: 6,
+          patches: csgPatches("chamfer", other, { amount: 0.1 }),
+        },
+      },
+    ];
+    const s = makeStore();
+    s.setState({ history: twoBoxes, items: replayUpTo(twoBoxes, 3) });
+    s.getState().reorderHistory("h3", "h2");
+    const h = s.getState().history;
+    expect(h.map((e) => e.id)).toEqual(["h1", "h1b", "h3", "h2"]);
+    // The two steps share no body, so each builds on exactly what it did
+    // before: the sources stay as they were and the recalc has nothing to do.
+    // The old rule relinked the chamfer and rebuilt both.
+    expect(h[2].instruction).toBe(twoBoxes[3].instruction);
+    expect(h[3].instruction).toBe(twoBoxes[2].instruction);
+    expect(h.map((e) => !!e.dirty)).toEqual([false, false, false, false]);
   });
 });

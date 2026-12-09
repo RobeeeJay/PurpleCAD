@@ -2,7 +2,7 @@
 
 Change the depth of one extrude near the top of a timeline, and the recalc rebuilds every geometry step after it. That includes the chamfer on a completely different body, the texture on the lid, and the Split of an imported STL that took four seconds the first time and takes four seconds again. Not one of those steps reads the extrude you changed. Reordering is worse: drag a step one place up past a step it has nothing to do with, and everything after it rebuilds, although the two could have swapped without anything changing at all.
 
-This note asks whether the timeline could rebuild only the steps an edit actually reaches. It's done by following the dependencies each step already names, a per-entry dependency graph. It measures what that would save on real documents and checks the rule against a real recalc. It ends with a recommendation. Nothing here is implemented yet.
+This note asks whether the timeline could rebuild only the steps an edit actually reaches. It's done by following the dependencies each step already names, a per-entry dependency graph. It measures what that would save on real documents and checks the rule against a real recalc. The recommendation at the end has since been built; [What Was Built](#what-was-built) says how, and what the guard test found on the way.
 
 ## How It Works Today
 
@@ -106,16 +106,94 @@ A resolution change still marks everything. That's a different kind of invalidat
 
 ## Recommendation
 
-Do it, starting with reorders and deletes, where it saves most (57% of steps, and nearly half of all adjacent swaps rebuild nothing). Then edits. Concretely:
-
-1. One pure helper beside `dirtyEntriesFrom` in internals.js, `dirtyDependents(history, roots, vars)`, with the reads/writes extraction above. It needs no stored graph. Deriving it is one pass over the instructions, and storing it would be one more thing to keep in step with the history.
-2. Swap it in at the call sites listed under How It Works Today. Reorder and delete use the input-signature comparison, since they have no single root.
-3. Before it ships, a vitest that does what the probe did, for every document in `test-files/` and a representative set of edits (sketch moves, a parameter edit per op kind, adjacent swaps, deletes): recalc incrementally under the new rule, recalc everything with force, and require identical results. That test is the guard against an implicit read nobody knew about. It is slow, so it belongs with the other heavy OCC tests.
+Do it, starting with reorders and deletes, where it saves most (57% of steps, and nearly half of all adjacent swaps rebuild nothing). Then edits. Concretely: one pure helper beside `dirtyEntriesFrom`, deriving the graph from the instructions on each change instead of storing it; swap it in at the call sites listed under How It Works Today, with reorder and delete using the input signatures; and, before it ships, a vitest that edits real documents, recalcs incrementally under the new rule, recalcs everything with force, and requires identical results.
 
 Single-body parts, which are most of what the e2e suite builds, will not get faster. If those are the documents that feel slow, this is the wrong lever, and the time is in the ops themselves.
 
+## What Was Built
+
+The rule lives in `src/store/timelineDeps.js`, in its own file rather than beside `dirtyEntriesFrom`, because internals.js would have gone past the 900-line ceiling. It does one thing for every kind of change: `reachedEntries(prev, next, roots)` compares the history before a change with the history after it. It matches steps by entry id, so a moved step is still the same step. A step is reached when:
+
+- its instruction is new or was rewritten;
+- an id it reads was last written, before it, by a step that is reached;
+- an id it reads was last written by a different step than before (the input signature, which is what makes reorders, inserts and deletes work without a root of their own);
+- it is one of the `roots`, which is how a variable change passes in the steps naming it.
+
+`dirtyReached` flags the reached steps, and every call site that used to dirty "from index N on" now calls it: the sketch and extrude edits through `invalidateEdit`, the timeline Edits through `commitEntryEdit` (which now takes the history from before the edit, so a step the caller rewrote beside the edited one, like a plane's sketches, counts), reorder, delete, the inserts, and variables. Undo and redo mark stale only the bodies of the steps that differ.
+
+Two details matter more than they look:
+
+- **Instructions are compared, not entries.** `withOrphanFlags` copies every entry on every store write, so entry identity carries no information. Instruction identity does: an untouched step keeps its instruction object. It is also what lets the reads be cached per instruction in a `WeakMap`, so an edit walks only the steps it rewrote.
+- **A reorder relinks only when it crosses a step on the same body.** `relinkSourceChain` rewrites every later op's source on the moved step's body, and a rewritten step is reached, so relinking unconditionally made even an independent swap rebuild the moved chamfer and everything after it. If the moved step crosses no other step that writes its body, the body's chain is the same in both orders and the relink is skipped.
+
+The guard test is `src/three/__tests__/dependencyRecalc.test.js`. For five documents in `test-files/` (circle-sketch-move, the three Pi 3 case files, var-change-fail) it makes every change of a few kinds, 84 changes in all: move each sketch, scale each chamfer, shell and push/pull parameter, delete each modify step, scale each variable, and make each adjacent swap a user could make. After each change it runs the normal recalc, then a forced one, and every step must come out of both the same: the same mesh, triangle for triangle in the same order, the same position, and failed or not alike. It takes about 40 s, and `dependencyRecalcBridge.test.js` runs it again through the app's OCC code (below). To check that it can fail, I broke the rule twice: dropping `sketchId` from the reads failed all five documents, and dropping the variable roots failed var-change-fail on its `Height` step.
+
+The guard as first committed compared only the steps the rule skipped, and that was a finding rather than a choice. Comparing every step failed, and it failed in the same places under the old every-later-step rule:
+
+- After a push/pull edit in circle-sketch-move, the incremental recalc put the step 0.03 units from where a forced one did.
+- After deleting the Pi 3 lid's first fillet, it put the shell on that body 2.3 units below where Recalculate put it, and the steps after it followed.
+
+This section used to say that was "the incremental recalc's own behaviour", and leave it there. It was a bug, and Recalculate was the one that was right. The shell hollows the body it's given, so its bounds should be the union's, and after the forced recalc they are, to the thousandth (y 0.98 to 1.98, z −5.682 to 5.390). Both steps had kept a position that no longer placed them. A chained op stores the position it was placed at and, on a rebuild, shifts it by however far its source's anchor moved. After a relink, the source is a different object in a different frame: the shell's source went from the fillet, centred on its bounding box, to the union, anchored on its first prism, and the "movement" between them was a frame difference of 2.3 units. A new push/pull distance changes the result's own bounding box, which the stored position was measured on. A forced recalc happened to get both right, because it re-anchors any step whose input it has just rebuilt. Now `relinkSourceChain` and the parameter edits set `regenerator.reanchor`, the orchestrator places a flagged step from scratch the way the forced pass does, and the guard checks where every rebuilt step sits. Turning the flag off in the orchestrator fails four of the five documents with exactly the two differences above, plus the fillet and the union built on the misplaced shell.
+
+The one run of the old rule that compared every step showed one more, on the counterbore lid's last cut after a fillet edit. The new rule doesn't rebuild that step, and the old rule is gone, so it wasn't chased.
+
+Measured over the same 84 changes. Every run gave the same counts: two runs per document under each rule, except var-change-fail under the old rule, which ran once. The re-anchoring changes no counts.
+
+| Document | Changes | Steps rebuilt, old rule | Steps rebuilt, by dependency | Forced recalc |
+|---|---|---|---|---|
+| circle-sketch-move | 8 | 21 | 15 | 38 |
+| pi3-lid-shell | 20 | 82 | 17 | 158 |
+| pi3-base-fillet | 23 | 124 | 30 | 226 |
+| pi3-lid-counterbore | 27 | 158 | 36 | 293 |
+| var-change-fail | 6 | 17 | 17 | 18 |
+| **Total** | **84** | **402** | **115** | **733** |
+
+That's 71% fewer steps rebuilt over those changes, against the 32% (edits) to 57% (swaps) the static analysis predicted over 37 documents. The difference is the choice of documents: these five were picked because they're fast and the rule skips steps in them. var-change-fail is one body built step by step, and saves nothing, as predicted.
+
+### Why the Shell Came Out Differently Every Time
+
+For a while a rebuilt step's mesh couldn't be compared with the forced recalc's, which I found by trying. With the counterbore lid's first fillet made smaller, the guard failed on the lid's last fillet, and failed the other way round on the next run: the normal recalc gave 3975 floats where the forced one gave 3978, then the reverse, then the union after it differed instead. Repeating the forced recalc six times on that same state, in one process with nothing changed in between, built the fillet two ways and the union three ways, and every version had the same bounds to 0.0001. Before the edit the same document rebuilt identically every time. So OCC builds some bodies slightly differently from one run to the next.
+
+This note said the cause was "not yet found", and then that it "fits OCC ordering its internal maps by memory address, but that isn't proven". It is now measured, and fixed.
+
+OCC 8 hashes a shape by the address of its `TShape` (`std::hash<TopoDS_Shape>` in `TopoDS_Shape.hxx`), so walking a map of shapes visits them in an order set by where they happen to sit in memory, and the offset code (`BRepOffset_MakeOffset`) walks such maps. The shell is the one op that shows it:
+
+- Recording every OCC call of a counterbore-lid recalc through the bridge and replaying each four times, on fresh copies of its input read from the same BREP text, gave byte-identical results for all 94 extrudes, 166 transforms, 19 Booleans, 11 tessellations and 5 fillets. Only the 2 shells differed. Push/pull and the emboss path (circle-sketch-move, emboss-shift) were identical too, and so was a draft on a holed block.
+- Shelling one input object over and over gave the same result every time; shelling fresh copies of it didn't. So what changed was the input's addresses, not its content or its order.
+- The fillets downstream depend only on their input's order: the same BREP text always filleted the same way, but the four runs' differently ordered shells gave the lid's fillet three different meshes, 3825 or 3831 floats.
+
+So `MakeShell` (`occ_modify.cc`) now lists each result shell's faces in a fixed order, by centroid and then area, before storing it: the same faces sharing the same edges, only in a different sequence. Sorting the captured shells that way gave the fillet one result from all four. The BREP still differs in one thing, which of an edge's two faces its continuity record names first, which OCC reads both ways round and which changed nothing measured. After the change, six forced recalcs of the counterbore lid with its first fillet at 0.8 built every step identically, triangle for triangle, under occOps and through the bridge; before it, three steps varied on both paths (the shell six ways in six, the fillet after it two or three ways, the union after that two). That is why the guard compares every step's mesh again. Without the sort it fails on all three Pi 3 documents, on the rebuilt shell and the union after it, and `shell.test.js` builds a stepped block eight times and fails with five to eight different shells.
+
+### Moving a Body Partway Along the Timeline
+
+A drag made while viewing an earlier step inserts a transform step there (or rewrites the one a previous drag inserted), and `recordTransformHistory` flagged nothing after it, under either rule. An earlier version of this note said `dirtyReached` would handle it in one line, and that nobody had measured whether re-anchoring already covered it. Measuring showed it was worse than an unflagged step. A move inserted before a body's first op was lost at the tip even after Recalculate: the op's frozen source and its stored position both predate the move, so the op put the body back where it had been. Before a later op the forced recalc did follow the move (it refreshes that op's source from the step before), and the incremental one rebuilt nothing. So the transform needs what a deleted step gets: the later ops on the body relinked to the moved body, and `dirtyReached` to flag them and whatever reads the body. Both the insert and the rewrite do that now.
+
+The test, in the same file, drags each op's body 0.2 and then 0.17 just before the op, so the second drag rewrites the first's step. The op's result must sit exactly 0.37 further along x than in the file as loaded, and the incremental and forced recalcs must agree on every step. Without the change the result doesn't move at all; with the rewrite left out, it moves only 0.2.
+
+### The Lid Fillet That Wasn't Off
+
+An earlier version of this section said the saved fillet on the Pi 3 lid sits 0.136 units off the lid, that Recalculate reproduces it, and that the test therefore had to measure from a drag of nothing. That was wrong. Every number behind it came from vitest, which runs the OCC operations in `occOps.js`, while the app runs the separate implementation in `electron/occ-bridge.cjs`. Run through the bridge, every step of all three Pi 3 files stays on its body, through Recalculate and through an edit of each fillet. The two implementations disagreed about combined bodies (Booleans, fused and cut extrudes) in two ways, and each was wrong in one of them.
+
+- **The anchor.** A combined body is rebuilt in world space and brought back to its own frame by the point its mesh was made at, `regenerator.originalCenter`. occOps did that. The bridge subtracted the body's position instead and never read `originalCenter` at all. In these files the two are 0.136 units apart with no move between them: the recalc used to move the position and leave `originalCenter` behind, until `regenerateItems.js` kept them together. So occOps built the lids' fillets and shells 0.136 units off, and the app didn't. But the bridge was wrong too, because a position is the anchor plus any move. A move made before the first op on a combined body was put back by that op, in the app, with the fix above in place: the move test passed under vitest and failed through the bridge.
+- **The outline.** occOps builds each prism of a fused body from the sketch's current outline, but placed it by the centroid of the outline stored in the recipe. The app hands the bridge the current outline baked in, so both agree there. On the Pi 3 base, whose stored outline was stale, occOps put the cut 0.136 units off. The same distance twice made the two look like one bug.
+
+Now the bridge brings combined bodies back by `originalCenter`, as occOps does; `occClient` bakes the current outlines into the arguments on the in-process path as well as the bridge's; and loading repairs the anchors the old recalc left behind (`backfillCombinedAnchors` in `store/internals.js`). That last one needs no version stamp, because every step that builds a combined body makes it with the two equal, and moves are steps of their own. A building step that has them apart was left behind, so every copy of that body, the frozen sources of later ops included, is centred on its own position. That's exactly where the app put it before, so nothing on screen moves. Other bodies keep their anchors, which is what carries a move made before an op on them.
+
+Measured on circle-sketch-move and the three Pi 3 files, a forced recalc's world bounds for every step: the changed bridge matches the old bridge on every step, and so does occOps, which differed from it in nine steps before. `recalcPathsAgree.test.js` now makes that comparison on every run, with var-change-fail added: it recalculates each document through occOps, resets the modules, and recalculates it through the bridge. Without the in-process bake it fails on the Pi 3 base's cut and the union after it. `combinedAnchor.test.js` runs the move test and a load check through the bridge, using a small shim (`bridgeShim.js`) that points `occClient` at it. Restoring the old bridge fails the move test on the first op of each combined body (the result doesn't move); turning the repair off fails the load check on the lids' fillets and shells, at 0.136. The 84-change guard runs through the bridge as well (`dependencyRecalcBridge.test.js`), with the same counts. It costs another 40 s, and with the old bridge it fails on the moved bodies.
+
+### Why the Two Paths Meshed Differently
+
+With the placements agreeing, the meshes still didn't. Of the 37 steps in the five documents that build a mesh, 34 came out with the same bounds under occOps and through the bridge but different triangles. Some had the very same vertices joined into other triangles, and three, near the end of the Pi 3 base and the counterbore lid, had a few vertices more or fewer: 860 against 857, 934 against 930 and 1285 against 1273.
+
+Logging every call into the addon at full precision on both paths, for a forced recalc of circle-sketch-move, gave the same 69 calls in the same order with the same arguments, except for the positions handed to `transformShape`, which differed by at most 3e-14. Those come from `buildBrushTransform`, which places an extrude by its outline's centroid turned by the sketch's rotation. The bridge turns it with a rotation matrix (`applyEulerXYZ`); csgUtils turned it with THREE's `applyEuler`, which goes through a quaternion and rounds differently. That alone is enough: OCC's mesher picks different triangles for bodies placed 3e-14 apart.
+
+csgUtils now turns it with the bridge's arithmetic. occOps already had that function for mapping sketch points, so it moved into csgUtils and both use the one copy. The call logs then match apart from shape ids, and every step of all five documents builds the same mesh on both paths, every coordinate and every index in the same order. `recalcPathsAgree.test.js` checks the meshes now as well as the placements, and with THREE's `applyEuler` put back it fails on those 34 steps.
+
+An earlier draft of this section, never committed, said circle-sketch-move's first union was "39502 floats under occOps and 39769 through the bridge". Those were the lengths of the coordinates written out as text, not counts of floats; the union is 558 vertices on both paths.
+
 ## Future Work
 
+- **Other ops built on OCC's offset code.** The shell is the only one found to vary, but only the ops in five test documents and a few synthetic bodies were replayed. An op that does vary would show up as the guard failing on its rebuilt step.
 - **The quarter-hour steps.** Steps that normally take seconds took up to 940 s in one of two runs, eight times across five documents. That swamps anything a smarter invalidation saves, and it's the same unexplained swing `timeline-walk` shows. It deserves its own investigation before anyone tunes the recalc on timings.
 - **Remembering results by signature.** With input signatures in place, a step's solid could be cached under its signature rather than its entry id. Undo, redo and setting a value back would then find the old result instead of rebuilding it. That's a bigger change to `solidCache.js` and isn't needed for the rule itself.
 - **The queen and the rook under vitest.** Until their revolve rebuilds there, documents with a revolve on the axis can't be in the guard test above.

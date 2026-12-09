@@ -14,6 +14,7 @@ import { packHistory } from "./geometryPack.js";
 import { pruneNestedSourceGeometry } from "../three/textureDisplace.js";
 import { backfillSplitRecipes } from "../three/splitRecipe.js";
 import { backfillLoopShapes } from "../three/profileBackfill.js";
+import { reachedEntries } from "./timelineDeps.js";
 
 // ---------------------------------------------------------------------------
 // Instruction application
@@ -78,9 +79,9 @@ export const maxItemId = (history) => {
 // Each history entry owns its cache validity via a single `dirty` flag:
 // `dirty === true` means the geometry this entry produced is stale for the
 // current state/precision and must be recomputed before the entry's result is
-// shown or fed to a later entry.  These pure helpers set the flag following the
-// spec's forward-invalidation rules; the JIT evaluator clears it when it
-// recomputes the entry.
+// shown or fed to a later entry.  An edit sets it on the steps it reaches
+// (dirtyReached, below); a new Resolution on every step.  The JIT evaluator
+// clears it when it recomputes the entry.
 
 // Mark every entry from index `from` (inclusive) onward dirty.  Returns the same
 // array when nothing changed so callers can skip a store update.
@@ -148,7 +149,12 @@ export const replayUpTo = (history, upToIndex) => {
 // removed chamfer).  Walking the surviving history and re-pointing each source
 // at the live upstream state splices the deleted layer out of the whole chain
 // (nested sources included, since each source is rebuilt from the corrected
-// earlier state).  Marks the re-pointed steps dirty so the recalc rebuilds them.
+// earlier state).  Marks the re-pointed steps dirty so the recalc rebuilds them,
+// and `reanchor` so it places them afresh: an op's stored position was
+// measured against its OLD source, and a relinked source can sit in another
+// frame (a union anchored on its first prism where a fillet was centred on its
+// bounding box), so shifting by how far the source "moved" shifts by the frame
+// difference.
 export const relinkSourceChain = (history, itemId, fromIndex = 0) => {
   let acc = null; // the item's accumulated state as we walk
   let changed = false;
@@ -177,7 +183,12 @@ export const relinkSourceChain = (history, itemId, fromIndex = 0) => {
         const regen = patches.regenerator;
         const newPatches = {
           ...patches,
-          regenerator: { ...regen, source: acc, regeneratedAt: "dirty" },
+          regenerator: {
+            ...regen,
+            source: acc,
+            regeneratedAt: "dirty",
+            reanchor: true,
+          },
         };
         acc = Object.assign({}, acc, newPatches);
         changed = true;
@@ -211,19 +222,20 @@ export const relinkAfterEntryEdit = (history, entryId) => {
 };
 
 // Commit an entry edit: relink downstream frozen sources (so a later op rebuilds
-// against the edited result) and mark every LATER entry dirty (forward
-// invalidation).  The edited entry itself is NOT flagged — its own payload
-// decides: a full-payload update (updateEmbossEntry, retargetPushPullEntry, …)
-// carries freshly-computed geometry + regeneratedAt, so recomputing it would
-// re-run the exact op Confirm just ran; a param-only edit (updateChamferParams,
-// …) stamps regeneratedAt:"dirty" + clears geometryData, which already fails
-// entryCacheValid and recomputes.  Flagging the entry regardless (the old
-// behaviour) doubled every edit/retarget's OCC work.
-export const commitEntryEdit = (history, entryId) => {
-  const relinked = relinkAfterEntryEdit(history, entryId);
-  const idx = relinked.findIndex((h) => h.id === entryId);
-  return idx < 0 ? relinked : dirtyEntriesFrom(relinked, idx + 1);
-};
+// against the edited result) and flag every step the edit reaches, from the
+// history before it (`prevHistory`), so a step the caller rewrote beside the
+// edited one counts too.  The edited entry itself is NOT flagged — its own
+// payload decides: a full-payload update (updateEmbossEntry,
+// retargetPushPullEntry, …) carries freshly-computed geometry + regeneratedAt,
+// so recomputing it would re-run the exact op Confirm just ran; a param-only
+// edit (updateChamferParams, …) stamps regeneratedAt:"dirty" + clears
+// geometryData, which already fails entryCacheValid and recomputes.  Flagging
+// the entry regardless (the old behaviour) doubled every edit/retarget's OCC
+// work.
+export const commitEntryEdit = (prevHistory, history, entryId) =>
+  dirtyReached(prevHistory, relinkAfterEntryEdit(history, entryId), {
+    keepClean: [entryId],
+  }).history;
 
 // The set of hidden item ids a freshly-inserted entry should start from —
 // inherited from the entry it's being inserted after.
@@ -347,6 +359,86 @@ export const backfillEmbossFrames = (history) =>
         };
   });
 
+const COMBINED_KINDS = new Set(["boolean", "extrudeUnion", "extrudeCut"]);
+const ANCHOR_SKIP = new Set([
+  "geometryData",
+  "polygon2D",
+  "holes",
+  "curves2D",
+  "shapes",
+  "constraints",
+  "contours",
+  "contourCurves",
+  "brep",
+  "stamp",
+]);
+const anchorGap = (o) => {
+  const c = o?.regenerator?.originalCenter;
+  const p = o?.position;
+  if (!COMBINED_KINDS.has(o?.regenerator?.kind) || !c || !p) return 0;
+  return Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z);
+};
+
+// `node` with every copy of a body in `stale` centred on its own position.
+const recentreCopies = (node, stale, ownId) => {
+  if (Array.isArray(node)) {
+    const out = node.map((n) => recentreCopies(n, stale));
+    return out.some((n, i) => n !== node[i]) ? out : node;
+  }
+  if (!node || typeof node !== "object") return node;
+  let out = node;
+  for (const [k, v] of Object.entries(node)) {
+    if (ANCHOR_SKIP.has(k) || !v || typeof v !== "object") continue;
+    const m = recentreCopies(v, stale);
+    if (m === v) continue;
+    if (out === node) out = { ...node };
+    out[k] = m;
+  }
+  if (!stale.has(ownId ?? node.id) || anchorGap(out) === 0) return out;
+  const { x, y, z } = out.position;
+  return {
+    ...out,
+    regenerator: { ...out.regenerator, originalCenter: { x, y, z } },
+  };
+};
+
+// Documents saved before the recalc kept a combined body's `originalCenter`
+// on its anchor (regenerateItems.js) can hold one left behind, 0.136 units on
+// the Pi 3 lid.  The bridge used to ignore it and localise by the position,
+// so a stale one never showed; now both OCC implementations honour it, and
+// it would move every op built on such a body.  Every step that BUILDS a
+// combined body is made with the two equal, and moves are separate steps, so
+// a building step that has them apart was left behind: all copies of that
+// body, the frozen sources of later ops included, are centred on their
+// position -- exactly where the app put them before.  Other bodies keep
+// theirs, which is what carries a move made before an op on them.
+export const backfillCombinedAnchors = (history) => {
+  const stale = new Set();
+  for (const e of history) {
+    const inst = e.instruction;
+    if (inst?.type === "create" && anchorGap(inst.item) > 1e-6)
+      stale.add(inst.item.id);
+    if (inst?.type === "createGroup")
+      for (const i of inst.items || [])
+        if (anchorGap(i) > 1e-6) stale.add(i.id);
+    if (inst?.type === "modify" && anchorGap(inst.patches) > 1e-6)
+      stale.add(inst.itemId);
+  }
+  if (stale.size === 0) return history;
+  return history.map((e) => {
+    const inst = e.instruction;
+    if (!inst) return e;
+    const next =
+      inst.type === "modify" && inst.patches
+        ? (() => {
+            const patches = recentreCopies(inst.patches, stale, inst.itemId);
+            return patches === inst.patches ? inst : { ...inst, patches };
+          })()
+        : recentreCopies(inst, stale);
+    return next === inst ? e : { ...e, instruction: next };
+  });
+};
+
 // One-time migration for documents saved before texture commits pruned their
 // frozen sources: stacked displacement maps nested every prior step's DENSE
 // mesh inside the next source (O(k²) copies — a 300 MB document / renderer
@@ -386,7 +478,9 @@ export const loadTimeline = () => {
         ...parsed,
         history: pruneTextureSourceChains(
           backfillLoopShapes(
-            backfillSplitRecipes(backfillEmbossFrames(parsed.history)),
+            backfillSplitRecipes(
+              backfillEmbossFrames(backfillCombinedAnchors(parsed.history)),
+            ),
           ),
         ),
       };
@@ -483,20 +577,10 @@ export const markCsgDirty = (items, ids = null) => {
   return changed ? out : items;
 };
 
-// The earliest entry an edit rewrote, comparing the history before and after
-// it (an untouched entry keeps its identity); -1 if none changed.  Nothing
-// earlier can depend on what an edit rewrote -- a step only references what
-// came before it -- so this is where invalidation starts.
-export const firstChangedIndex = (prev, next) => {
-  const n = Math.min(prev.length, next.length);
-  for (let i = 0; i < n; i++) if (prev[i] !== next[i]) return i;
-  return prev.length === next.length ? -1 : n;
-};
-
-// The bodies the entries from `from` onward build or reshape.
-const bodiesBuiltFrom = (history, from) => {
+// The bodies the steps at the indices in `reached` build or reshape.
+const bodiesBuiltBy = (history, reached) => {
   const ids = new Set();
-  for (let i = Math.max(0, from); i < history.length; i++) {
+  for (const i of reached) {
     const inst = history[i].instruction;
     if (inst?.type === "create" && inst.item) ids.add(inst.item.id);
     else if (inst?.type === "createGroup")
@@ -506,20 +590,33 @@ const bodiesBuiltFrom = (history, from) => {
   return ids;
 };
 
-// Mark stale only the live bodies an edit at step `from` can reach.
-export const markCsgDirtyFrom = (items, history, from) =>
-  from < 0 ? items : markCsgDirty(items, bodiesBuiltFrom(history, from));
+// Mark stale only the live bodies the steps in `reached` build.
+export const markCsgDirtyReached = (items, history, reached) =>
+  reached.size ? markCsgDirty(items, bodiesBuiltBy(history, reached)) : items;
 
-// Invalidate what an edit can affect, and nothing else: from the first entry
-// it rewrote, flag the entries for the recalc and mark the bodies they build
-// stale.  An edit to the last step rebuilds that step alone -- it used to
-// mark every entry and body, so editing the last extrude re-sewed the import
-// and re-ran every boolean before it.
+// Flag for the recalc the steps a change from `prev` to `next` reaches
+// (timelineDeps.js): a step rewritten, inserted or moved, and every later step
+// that builds on one of those -- not every step after the first change, which
+// rebuilt a chamfer on another body as readily as one on this.  `roots` are
+// indices reached whatever their contents; `keepClean` names entries that
+// already carry fresh geometry (a step a tool has just built), which still
+// count as changed for the steps after them.
+export const dirtyReached = (prev, next, { roots, keepClean = [] } = {}) => {
+  const reached = reachedEntries(prev, next, roots);
+  let changed = false;
+  const history = next.map((e, i) => {
+    if (!reached.has(i) || e.dirty || keepClean.includes(e.id)) return e;
+    changed = true;
+    return { ...e, dirty: true };
+  });
+  return { history: changed ? history : next, reached };
+};
+
+// Invalidate what an edit can affect, and nothing else: flag the steps it
+// reaches for the recalc and mark the bodies they build stale.
 export const invalidateEdit = (prevHistory, newHistory, items) => {
-  const from = firstChangedIndex(prevHistory, newHistory);
-  if (from < 0) return { history: newHistory, items };
-  const history = dirtyEntriesFrom(newHistory, from);
-  return { history, items: markCsgDirtyFrom(items, history, from) };
+  const { history, reached } = dirtyReached(prevHistory, newHistory);
+  return { history, items: markCsgDirtyReached(items, history, reached) };
 };
 
 // Viewport + snap preferences (the Settings dialog).  `fov` is the perspective

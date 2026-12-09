@@ -1,4 +1,3 @@
-import * as THREE from "three";
 import {
   polyContainsPoint,
   polyCentroid,
@@ -12,6 +11,48 @@ import {
   regionsForProfile,
   withWinding,
 } from "./sceneObjects/closedLoops.js";
+
+// A vector turned by XYZ Euler angles (THREE's 'XYZ' order), with
+// occ-bridge.cjs's arithmetic to the last bit.  THREE's applyEuler goes through
+// a quaternion and rounds differently, by up to 3e-14, and OCC's mesher
+// settles ties on less than that: placed that way, the same body triangulated
+// differently under vitest and in the app.
+export function applyEulerXYZ(vx, vy, vz, rx, ry, rz) {
+  const a = Math.cos(rx),
+    b = Math.sin(rx),
+    c = Math.cos(ry),
+    d = Math.sin(ry),
+    e = Math.cos(rz),
+    f = Math.sin(rz);
+  const ae = a * e,
+    af = a * f,
+    be = b * e,
+    bf = b * f;
+  return {
+    x: c * e * vx + -c * f * vy + d * vz,
+    y: (af + be * d) * vx + (ae - bf * d) * vy + -b * c * vz,
+    z: (bf - ae * d) * vx + (be + af * d) * vy + a * c * vz,
+  };
+}
+
+// Its inverse (the transpose): a world vector back into the rotated frame.
+export function applyInverseEulerXYZ(vx, vy, vz, rx, ry, rz) {
+  const a = Math.cos(rx),
+    b = Math.sin(rx),
+    c = Math.cos(ry),
+    d = Math.sin(ry),
+    e = Math.cos(rz),
+    f = Math.sin(rz);
+  const ae = a * e,
+    af = a * f,
+    be = b * e,
+    bf = b * f;
+  return {
+    x: c * e * vx + (af + be * d) * vy + (bf - ae * d) * vz,
+    y: -c * f * vx + (ae - bf * d) * vy + (be + af * d) * vz,
+    z: d * vx + -b * c * vy + a * c * vz,
+  };
+}
 
 // World-space transform for placing a CSG input.  Extruded items keep
 // their original centroid-offset behaviour so the solid sits on the sketch
@@ -32,8 +73,7 @@ export function buildBrushTransform(item) {
     // is UNSCALED: the renderer adds it via mesh.position, which mesh.scale does
     // not touch (only the geometry scales, about this centroid).
     const c = polyAreaCentroid(poly);
-    const offset = new THREE.Vector3(c.x, c.y, 0);
-    offset.applyEuler(new THREE.Euler(r.x || 0, r.y || 0, r.z || 0));
+    const offset = applyEulerXYZ(c.x, c.y, 0, r.x || 0, r.y || 0, r.z || 0);
     const base = item.position || { x: 0, y: 0, z: 0 };
     return {
       position: {
@@ -71,13 +111,7 @@ export function chamferCenterOffset(regenerator, item) {
     return { x: 0, y: 0, z: 0 };
   }
   const rot = regenerator.source.rotation || { x: 0, y: 0, z: 0 };
-  const v = new THREE.Vector3(dx, dy, dz);
-  const q = new THREE.Quaternion().setFromEuler(
-    new THREE.Euler(rot.x || 0, rot.y || 0, rot.z || 0),
-  );
-  q.invert();
-  v.applyQuaternion(q);
-  return { x: v.x, y: v.y, z: v.z };
+  return applyInverseEulerXYZ(dx, dy, dz, rot.x || 0, rot.y || 0, rot.z || 0);
 }
 
 // The regions among some of a sketch's shapes alone, numbered as in the whole

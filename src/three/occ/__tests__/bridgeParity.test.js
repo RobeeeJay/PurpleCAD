@@ -15,6 +15,7 @@ import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
 import { ops } from "../../occOps.js";
 import { buildEmbossStamp } from "../../embossGeometry.js";
+import { applyEulerXYZ, buildBrushTransform } from "../../csgUtils.js";
 import { budget } from "../../../testBudget.js";
 
 const bridge = createRequire(import.meta.url)(
@@ -583,6 +584,112 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
       printPrecision: 0.1,
     });
   }, 30000);
+
+  // An op's body is drawn centred on its own bounds, and its regenerator's
+  // centerOffset says how far that is from the op's result.  Bodies made
+  // before the field was stored (May 2026) don't have it: occOps works it out
+  // from where the body sits against its source, and the app's bridge rebuilt
+  // them shifted by the whole offset, so the next op on one missed it.
+  it("a body saved without its centerOffset rebuilds where it is drawn", async () => {
+    const turned = { x: 0.3, y: Math.PI / 5, z: 0.1 };
+    const box = cube(41, {
+      position: { x: 2, y: 1, z: -0.5 },
+      rotation: turned,
+    });
+    const prism = {
+      id: 42,
+      type: "extrude",
+      depth: 1.5,
+      position: { x: -1, y: 0.5, z: 2 },
+      rotation: turned,
+      scale: S,
+      profile: {
+        polygon2D: [
+          { x: 0, y: 0 },
+          { x: 2, y: 0 },
+          { x: 2, y: 1 },
+          { x: 0, y: 1 },
+        ],
+        holes: [],
+      },
+    };
+    // Each grows or shrinks its body unevenly, so its offset isn't zero.
+    const cases = [
+      ["pushpull", "pushPullFaces", box, { subGeo: topFaceSel, distance: 0.5 }],
+      [
+        "draft",
+        "draftItem",
+        box,
+        {
+          neutral: { nx: 0, ny: 1, nz: 0, cx: 0, cy: 1, cz: 0 },
+          faces: [{ nx: 1, ny: 0, nz: 0, cx: 1, cy: 0, cz: 0 }],
+          angleDeg: 12,
+          flip: false,
+        },
+      ],
+      [
+        "chamfer",
+        "chamferOrFilletItem",
+        prism,
+        {
+          subGeo: {
+            edges: [],
+            faces: [{ nx: 0, ny: 0, nz: 1, cx: 0, cy: 0, cz: 1.5 }],
+          },
+          amount: 0.2,
+          segments: 1,
+        },
+      ],
+    ];
+    const report = [];
+    for (const [kind, op, source, params] of cases) {
+      const made = await ops[op]({
+        source,
+        ...params,
+        allItems: [source],
+        printPrecision: 0.1,
+      });
+      const c = made.centerOffset;
+      expect(Math.hypot(c.cx, c.cy, c.cz), `${kind}'s offset`).toBeGreaterThan(
+        0.1,
+      );
+      // Placed as the app places it: at the source's brush position plus the
+      // offset turned into the source's frame.
+      const brush = buildBrushTransform(source).position;
+      const t = applyEulerXYZ(c.cx, c.cy, c.cz, turned.x, turned.y, turned.z);
+      const body = {
+        id: 50,
+        type: "csg",
+        position: { x: brush.x + t.x, y: brush.y + t.y, z: brush.z + t.z },
+        rotation: turned,
+        scale: S,
+        geometryData: made.geometryData,
+        regenerator: {
+          kind,
+          source,
+          ...params,
+          ...(made.resolvedSubGeo && { subGeo: made.resolvedSubGeo }),
+        },
+      };
+      const drawn = summarize(made.geometryData).bbox;
+      for (const [path, impl] of [
+        ["occOps", ops],
+        ["the bridge", bridge],
+      ]) {
+        const args = { source: body, allItems: [source, body] };
+        const got = await impl.tessellateItem(
+          JSON.parse(JSON.stringify({ ...args, printPrecision: 0.1 })),
+        );
+        const built = summarize(got.geometryData).bbox;
+        // 1e-5: summarize rounds to six places.
+        if (built.some((v, k) => Math.abs(v - drawn[k]) > 1e-5))
+          report.push(
+            `${kind} through ${path}: rebuilt over ${built}, drawn over ${drawn}`,
+          );
+      }
+    }
+    expect(report, report.join("\n")).toEqual([]);
+  }, 60000);
 
   it("split (both halves)", async () => {
     const c = cube(13);

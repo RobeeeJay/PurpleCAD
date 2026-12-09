@@ -9,6 +9,8 @@ const _require = createRequire(import.meta.url);
 const occ = _require("../../native/occ-addon/build/Release/occ_addon.node");
 
 import {
+  applyEulerXYZ,
+  applyInverseEulerXYZ,
   buildBrushTransform,
   chamferCenterOffset,
   extrudeWithLivePolygon,
@@ -180,46 +182,6 @@ function profileLoopsForOcc(profile, poly, holes) {
 }
 
 // ── Pipe sweep helpers ────────────────────────────────────────────────────
-
-// XYZ-Euler rotation of a vector (matches THREE.applyEuler('XYZ') and the
-// Electron bridge), used to map a sketch's 2D points onto its world plane.
-function applyEulerXYZ(vx, vy, vz, rx, ry, rz) {
-  const a = Math.cos(rx),
-    b = Math.sin(rx),
-    c = Math.cos(ry),
-    d = Math.sin(ry),
-    e = Math.cos(rz),
-    f = Math.sin(rz);
-  const ae = a * e,
-    af = a * f,
-    be = b * e,
-    bf = b * f;
-  return {
-    x: c * e * vx + -c * f * vy + d * vz,
-    y: (af + be * d) * vx + (ae - bf * d) * vy + -b * c * vz,
-    z: (bf - ae * d) * vx + (be + af * d) * vy + a * c * vz,
-  };
-}
-
-// Inverse (transpose) of the XYZ-Euler rotation applyEulerXYZ applies — maps a
-// world vector back into a sketch's local frame.
-function applyInverseEulerXYZ(vx, vy, vz, rx, ry, rz) {
-  const a = Math.cos(rx),
-    b = Math.sin(rx),
-    c = Math.cos(ry),
-    d = Math.sin(ry),
-    e = Math.cos(rz),
-    f = Math.sin(rz);
-  const ae = a * e,
-    af = a * f,
-    be = b * e,
-    bf = b * f;
-  return {
-    x: c * e * vx + (af + be * d) * vy + (bf - ae * d) * vz,
-    y: -c * f * vx + (ae - bf * d) * vy + (be + af * d) * vz,
-    z: d * vx + -b * c * vy + a * c * vz,
-  };
-}
 
 function sketchPointToWorld(sketch, x, y) {
   const r = sketch.rotation || { x: 0, y: 0, z: 0 };

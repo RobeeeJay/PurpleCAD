@@ -12,6 +12,7 @@ import {
   setNextHistoryId,
   loadMaterialSettings,
   backfillEmbossFrames,
+  backfillCombinedAnchors,
   pruneTextureSourceChains,
 } from "./internals.js";
 import { DEFAULT_MATERIAL } from "../three/materialPresets.js";
@@ -42,7 +43,9 @@ function projectStatePatch() {
   };
   const history = pruneTextureSourceChains(
     backfillLoopShapes(
-      backfillSplitRecipes(backfillEmbossFrames(timeline.history)),
+      backfillSplitRecipes(
+        backfillEmbossFrames(backfillCombinedAnchors(timeline.history)),
+      ),
     ),
   );
   const activeHistoryId = timeline.activeHistoryId ?? null;
