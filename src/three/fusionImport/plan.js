@@ -23,6 +23,7 @@ import {
 import { rotateShapeGeometry } from "../sketchCircularPattern.js";
 import { mirrorShapeGeometry } from "../sketchMirror.js";
 import {
+  OFF_PLANE,
   bevelSteps,
   combineStep,
   copyStep,
@@ -78,7 +79,18 @@ function sketchShapes(sketch, report) {
   const turns = [];
   const mirrored = new Set();
   let deviation = 0;
+  // A PurpleCAD sketch is flat; a Fusion sketch can hold curves off its
+  // plane (the fridge clip's Plugs lies wholly in a plane square to its own,
+  // and Plug base has layers 1.5 and 8 mm below its circles).  Flattened,
+  // they landed on the curves beside them, and no region matched the
+  // extrude of those circles.  So they're left out, and said so.
+  const off = [];
   sketch.curves.forEach((c, i) => {
+    const z = depthOff(c);
+    if (z > OFF_PLANE) {
+      off.push(z);
+      return;
+    }
     const built = curveShapes(c, report, sketch.name);
     if (!built) return;
     const n = shapes.length;
@@ -121,6 +133,10 @@ function sketchShapes(sketch, report) {
     } else for (const e of built.ends) at(e.pt, n + e.offset, e.key);
     shapes.push(...own.shapes);
   });
+  if (off.length)
+    report.push(
+      `${sketch.name}: ${off.length === 1 ? "a curve lies" : `${off.length} curves lie`} off the sketch's plane, as far as ${Number((Math.max(...off) * 10).toPrecision(3))} mm, and a PurpleCAD sketch is flat, so ${off.length === 1 ? "it was" : "they were"} left out`,
+    );
   // Fusion's polygon constraint keeps its lines a regular polygon about a
   // centre point.  PurpleCAD has no such constraint, but a construction
   // circle with every corner held on it and the sides held equal keeps the
@@ -166,7 +182,12 @@ function sketchShapes(sketch, report) {
       if (v?.entityToken) held.add(v.entityToken);
   }
   for (const p of (sketch.points ?? []).slice(1)) {
-    if (owned.has(p.token) || index.points.has(p.token) || !held.has(p.token))
+    if (
+      owned.has(p.token) ||
+      index.points.has(p.token) ||
+      !held.has(p.token) ||
+      Math.abs(p.xyz[2]) > OFF_PLANE
+    )
       continue;
     at(p, shapes.length, "p");
     shapes.push({ type: "point", x: p.xyz[0], y: p.xyz[1] });
@@ -492,6 +513,15 @@ function nearestEnd(own, base, xyz) {
     }
   });
   return best.at;
+}
+
+// How far a curve strays from its sketch's plane: its points' and its
+// spline poles' largest |z|.
+function depthOff(c) {
+  return Math.max(
+    ...curvePoints(c).map((p) => Math.abs(p.xyz[2] ?? 0)),
+    ...(c.nurbs?.controlPoints ?? []).map((q) => Math.abs(q[2] ?? 0)),
+  );
 }
 
 // Every Fusion point that belongs to a curve.

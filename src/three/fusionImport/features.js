@@ -37,6 +37,12 @@ function length(param) {
 // adsk.fusion.FeatureOperations
 const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
 
+// How far off its sketch's plane a Fusion point may sit and still be on it:
+// 0.1 um.  A PurpleCAD sketch is flat, and the planner leaves out curves
+// further off than this, so a profile there has no region to be.
+export const OFF_PLANE = 1e-5;
+const offPlane = (profile) => Math.abs(profile.centroid?.[2] ?? 0) > OFF_PLANE;
+
 // How far a flat face parallel to a sketch lies along the sketch's normal
 // (scene units), or null with a reason.
 function faceAlong(face, sketchTransform, what) {
@@ -132,6 +138,8 @@ export function extrudeStep(
   );
   if (other)
     return skip(`it extrudes a ${kind(other.type)} rather than profiles`);
+  if (profiles.some(offPlane))
+    return skip("its profile lies off its sketch's plane");
   const texts = textItems.map((t) => findText(t, sketchTexts));
   if (texts.includes(null))
     return skip("its text isn't in any sketch the dump has");
@@ -241,6 +249,8 @@ export function loftStep(entry, bodies, report) {
       );
     if (new Set(profiles.map((p) => p.sketch)).size !== 1)
       return skip("a section's profiles are not all from one sketch");
+    if (profiles.some(offPlane))
+      return skip("a section lies off its sketch's plane");
     const area = profiles.reduce((a, p) => a + p.area, 0);
     planned.push({
       sketch: profiles[0].sketch,
