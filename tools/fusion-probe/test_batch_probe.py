@@ -58,9 +58,15 @@ class Coll:
 
 
 class File:
+    # fails: False, True (the probe raises) or "crash" (Fusion dies).
     def __init__(self, name, ext="f3d", fails=False):
         self.name, self.fileExtension, self.fails = name, ext, fails
         self.id = "urn:" + name
+        self.versionNumber = 3
+
+
+class Crash(BaseException):
+    """Fusion dying mid-probe: nothing after it runs, not even except blocks."""
 
 
 class Folder:
@@ -138,6 +144,8 @@ class UI:
 
 def fake_probe():
     def probe(app, doc, design, json_path):
+        if design.fails == "crash":
+            raise Crash()
         if design.fails:
             raise RuntimeError("Fusion refused\nsecond line")
         data = {"document": doc.name, "step": "x.step"}
@@ -150,8 +158,8 @@ def fake_probe():
     )
 
 
-def run_batch(projects, active, answer, documents=None, progress=None):
-    out = tempfile.mkdtemp()
+def run_batch(projects, active, answer, documents=None, progress=None, out=None):
+    out = out or tempfile.mkdtemp()
     hub = types.SimpleNamespace(name="Hub", dataProjects=Coll(projects))
     app = types.SimpleNamespace(
         data=types.SimpleNamespace(activeHub=hub, activeProject=active),
@@ -176,6 +184,11 @@ def run_batch(projects, active, answer, documents=None, progress=None):
     return written, report, app, ui
 
 
+def read(out, name):
+    with open(os.path.join(out, name)) as f:
+        return f.read()
+
+
 def project(name, root):
     return types.SimpleNamespace(name=name, rootFolder=root)
 
@@ -197,6 +210,7 @@ class BatchProbe(unittest.TestCase):
                 os.path.join("Home", "Parts", "Bolt v3-probe.json"),
                 os.path.join("Home", "Parts", "Clips", "Clip v3-probe.json"),
                 os.path.join("Home", "Top v3-probe.json"),
+                "batch-probe.log",
                 "batch-probe.txt",
             ],
             written,
@@ -215,6 +229,7 @@ class BatchProbe(unittest.TestCase):
             [
                 os.path.join("A", "One v3-probe.json"),
                 os.path.join("B", "Two v3-probe.json"),
+                "batch-probe.log",
                 "batch-probe.txt",
             ],
             written,
@@ -230,7 +245,7 @@ class BatchProbe(unittest.TestCase):
         self.assertIn(os.path.join("Home", "Mine v3-probe.json"), written)
         self.assertIsNone(open_doc.closed, "the user's open design was closed")
         self.assertEqual([d.name for d in app.documents.opened], ["Other v3"])
-        self.assertIn("Already open, so left open:\nHome/Mine", report, report)
+        self.assertIn("Already open, so left open:\nHome/Mine v3", report, report)
 
     def test_a_failing_design_is_reported_and_the_rest_still_run(self):
         home = project(
@@ -238,10 +253,10 @@ class BatchProbe(unittest.TestCase):
         )
         written, report, app, ui = run_batch([home], home, Results.DialogNo)
         self.assertIn(os.path.join("Home", "Last v3-probe.json"), written)
-        self.assertIn("Failed (1):\nHome/Bad: Fusion refused", report, report)
+        self.assertIn("Failed (1):\nHome/Bad v3: Fusion refused", report, report)
         bad = [d for d in app.documents.opened if d.name == "Bad v3"][0]
         self.assertEqual(bad.closed, "discarded", "a failed design stayed open")
-        self.assertIn("1 failed.", ui.messages[-1], ui.messages[-1])
+        self.assertIn("1 failed,", ui.messages[-1], ui.messages[-1])
 
     def test_names_a_file_system_refuses_are_made_safe_and_same_names_kept_apart(self):
         home = project(
@@ -255,6 +270,7 @@ class BatchProbe(unittest.TestCase):
                 os.path.join("Home_ 2", "Same v3 (2)-probe.json"),
                 os.path.join("Home_ 2", "Same v3-probe.json"),
                 os.path.join("Home_ 2", "a_b", "x v3-probe.json"),
+                "batch-probe.log",
                 "batch-probe.txt",
             ],
             written,
@@ -266,10 +282,55 @@ class BatchProbe(unittest.TestCase):
             [home], home, Results.DialogNo, progress=Progress(stop_after=1)
         )
         self.assertEqual(
-            written, [os.path.join("Home", "One v3-probe.json"), "batch-probe.txt"]
+            written,
+            [
+                os.path.join("Home", "One v3-probe.json"),
+                "batch-probe.log",
+                "batch-probe.txt",
+            ],
         )
         self.assertTrue(report.startswith("Stopped after 1 of 3 designs."), report)
         self.assertIn("you stopped it", ui.messages[-1], ui.messages[-1])
+
+    def test_a_second_run_into_the_same_folder_carries_on_where_the_first_stopped(self):
+        files = [File("One"), File("Bad", fails=True), File("Two"), File("Three")]
+        home = project("Home", Folder("root", files))
+        _, _, _, _ = run_batch(
+            [home], home, Results.DialogNo, progress=Progress(stop_after=2)
+        )
+        out = CORE.app.userInterface.out
+        written, report, app, _ = run_batch([home], home, Results.DialogNo, out=out)
+        # One is on disk already, so it isn't opened again; Bad only failed,
+        # so it is worth another go.
+        opened = [d.name for d in app.documents.opened]
+        self.assertEqual(opened, ["Bad v3", "Two v3", "Three v3"], opened)
+        self.assertIn("Already probed into this folder (1):\nHome/One v3", report, report)
+        self.assertIn(os.path.join("Home", "Three v3-probe.json"), written)
+
+    def test_a_design_fusion_died_on_is_logged_and_not_tried_again(self):
+        files = [File("One"), File("Boom", fails="crash"), File("Two")]
+        home = project("Home", Folder("root", files))
+        out = tempfile.mkdtemp()
+        with self.assertRaises(Crash):
+            run_batch([home], home, Results.DialogNo, out=out)
+        # The log is all a crash leaves behind, so it must already say what
+        # was written and which design was in hand.
+        log = read(out, "batch-probe.log").splitlines()
+        self.assertEqual(
+            [line.split("\t")[:2] for line in log],
+            [
+                ["started", os.path.join("Home", "One v3-probe.json")],
+                ["written", os.path.join("Home", "One v3-probe.json")],
+                ["started", os.path.join("Home", "Boom v3-probe.json")],
+            ],
+            log,
+        )
+        written, report, app, ui = run_batch([home], home, Results.DialogNo, out=out)
+        opened = [d.name for d in app.documents.opened]
+        self.assertEqual(opened, ["Two v3"], opened)
+        self.assertIn("Fusion crashed probing them before (1)", report, report)
+        self.assertIn("batch-probe.log to try them again:\nHome/Boom v3", report, report)
+        self.assertIn("1 skipped for crashing Fusion", ui.messages[-1], ui.messages[-1])
 
     def test_the_probe_never_reads_what_makes_a_derive_load_its_source(self):
         probe = batch.load_probe()

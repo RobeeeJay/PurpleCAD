@@ -45,6 +45,7 @@ The Data Panel's folders come across as folders under the one you picked, starti
 
 ```
 <the folder you picked>/
+  batch-probe.log
   batch-probe.txt
   Home/
     Parts/
@@ -57,11 +58,22 @@ The names are Fusion's own, version and all, the same as the one-design probe wr
 
 Each design is opened, probed and closed WITHOUT saving, so the marker moves the probe makes never reach your files. A design you already had open is probed where it is and left open, since closing it unsaved would throw away whatever you'd changed in it. Like the one-design probe, it may then offer to save when you close it, and there's still nothing to save. A design that fails doesn't stop the run. `batch-probe.txt` lists what was written, what failed and why, and what was left open.
 
+Fusion itself can still go down part way, and a crash takes the script with it. So every design gets a line in `batch-probe.log` as it starts and another when it's written or fails, each one on disk before the next step begins. The first version kept its list in memory and wrote it at the end, which meant the first real run, crashed by Fusion part way through a hub, left a folder of dumps and no record of which designs it had reached.
+
+Run it again into the same folder and it carries on from where it stopped:
+
+- A design whose `-probe.json` is already there is skipped without being opened. The name is worked out from the Data Panel (`<name> v<version>`) before opening, so this also works for dumps written before the log existed. A newer version of a design has a new name, so it gets probed afresh.
+- A design the log shows as started and never finished is skipped too, and listed in `batch-probe.txt` as one Fusion crashed on. Trying it again would most likely crash Fusion again. If you want another go (after updating Fusion, say), delete its lines from `batch-probe.log`.
+- A design that only failed is tried again, since the reason may have been passing.
+
+The crash in that first run was Fusion's, but the probe set it off: reading a Derive feature's `excludedEntities` makes Fusion load the design it derives from, and on one design that segfaulted inside Fusion (`DcExternalDerivedFeature::loadSourceComponent`), which no Python `try` can catch. Other Derive features read fine, so it's something about that design or its source, perhaps that the source had to be downloaded first. The probe now leaves `excludedEntities`, `sourceDesign` and `sourceEntities` alone on a Derive feature, since all three load the source and the importer uses none of them. It still records the feature's name, which says what it was derived from.
+
 Some things it can't help with:
 
 - **It's slow.** Every design is downloaded before it opens, then the probe rolls the timeline through it as usual.
 - **A dialog stops it.** If a design opens with a question, a missing reference for example, the run waits until you answer it. A script can catch an error but not a dialog.
-- **It hasn't been run in Fusion yet.** Its tests (`tools/fusion-probe/test_batch_probe.py`, run by `npm test`) drive it against a stand-in for Fusion's API: which designs it finds, where each one goes, what it opens and closes. Whether the real API behaves like the stand-in is only known from a real run, so read `batch-probe.txt` after the first one.
+- **Its crash handling has only been tested against a stand-in.** The first real run was the old version, the one that kept no log. Its tests (`tools/fusion-probe/test_batch_probe.py`, run by `npm test`) drive it against a stand-in for Fusion's API: which designs it finds, where each one goes, what it opens and closes, and what a second run does after a stop or a crash. Whether Fusion behaves like the stand-in is only known from a real run, so read `batch-probe.txt` afterwards.
+- **A design that crashes Fusion some other way will still crash it.** The Derive fix covers the one crash seen so far. The log means you lose that design and not the run.
 
 The same goes for the one-design probe if you work from the repo: add `tools/fusion-probe/PurpleCADProbe` to Fusion directly, and it can't fall behind.
 

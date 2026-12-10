@@ -9,8 +9,13 @@ The Data Panel's folders are kept: a design in the folder Parts/Clips of the
 project Home is written to <chosen folder>/Home/Parts/Clips/<name>-probe.json,
 with its STEP beside it.  Each design is opened, probed and closed without
 saving.  One that was already open is probed where it is and left open, so
-nothing unsaved in it is lost.  A list of what was written and what failed
-goes to batch-probe.txt in the chosen folder.
+nothing unsaved in it is lost.
+
+Every design is logged to batch-probe.log in the chosen folder as it goes, so
+the record survives Fusion crashing part way.  Run it again into the same
+folder and it carries on: a design whose probe is already there is skipped,
+and so is one that Fusion died on last time.  A summary of the run goes to
+batch-probe.txt.
 """
 import importlib.util
 import os
@@ -93,17 +98,67 @@ def unused_path(folder, name, taken):
     return path
 
 
-def probe_all(app, probe, todo, out, progress):
-    """Probe each design: (written, failed, left open, how many were tried)."""
-    written, failed, left_open = [], [], []
+def plan(todo, out):
+    """(label, data file, probe path) for each design, named before opening.
+
+    The name is the document's, "<name> v<version>", worked out from the data
+    file so that a design already probed can be skipped without opening it.
+    """
     taken = set()
-    for k, (path, data_file) in enumerate(todo):
+    planned = []
+    for path, data_file in todo:
+        name = "{} v{}".format(data_file.name, data_file.versionNumber)
+        json_path = unused_path(os.path.join(out, *path), name, taken)
+        planned.append(("/".join(path + [name]), data_file, json_path))
+    return planned
+
+
+LOG = "batch-probe.log"
+
+
+def read_log(out):
+    """The last state the log records for each probe path, by relative path."""
+    last = {}
+    try:
+        with open(os.path.join(out, LOG)) as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) >= 2:
+                    last[parts[1]] = parts[0]
+    except FileNotFoundError:
+        pass
+    return last
+
+
+def log(out, state, rel, detail=""):
+    # Opened and closed per line: a line written before Fusion crashes is
+    # already with the OS, which is all a later run needs.
+    with open(os.path.join(out, LOG), "a") as f:
+        f.write("{}\t{}\t{}\n".format(state, rel, detail))
+
+
+def probe_all(app, probe, planned, out, progress):
+    """Probe each planned design; returns the run's outcome as lists by kind."""
+    done = {k: [] for k in ("written", "failed", "crashed", "skipped", "left_open")}
+    done["tried"] = len(planned)
+    earlier = read_log(out)
+    for k, (where, data_file, json_path) in enumerate(planned):
         if progress.wasCancelled:
-            return written, failed, left_open, k
-        where = "/".join(path + [data_file.name])
-        progress.message = "{} ({} of {})".format(where, k + 1, len(todo))
+            done["tried"] = k
+            break
+        rel = os.path.relpath(json_path, out)
+        # A probe started and never finished: Fusion died on this design.
+        # Trying it again would most likely take Fusion down again.
+        if earlier.get(rel) == "started":
+            done["crashed"].append(where)
+            continue
+        if os.path.exists(json_path):
+            done["skipped"].append(where)
+            continue
+        progress.message = "{} ({} of {})".format(where, k + 1, len(planned))
         progress.progressValue = k
         adsk.doEvents()
+        log(out, "started", rel)
         doc, opened = None, False
         try:
             doc, opened = open_design(app, data_file)
@@ -112,23 +167,24 @@ def probe_all(app, probe, todo, out, progress):
             )
             if not design:
                 raise RuntimeError("no design in this document")
-            folder = os.path.join(out, *path)
-            os.makedirs(folder, exist_ok=True)
-            json_path = unused_path(folder, doc.name, taken)
+            os.makedirs(os.path.dirname(json_path), exist_ok=True)
             data = probe.probe(app, doc, design, json_path)
-            note = "" if "step" in data else " (no STEP: {})".format(
+            note = "" if "step" in data else "no STEP: {}".format(
                 data.get("stepError")
             )
-            written.append(os.path.relpath(json_path, out) + note)
+            log(out, "written", rel, note)
+            done["written"].append(rel + (" ({})".format(note) if note else ""))
             if not opened:
-                left_open.append(where)
+                done["left_open"].append(where)
         except Exception as e:
-            failed.append("{}: {}".format(where, probe.short_error(e)))
+            reason = probe.short_error(e)
+            log(out, "failed", rel, reason)
+            done["failed"].append("{}: {}".format(where, reason))
         finally:
             if doc and opened:
                 doc.close(False)
-    progress.progressValue = len(todo)
-    return written, failed, left_open, len(todo)
+    progress.progressValue = len(planned)
+    return done
 
 
 def run(context):
@@ -166,32 +222,51 @@ def run(context):
         if not todo:
             ui.messageBox("No designs found.", TITLE)
             return
+        planned = plan(todo, out)
 
         progress = ui.createProgressDialog()
         progress.cancelButtonText = "Stop"
-        progress.show(TITLE, "Opening designs", 0, len(todo))
-        written, failed, left_open, tried = probe_all(app, probe, todo, out, progress)
+        progress.show(TITLE, "Opening designs", 0, len(planned))
+        done = probe_all(app, probe, planned, out, progress)
         progress.hide()
         progress = None
 
         report = []
-        if tried < len(todo):
-            report += ["Stopped after {} of {} designs.".format(tried, len(todo)), ""]
-        report += ["Written ({}):".format(len(written))] + written
-        report += ["", "Failed ({}):".format(len(failed))] + failed
-        if left_open:
-            report += ["", "Already open, so left open:"] + left_open
-        report_path = os.path.join(out, "batch-probe.txt")
-        with open(report_path, "w") as f:
+        if done["tried"] < len(planned):
+            report += [
+                "Stopped after {} of {} designs.".format(done["tried"], len(planned)),
+                "",
+            ]
+        report += ["Written ({}):".format(len(done["written"]))] + done["written"]
+        report += ["", "Failed ({}):".format(len(done["failed"]))] + done["failed"]
+        if done["crashed"]:
+            report += [
+                "",
+                "Not tried, because Fusion crashed probing them before ({}). "
+                "Delete their lines from {} to try them again:".format(
+                    len(done["crashed"]), LOG
+                ),
+            ] + done["crashed"]
+        if done["skipped"]:
+            report += [
+                "",
+                "Already probed into this folder ({}):".format(len(done["skipped"])),
+            ] + done["skipped"]
+        if done["left_open"]:
+            report += ["", "Already open, so left open:"] + done["left_open"]
+        with open(os.path.join(out, "batch-probe.txt"), "w") as f:
             f.write("\n".join(report) + "\n")
         ui.messageBox(
-            "Probed {} of {} designs into\n{}\n\n{} failed{}. The list is in "
+            "Probed {} of {} designs into\n{}\n\n{} failed, {} were already "
+            "there, {} skipped for crashing Fusion before{}. The list is in "
             "batch-probe.txt there.".format(
-                len(written),
-                len(todo),
+                len(done["written"]),
+                len(planned),
                 out,
-                len(failed),
-                "" if tried == len(todo) else ", and you stopped it",
+                len(done["failed"]),
+                len(done["skipped"]),
+                len(done["crashed"]),
+                "" if done["tried"] == len(planned) else ", and you stopped it",
             ),
             TITLE,
         )
