@@ -377,6 +377,30 @@ class BatchProbe(unittest.TestCase):
         )
         self.assertEqual(set(read_names) - {"name", "entityToken"}, set(), read_names)
 
+    def test_a_direct_modelling_design_is_probed_without_its_parameters(self):
+        probe = batch.load_probe()
+
+        class Direct:
+            designType = 0
+            allComponents = Coll([])
+            rootComponent = types.SimpleNamespace(allOccurrences=Coll([]))
+
+            @property
+            def userParameters(self):
+                raise RuntimeError("3 : this is not a parametric design")
+
+            allParameters = userParameters
+
+        app = types.SimpleNamespace(version="test")
+        doc = types.SimpleNamespace(name="Mesh v1")
+        path = os.path.join(tempfile.mkdtemp(), "Mesh v1-probe.json")
+        data = probe.probe(app, doc, Direct(), path)
+        # Nine designs of a real hub failed whole on this, bodies and STEP
+        # included, because the parameters were read before anything else.
+        self.assertEqual((data["userParameters"], data["allParameters"]), ([], []))
+        self.assertNotIn("timeline", data)
+        self.assertTrue(os.path.exists(path), "no dump written")
+
     def test_loads_the_probe_beside_it_in_the_repo(self):
         probe = batch.load_probe()
         self.assertTrue(callable(probe.probe), "PurpleCADProbe has no probe()")

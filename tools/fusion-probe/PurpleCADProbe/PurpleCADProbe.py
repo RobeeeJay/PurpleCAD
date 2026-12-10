@@ -515,6 +515,9 @@ def up_preference(app):
 
 def probe(app, document, design, json_path):
     """Write the probe of an open design to json_path, its STEP beside it."""
+    # A direct-modelling design has no timeline and no parameters: asking
+    # for either throws "this is not a parametric design".
+    parametric = design.designType == adsk.fusion.DesignTypes.ParametricDesignType
     data = {
         "format": "purplecad-fusion-probe",
         "version": VERSION,
@@ -522,14 +525,17 @@ def probe(app, document, design, json_path):
         "fusionVersion": app.version,
         "document": document.name,
         "designType": design.designType,
-        "userParameters": [param(p) for p in each(design.userParameters)],
-        "allParameters": [param(p) for p in each(design.allParameters)],
+        "userParameters": (
+            [param(p) for p in each(design.userParameters)] if parametric else []
+        ),
+        "allParameters": (
+            [param(p) for p in each(design.allParameters)] if parametric else []
+        ),
         "components": [c.name for c in each(design.allComponents)],
         "occurrences": occurrences(design),
     }
     attempt(data, "upPreference", lambda: up_preference(app))
-    # A direct-modelling design has no timeline to read.
-    if design.designType == adsk.fusion.DesignTypes.ParametricDesignType:
+    if parametric:
         data["timeline"] = timeline(design)
     data["bodies"] = bodies(design)
     step_path = os.path.splitext(json_path)[0] + ".step"

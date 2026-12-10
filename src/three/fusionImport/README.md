@@ -70,6 +70,8 @@ The crash in that first run was Fusion's, but the probe set it off: reading a De
 
 That was only the first of two crashes on the same design, and an earlier version of this section stopped there as if it were the whole story. The second run, with that fix, died on the same design in a different place: counting the milestones of a `DataFile`, inside Fusion's `MilestoneService` (a free of memory that was never allocated). The probe walks every property it can reach, and a Derive feature's `documentReference` led it through the document to the cloud file behind it, its versions, milestones, thumbnail and even a download attempt (`dataObject`). None of that is the design, and all of it is network traffic. So a document, a design reached through a property, and any of the cloud data objects (`DataFile`, `DataFolder`, `Milestones` and so on) are now written as a type and a name and never walked. That covers a referenced occurrence's `documentReference` too, which led the same way.
 
+The same run showed why nine designs had failed in both runs: they're direct-modelling designs, with no timeline. The probe asked for their parameters before anything else, and Fusion answers that with "this is not a parametric design", so the whole design failed, STEP and all. The one-design probe had the same fault. A direct design is now probed with empty parameter lists and no timeline: its components, bodies and STEP. There's nothing in it for the importer to rebuild, so the dump is mostly useful as a record that it was looked at.
+
 Some things it can't help with:
 
 - **It's slow.** Every design is downloaded before it opens, then the probe rolls the timeline through it as usual.
