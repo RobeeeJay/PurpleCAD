@@ -589,7 +589,7 @@ export function fusionDesignName(probe, fileName = "") {
 
 // The probe version this importer was written against: VERSION in
 // tools/fusion-probe/PurpleCADProbe/PurpleCADProbe.py.
-export const PROBE_VERSION = 6;
+export const PROBE_VERSION = 7;
 
 // A first line for the import's alert when the dump isn't from the current
 // probe: an older one can't carry everything (and the notes below may come
@@ -704,6 +704,12 @@ export function planFromProbe(probe, { up } = {}) {
   // Each imported pattern's copies, which are one body here.
   const patterns = new Map();
   for (const entry of probe.timeline ?? []) {
+    // Probes before version 7 didn't write a group's features at all, and
+    // nothing else in the dump says what they were.
+    if (entry.isGroup && (probe.version ?? 0) < 7)
+      report.push(
+        `${entry.name}: the features in this timeline group aren't in the dump, which a probe before version 7 couldn't read`,
+      );
     if (entry.isSuppressed || entry.isGroup) continue;
     const k = kind(entry.entityType);
     const before = new Set(bodies);

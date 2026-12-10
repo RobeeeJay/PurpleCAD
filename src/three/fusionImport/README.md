@@ -17,7 +17,9 @@ The script is in `tools/fusion-probe/PurpleCADProbe/`. Fusion wants a script in 
 
 If you ran a version of the script older than 4, run the current one again on any design with a canvas. Fusion keeps a canvas's picture only as a temporary file while the design is open, so the older dumps point at a file that's probably gone. Version 4 puts the picture inside the `.json` instead, as base64, so the dump grows by the picture's size plus a third: the chess set's 1.09 MB photo adds 1.45 MB.
 
-You don't have to remember which version wrote a dump. When it isn't the current probe (version 6), the import's alert opens with a line saying which version it was, so a step noted as left out further down may only need the probe run again. A dump from a newer probe than this PurpleCAD knows gets a line too, saying to update PurpleCAD if anything looks wrong. The importer reads version 2 onwards and refuses anything older.
+You don't have to remember which version wrote a dump. When it isn't the current probe (version 7), the import's alert opens with a line saying which version it was, so a step noted as left out further down may only need the probe run again. A dump from a newer probe than this PurpleCAD knows gets a line too, saying to update PurpleCAD if anything looks wrong. The importer reads version 2 onwards and refuses anything older.
+
+If a design has a group in its timeline, run version 7 on it. Fusion's timeline lists a collapsed group but nothing inside it, so up to version 6 the probe never wrote a grouped feature at all: 20 of the 201 designs in one hub had a group, and not one of their dumps listed a feature from inside it. Their sketches and bodies were simply missing, and the import went on without them. Version 7 reads each group's own features and writes them after it. That's checked against a stand-in for Fusion's timeline, not in Fusion, so treat it as untested until a grouped design's dump from it imports. An older dump with a group now says so in the alert, one line per group.
 
 You should see a message box like this when it finishes:
 
@@ -28,7 +30,7 @@ Wrote 3 timeline steps (0 unreadable) to
 STEP: Box Set Vertical Stand v4-probe.step
 ```
 
-The script only reads. It never calls anything that changes the design, but it does move the timeline marker: Fusion only reports a feature's inputs, such as the edges a fillet takes, with the marker rolled back to that feature. So it steps the marker to each feature in turn, reads it, and puts the marker back where you left it. Fusion recomputes at each step, so a heavy design takes a while, and it may count the marker moves as a change and offer to save when you close. There's nothing to save.
+The script only reads. It never calls anything that changes the design, but it does move the timeline marker: Fusion only reports a feature's inputs, such as the edges a fillet takes, with the marker rolled back to that feature. So it steps the marker to each feature in turn, reads it, and puts the marker back where you left it. If reading the features in a group opens the group up in the timeline, it closes it again. Fusion recomputes at each step, so a heavy design takes a while, and it may count the marker moves as a change and offer to save when you close. There's nothing to save.
 
 If you keep your dumps in the repo's `fusion-exports/` folder, git ignores them. They're your models, not project files.
 

@@ -20,6 +20,9 @@ lettering is one extrude of 33 profiles, and 8 of its letters went missing.
 Version 6 writes every instance of a pattern too (a cookie cutter's 28 came out
 as 25), and no longer writes the feature an instance belongs to inside it: that
 repeated the whole pattern in every instance, 25 of each 28 kB.
+
+Version 7 writes the features inside a timeline group, after the group.  The
+timeline only lists a collapsed group, so before this they were never written.
 """
 import base64
 import json
@@ -29,7 +32,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 6
+VERSION = 7
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -424,53 +427,90 @@ def canvas_image(canvas):
     )
 
 
+def timeline_entry(o, index):
+    entry = {"index": index}
+    for key in (
+        "name", "isSuppressed", "isGroup", "healthState",
+        "errorOrWarningMessage", "isRolledBack",
+    ):
+        try:
+            entry[key] = getattr(o, key)
+        except Exception:
+            pass
+    try:
+        if o.parentGroup:
+            entry["group"] = o.parentGroup.name
+    except Exception:
+        pass
+    if entry.get("isGroup"):
+        return entry
+    try:
+        e = roll(o, False)
+        if not e:
+            return entry
+        entry["entityType"] = e.objectType
+        if e.objectType == "adsk::fusion::Sketch":
+            entry["entity"] = sketch(e)
+        elif e.objectType == "adsk::fusion::Canvas":
+            entry["entity"] = reflect(e, 0)
+            attempt(entry["entity"], "imageData", lambda: canvas_image(e))
+        else:
+            after = reflect(e, 0)
+            entry["entity"] = after
+            before = reflect(roll(o, True), 0)
+            # Only what differs: the inputs that exist solely before the
+            # feature (edges it consumes, bodies it combines).
+            entry["inputs"] = {
+                k: v for k, v in before.items() if after.get(k) != v
+            }
+    except Exception as e:
+        entry["entityError"] = short_error(e)
+    return entry
+
+
+def in_group(o):
+    try:
+        return bool(o.parentGroup)
+    except Exception:
+        return False
+
+
 def timeline(design):
+    # The timeline lists a collapsed group but not what is in it, so up to
+    # version 6 a group's features were never written: 20 of a hub's 201
+    # designs had a group, and not one dump listed a feature inside it.  Each
+    # group is now followed by its own items, read from the group.  A feature
+    # the timeline lists that is in a group (as it may when the group is
+    # expanded) was written with its group, so it is passed over.
     items = []
     tl = design.timeline
     marker = tl.markerPosition
     try:
         for i in range(tl.count):
             o = tl.item(i)
-            entry = {"index": i}
-            for key in (
-                "name", "isSuppressed", "isGroup", "healthState",
-                "errorOrWarningMessage", "isRolledBack",
-            ):
+            if in_group(o):
+                continue
+            entry = timeline_entry(o, len(items))
+            items.append(entry)
+            if not entry.get("isGroup"):
+                continue
+            group = downcast(o)
+            try:
+                collapsed = group.isCollapsed
+            except Exception:
+                collapsed = None
+            try:
+                for j in range(group.count):
+                    items.append(timeline_entry(group.item(j), len(items)))
+            except Exception as e:
+                entry["groupError"] = short_error(e)
+            finally:
+                # Rolling to a feature inside may open the group up.
                 try:
-                    entry[key] = getattr(o, key)
+                    if collapsed is not None and group.isCollapsed != collapsed:
+                        group.isCollapsed = collapsed
                 except Exception:
                     pass
-            try:
-                if o.parentGroup:
-                    entry["group"] = o.parentGroup.name
-            except Exception:
-                pass
-            if entry.get("isGroup"):
-                items.append(entry)
-                continue
-            try:
-                e = roll(o, False)
-                if not e:
-                    items.append(entry)
-                    continue
-                entry["entityType"] = e.objectType
-                if e.objectType == "adsk::fusion::Sketch":
-                    entry["entity"] = sketch(e)
-                elif e.objectType == "adsk::fusion::Canvas":
-                    entry["entity"] = reflect(e, 0)
-                    attempt(entry["entity"], "imageData", lambda: canvas_image(e))
-                else:
-                    after = reflect(e, 0)
-                    entry["entity"] = after
-                    before = reflect(roll(o, True), 0)
-                    # Only what differs: the inputs that exist solely before the
-                    # feature (edges it consumes, bodies it combines).
-                    entry["inputs"] = {
-                        k: v for k, v in before.items() if after.get(k) != v
-                    }
-            except Exception as e:
-                entry["entityError"] = short_error(e)
-            items.append(entry)
     finally:
         tl.markerPosition = marker
     return items

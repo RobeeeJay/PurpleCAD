@@ -52,6 +52,24 @@ describe("probe version note", () => {
     expect(report.filter((r) => /PurpleCAD probe/.test(r))).toEqual([]);
   });
 
+  // A collapsed group's features were never written before version 7, so an
+  // older dump imported short with nothing in the alert to say so (20 of a
+  // hub's 201 designs had a group).
+  it("says when an older dump leaves out a timeline group's features", () => {
+    const grouped = (version) => {
+      const probe = { ...read("fusion-block-probe.json"), version };
+      probe.timeline = [
+        { name: "Group1", isGroup: true, index: 0 },
+        ...probe.timeline,
+      ];
+      return planFromProbe(probe).report;
+    };
+    const line =
+      "Group1: the features in this timeline group aren't in the dump, which a probe before version 7 couldn't read";
+    expect(grouped(6)).toContain(line);
+    expect(grouped(7)).not.toContain(line);
+  });
+
   // Bumping the probe without the importer would call every new dump newer
   // than PurpleCAD reads.
   it("knows the probe script's own version", () => {

@@ -450,6 +450,81 @@ class BatchProbe(unittest.TestCase):
         self.assertNotIn("timeline", data)
         self.assertTrue(os.path.exists(path), "no dump written")
 
+    def grouped_timeline(self, expanded):
+        # Sketch1, then Group1 holding Sketch2 and Extrude1, then Extrude2.
+        # Collapsed, the timeline lists the group alone; expanded, it may list
+        # its features as well, after it.
+        class Feature:
+            objectType = "adsk::fusion::FakeFeature"
+
+            def __init__(self, name):
+                self.name = name
+
+        class Item:
+            isSuppressed = False
+            isGroup = False
+            parentGroup = None
+
+            def __init__(self, name, timeline):
+                self.name, self.timeline = name, timeline
+                self.entity = Feature(name)
+
+            def rollTo(self, before):
+                self.timeline.markerPosition = ("before " if before else "") + self.name
+                return True
+
+        class Group(Coll):
+            objectType = "adsk::fusion::TimelineGroup"
+            isGroup = True
+            isSuppressed = False
+            parentGroup = None
+
+            def __init__(self, name, items):
+                Coll.__init__(self, items)
+                self.name, self.isCollapsed = name, not expanded
+                for i in items:
+                    i.parentGroup = self
+
+            def item(self, i):
+                # Reading a feature inside opens the group in Fusion's UI.
+                self.isCollapsed = False
+                return Coll.item(self, i)
+
+        class Timeline(Coll):
+            markerPosition = "end"
+
+        tl = Timeline([])
+        inside = [Item("Sketch2", tl), Item("Extrude1", tl)]
+        group = Group("Group1", inside)
+        top = [Item("Sketch1", tl), group]
+        top += inside if expanded else []
+        top += [Item("Extrude2", tl)]
+        Coll.__init__(tl, top)
+        return types.SimpleNamespace(timeline=tl), group
+
+    def test_the_probe_writes_the_features_inside_a_timeline_group(self):
+        probe = batch.load_probe()
+        for expanded in (False, True):
+            design, group = self.grouped_timeline(expanded)
+            items = probe.timeline(design)
+            listed = [(i["name"], i.get("group")) for i in items]
+            # Up to version 6 a collapsed group's features were never written:
+            # not one of the 20 grouped designs in a hub listed any of them.
+            self.assertEqual(
+                listed,
+                [
+                    ("Sketch1", None),
+                    ("Group1", None),
+                    ("Sketch2", "Group1"),
+                    ("Extrude1", "Group1"),
+                    ("Extrude2", None),
+                ],
+                "expanded={}: {}".format(expanded, listed),
+            )
+            self.assertEqual([i["index"] for i in items], list(range(5)))
+            self.assertEqual(design.timeline.markerPosition, "end")
+            self.assertEqual(group.isCollapsed, not expanded)
+
     def test_loads_the_probe_beside_it_in_the_repo(self):
         probe = batch.load_probe()
         self.assertTrue(callable(probe.probe), "PurpleCADProbe has no probe()")
