@@ -44,6 +44,8 @@ SKIP = {
     "appearance", "material", "sketchCurves", "sketchPoints", "sketchTexts",
     "profiles", "geometricConstraints", "sketchDimensions",
     "physicalProperties", "parentFeature",
+    # Computed on every read, not stored; occurrences and mesh bodies have them.
+    "orientedMinimumBoundingBox", "preciseBoundingBox",
 }
 
 # Properties of one kind of object only.  A Derive feature's getters for these
@@ -55,16 +57,22 @@ SKIP_BY_KIND = {
     "DeriveFeature": {"excludedEntities", "sourceDesign", "sourceEntities"},
 }
 
-# Documents and the cloud data behind them: written as a name, never walked.
-# A Derive feature's or a referenced occurrence's documentReference leads to
-# the DataFile, whose milestones, versions and thumbnail are queries to the
-# cloud; counting milestones crashed Fusion inside its MilestoneService.  A
-# Design reached through a property is another design, or this one again.
-OUTSIDE_DESIGN = {
+# Objects written as a name, never walked.
+# Documents and the cloud data behind them: a Derive feature's or a
+# referenced occurrence's documentReference leads to the DataFile, whose
+# milestones, versions and thumbnail are queries to the cloud; counting
+# milestones crashed Fusion inside its MilestoneService.  A Design reached
+# through a property is another design, or this one again.
+# Components: every construction plane and axis points to one, and walking it
+# recomputed its bounding boxes and re-walked its features and occurrences
+# each time -- 195 MB of 328 MB of dumps, and a crash in
+# orientedMinimumBoundingBox.  Bodies and components are listed once at the
+# top level instead.
+NAME_ONLY = {
     "Document", "FusionDocument", "DocumentReference", "DocumentReferences",
     "DataFile", "DataFiles", "DataFolder", "DataFolders", "DataProject",
     "DataProjects", "DataHub", "DataHubs", "DataObject", "DataObjectFuture",
-    "Milestone", "Milestones", "User", "SharedLink", "Design",
+    "Milestone", "Milestones", "User", "SharedLink", "Design", "Component",
 }
 
 VECTORISH = {
@@ -250,7 +258,7 @@ def value(v, depth):
             return repr(v)
     v = downcast(v)
     kind = kind_of(v)
-    if kind in OUTSIDE_DESIGN:
+    if kind in NAME_ONLY:
         return ref(v)
     if kind in VECTORISH:
         return {"type": v.objectType, "array": arr(v)}

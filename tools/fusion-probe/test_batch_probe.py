@@ -352,30 +352,50 @@ class BatchProbe(unittest.TestCase):
         self.assertEqual(read_names, ["isParametric"], read_names)
         self.assertEqual(out["isParametric"], True, out)
 
-    def test_the_probe_writes_a_document_reference_as_a_name_without_walking_into_it(self):
+    def test_the_probe_writes_documents_and_components_as_names_without_walking_them(self):
+        probe = batch.load_probe()
+        # Walking a document reference reached the DataFile's milestones, a
+        # cloud query that crashed Fusion; walking a component recomputed its
+        # bounding boxes for every plane that points to it, and crashed too.
+        for kind, ns in (("DocumentReference", "core"), ("Component", "fusion")):
+            with self.subTest(kind):
+                read_names = []
+
+                class Watched:
+                    # Every attribute asked for is recorded.
+                    def __getattr__(self, name):
+                        read_names.append(name)
+                        raise AttributeError(name)
+
+                target = Watched.__new__(Watched)
+                object.__setattr__(target, "objectType", "adsk::{}::{}".format(ns, kind))
+                Feature = type("Feature", (), {"link": property(lambda self: target)})
+                feature = Feature()
+                feature.objectType = "adsk::fusion::ExtrudeFeature"
+                out = probe.reflect(feature, 0)
+                self.assertEqual(out["link"], {"type": target.objectType}, out)
+                # ref() may ask for a name and token, nothing more.
+                self.assertEqual(
+                    set(read_names) - {"name", "entityToken"}, set(), read_names
+                )
+
+    def test_the_probe_never_reads_bounding_boxes_fusion_computes_on_each_read(self):
         probe = batch.load_probe()
         read_names = []
 
-        class Watched:
-            # Every property read is recorded; none should be.
-            def __getattr__(self, name):
+        def prop(name):
+            def get(self):
                 read_names.append(name)
-                raise AttributeError(name)
+                return 1
 
-        reference = Watched.__new__(Watched)
-        object.__setattr__(reference, "objectType", "adsk::core::DocumentReference")
-        Feature = type(
-            "DeriveFeature", (), {"documentReference": property(lambda self: reference)}
-        )
-        feature = Feature()
-        feature.objectType = "adsk::fusion::DeriveFeature"
-        out = probe.reflect(feature, 0)
-        # Walking it reached the DataFile's milestones, a cloud query that
-        # crashed Fusion.  ref() may ask for a name and token, nothing more.
-        self.assertEqual(
-            out["documentReference"], {"type": "adsk::core::DocumentReference"}, out
-        )
-        self.assertEqual(set(read_names) - {"name", "entityToken"}, set(), read_names)
+            return property(get)
+
+        names = ["isGrounded", "orientedMinimumBoundingBox", "preciseBoundingBox"]
+        Occurrence = type("Occurrence", (), {n: prop(n) for n in names})
+        occurrence = Occurrence()
+        occurrence.objectType = "adsk::fusion::Occurrence"
+        probe.reflect(occurrence, 0)
+        self.assertEqual(read_names, ["isGrounded"], read_names)
 
     def test_a_direct_modelling_design_is_probed_without_its_parameters(self):
         probe = batch.load_probe()
