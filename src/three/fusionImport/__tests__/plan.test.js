@@ -525,6 +525,32 @@ describe("planFromProbe", () => {
     );
   });
 
+  // A sketch can be missing from the dump's timeline: inside a collapsed
+  // timeline group (which probes before version 7 didn't list) or a Base
+  // Feature.  Placing an extrude up to a face on it read the missing
+  // sketch's transform and threw; the extrude, by a distance or to a face,
+  // has nothing to be built on, so it is skipped and says why.
+  it("skips an extrude whose sketch the dump doesn't have, rather than throwing", () => {
+    const probe = read("fusion-plate-probe.json");
+    probe.timeline = probe.timeline.filter((e) => e.name !== "Features");
+    probe.timeline.find((e) => e.name === "Extrude3").entity.extentOne = {
+      type: "adsk::fusion::ToEntityExtentDefinition",
+      entity: {
+        type: "adsk::fusion::BRepFace",
+        surface: "Plane",
+        point: [1, 0.5, 0.9],
+        normal: [0, 0, -1],
+      },
+    };
+    const plan = planFromProbe(probe);
+    for (const name of ["Extrude2", "Extrude3"]) {
+      expect(plan.steps.find((s) => s.name === name)).toBeUndefined();
+      expect(plan.report).toContain(
+        `${name}: not imported yet, because its sketch Features wasn't imported`,
+      );
+    }
+  });
+
   // Fusion can extrude a sketch text object itself.  Its items name no
   // sketch, and the one-sketch check passed them as a single undefined
   // sketch -- the planner then threw on the missing sketch's placement.

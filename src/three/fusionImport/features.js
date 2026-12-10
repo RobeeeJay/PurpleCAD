@@ -153,6 +153,9 @@ export function extrudeStep(
   if (!all.length || sketches.size !== 1)
     return skip("its profiles are not all from one sketch");
   const [sketch] = sketches;
+  // In a Base Feature, or a timeline group an older probe didn't list.
+  if (!sketchTransforms.has(sketch))
+    return skip(`its sketch ${sketch} wasn't imported`);
   const start = startOffset(f, sketchTransforms.get(sketch));
   if (start.reason) return skip(start.reason);
   const depth = extrudeDepth(f, sketchTransforms.get(sketch), start.value);
