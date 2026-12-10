@@ -68,12 +68,14 @@ Run it again into the same folder and it carries on from where it stopped:
 
 The crash in that first run was Fusion's, but the probe set it off: reading a Derive feature's `excludedEntities` makes Fusion load the design it derives from, and on one design that segfaulted inside Fusion (`DcExternalDerivedFeature::loadSourceComponent`), which no Python `try` can catch. Other Derive features read fine, so it's something about that design or its source, perhaps that the source had to be downloaded first. The probe now leaves `excludedEntities`, `sourceDesign` and `sourceEntities` alone on a Derive feature, since all three load the source and the importer uses none of them. It still records the feature's name, which says what it was derived from.
 
+That was only the first of two crashes on the same design, and an earlier version of this section stopped there as if it were the whole story. The second run, with that fix, died on the same design in a different place: counting the milestones of a `DataFile`, inside Fusion's `MilestoneService` (a free of memory that was never allocated). The probe walks every property it can reach, and a Derive feature's `documentReference` led it through the document to the cloud file behind it, its versions, milestones, thumbnail and even a download attempt (`dataObject`). None of that is the design, and all of it is network traffic. So a document, a design reached through a property, and any of the cloud data objects (`DataFile`, `DataFolder`, `Milestones` and so on) are now written as a type and a name and never walked. That covers a referenced occurrence's `documentReference` too, which led the same way.
+
 Some things it can't help with:
 
 - **It's slow.** Every design is downloaded before it opens, then the probe rolls the timeline through it as usual.
 - **A dialog stops it.** If a design opens with a question, a missing reference for example, the run waits until you answer it. A script can catch an error but not a dialog.
 - **Its crash handling has only been tested against a stand-in.** The first real run was the old version, the one that kept no log. Its tests (`tools/fusion-probe/test_batch_probe.py`, run by `npm test`) drive it against a stand-in for Fusion's API: which designs it finds, where each one goes, what it opens and closes, and what a second run does after a stop or a crash. Whether Fusion behaves like the stand-in is only known from a real run, so read `batch-probe.txt` afterwards.
-- **A design that crashes Fusion some other way will still crash it.** The Derive fix covers the one crash seen so far. The log means you lose that design and not the run.
+- **A design that crashes Fusion some other way will still crash it.** The two fixes above cover the two crashes seen so far, both on one design, and the second was only found by running again. The log means you lose that design and not the run.
 
 The same goes for the one-design probe if you work from the repo: add `tools/fusion-probe/PurpleCADProbe` to Fusion directly, and it can't fall behind.
 

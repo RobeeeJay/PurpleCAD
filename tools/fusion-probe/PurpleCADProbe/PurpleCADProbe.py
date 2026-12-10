@@ -55,6 +55,18 @@ SKIP_BY_KIND = {
     "DeriveFeature": {"excludedEntities", "sourceDesign", "sourceEntities"},
 }
 
+# Documents and the cloud data behind them: written as a name, never walked.
+# A Derive feature's or a referenced occurrence's documentReference leads to
+# the DataFile, whose milestones, versions and thumbnail are queries to the
+# cloud; counting milestones crashed Fusion inside its MilestoneService.  A
+# Design reached through a property is another design, or this one again.
+OUTSIDE_DESIGN = {
+    "Document", "FusionDocument", "DocumentReference", "DocumentReferences",
+    "DataFile", "DataFiles", "DataFolder", "DataFolders", "DataProject",
+    "DataProjects", "DataHub", "DataHubs", "DataObject", "DataObjectFuture",
+    "Milestone", "Milestones", "User", "SharedLink", "Design",
+}
+
 VECTORISH = {
     "Point2D", "Point3D", "Vector2D", "Vector3D", "Matrix2D", "Matrix3D",
 }
@@ -238,6 +250,8 @@ def value(v, depth):
             return repr(v)
     v = downcast(v)
     kind = kind_of(v)
+    if kind in OUTSIDE_DESIGN:
+        return ref(v)
     if kind in VECTORISH:
         return {"type": v.objectType, "array": arr(v)}
     if kind.endswith("Parameter"):

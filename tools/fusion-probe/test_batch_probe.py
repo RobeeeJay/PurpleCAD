@@ -352,6 +352,31 @@ class BatchProbe(unittest.TestCase):
         self.assertEqual(read_names, ["isParametric"], read_names)
         self.assertEqual(out["isParametric"], True, out)
 
+    def test_the_probe_writes_a_document_reference_as_a_name_without_walking_into_it(self):
+        probe = batch.load_probe()
+        read_names = []
+
+        class Watched:
+            # Every property read is recorded; none should be.
+            def __getattr__(self, name):
+                read_names.append(name)
+                raise AttributeError(name)
+
+        reference = Watched.__new__(Watched)
+        object.__setattr__(reference, "objectType", "adsk::core::DocumentReference")
+        Feature = type(
+            "DeriveFeature", (), {"documentReference": property(lambda self: reference)}
+        )
+        feature = Feature()
+        feature.objectType = "adsk::fusion::DeriveFeature"
+        out = probe.reflect(feature, 0)
+        # Walking it reached the DataFile's milestones, a cloud query that
+        # crashed Fusion.  ref() may ask for a name and token, nothing more.
+        self.assertEqual(
+            out["documentReference"], {"type": "adsk::core::DocumentReference"}, out
+        )
+        self.assertEqual(set(read_names) - {"name", "entityToken"}, set(), read_names)
+
     def test_loads_the_probe_beside_it_in_the_repo(self):
         probe = batch.load_probe()
         self.assertTrue(callable(probe.probe), "PurpleCADProbe has no probe()")
