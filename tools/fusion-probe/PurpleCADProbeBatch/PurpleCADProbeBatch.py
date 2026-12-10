@@ -14,9 +14,11 @@ nothing unsaved in it is lost.
 Every design is logged to batch-probe.log in the chosen folder as it goes, so
 the record survives Fusion crashing part way.  Run it again into the same
 folder and it carries on: a design whose probe is already there is skipped,
-and so is one that Fusion died on last time.  A summary of the run goes to
+and so is one that Fusion died on last time, unless PurpleCADProbe.py has
+changed since.  A summary of the run goes to
 batch-probe.txt.
 """
+import hashlib
 import importlib.util
 import os
 import re
@@ -116,15 +118,21 @@ def plan(todo, out):
 LOG = "batch-probe.log"
 
 
+def probe_fingerprint():
+    """Which PurpleCADProbe.py a crash happened under."""
+    with open(PROBE, "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()[:12]
+
+
 def read_log(out):
-    """The last state the log records for each probe path, by relative path."""
+    """The last (state, detail) the log records for each relative probe path."""
     last = {}
     try:
         with open(os.path.join(out, LOG)) as f:
             for line in f:
                 parts = line.rstrip("\n").split("\t")
                 if len(parts) >= 2:
-                    last[parts[1]] = parts[0]
+                    last[parts[1]] = (parts[0], parts[2] if len(parts) > 2 else "")
     except FileNotFoundError:
         pass
     return last
@@ -137,7 +145,7 @@ def log(out, state, rel, detail=""):
         f.write("{}\t{}\t{}\n".format(state, rel, detail))
 
 
-def probe_all(app, probe, planned, out, progress):
+def probe_all(app, probe, planned, out, progress, fingerprint):
     """Probe each planned design; returns the run's outcome as lists by kind."""
     done = {k: [] for k in ("written", "failed", "crashed", "skipped", "left_open")}
     done["tried"] = len(planned)
@@ -148,8 +156,9 @@ def probe_all(app, probe, planned, out, progress):
             break
         rel = os.path.relpath(json_path, out)
         # A probe started and never finished: Fusion died on this design.
-        # Trying it again would most likely take Fusion down again.
-        if earlier.get(rel) == "started":
+        # The same probe would most likely take Fusion down again; a changed
+        # one is presumably a fix, so it gets another go.
+        if earlier.get(rel) == ("started", fingerprint):
             done["crashed"].append(where)
             continue
         if os.path.exists(json_path):
@@ -158,7 +167,7 @@ def probe_all(app, probe, planned, out, progress):
         progress.message = "{} ({} of {})".format(where, k + 1, len(planned))
         progress.progressValue = k
         adsk.doEvents()
-        log(out, "started", rel)
+        log(out, "started", rel, fingerprint)
         doc, opened = None, False
         try:
             doc, opened = open_design(app, data_file)
@@ -227,7 +236,7 @@ def run(context):
         progress = ui.createProgressDialog()
         progress.cancelButtonText = "Stop"
         progress.show(TITLE, "Opening designs", 0, len(planned))
-        done = probe_all(app, probe, planned, out, progress)
+        done = probe_all(app, probe, planned, out, progress, probe_fingerprint())
         progress.hide()
         progress = None
 
@@ -242,8 +251,9 @@ def run(context):
         if done["crashed"]:
             report += [
                 "",
-                "Not tried, because Fusion crashed probing them before ({}). "
-                "Delete their lines from {} to try them again:".format(
+                "Not tried, because Fusion crashed probing them with this same "
+                "PurpleCADProbe.py ({}). A changed probe tries them again, or "
+                "delete their lines from {}:".format(
                     len(done["crashed"]), LOG
                 ),
             ] + done["crashed"]

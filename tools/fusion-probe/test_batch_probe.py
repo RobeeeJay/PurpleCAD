@@ -307,7 +307,7 @@ class BatchProbe(unittest.TestCase):
         self.assertIn("Already probed into this folder (1):\nHome/One v3", report, report)
         self.assertIn(os.path.join("Home", "Three v3-probe.json"), written)
 
-    def test_a_design_fusion_died_on_is_logged_and_not_tried_again(self):
+    def test_a_design_fusion_died_on_is_logged_and_not_tried_again_by_the_same_probe(self):
         files = [File("One"), File("Boom", fails="crash"), File("Two")]
         home = project("Home", Folder("root", files))
         out = tempfile.mkdtemp()
@@ -328,9 +328,18 @@ class BatchProbe(unittest.TestCase):
         written, report, app, ui = run_batch([home], home, Results.DialogNo, out=out)
         opened = [d.name for d in app.documents.opened]
         self.assertEqual(opened, ["Two v3"], opened)
-        self.assertIn("Fusion crashed probing them before (1)", report, report)
-        self.assertIn("batch-probe.log to try them again:\nHome/Boom v3", report, report)
+        self.assertIn("with this same PurpleCADProbe.py (1)", report, report)
+        self.assertIn("delete their lines from batch-probe.log:\nHome/Boom v3", report, report)
         self.assertIn("1 skipped for crashing Fusion", ui.messages[-1], ui.messages[-1])
+        # A changed probe is presumably a fix for the crash, so it tries again
+        # without anyone editing the log.
+        real = batch.probe_fingerprint
+        batch.probe_fingerprint = lambda: "changed"
+        try:
+            with self.assertRaises(Crash):
+                run_batch([home], home, Results.DialogNo, out=out)
+        finally:
+            batch.probe_fingerprint = real
 
     def test_the_probe_never_reads_what_makes_a_derive_load_its_source(self):
         probe = batch.load_probe()
