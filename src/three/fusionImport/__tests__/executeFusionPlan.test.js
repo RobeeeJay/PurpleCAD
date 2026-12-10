@@ -326,6 +326,103 @@ describe("executeFusionPlan", () => {
     expect(result.built.map((b) => b.step)).not.toContain("Extrude2");
   }, 60000);
 
+  // Fusion's profile centroid is the centre of the area that is there, so a
+  // bore off to one side pulls it the other way.  Measured on the outline
+  // alone, a 20 x 10 mm plate with an 8 mm bore 5 mm right of centre has its
+  // centroid 1.68 mm from Fusion's, three times the 0.61 mm a match allows,
+  // and the import stopped at the extrude.
+  it("matches a profile with a hole by the centroid of what is left", async () => {
+    useStore.getState().newDocument();
+    const line = (a, b) => ({
+      type: "adsk::fusion::SketchLine",
+      token: `l${a}-${b}`,
+      construction: false,
+      start: { token: `p${a}`, xyz: [...a.split(",").map(Number), 0] },
+      end: { token: `p${b}`, xyz: [...b.split(",").map(Number), 0] },
+    });
+    const bore = { r: 0.4, x: 1.5, y: 0.5 };
+    const boreArea = Math.PI * bore.r ** 2;
+    const area = 2 - boreArea;
+    const centroid = [(2 * 1 - boreArea * bore.x) / area, 0.5, 0];
+    const probe = {
+      format: "purplecad-fusion-probe",
+      version: 5,
+      userParameters: [],
+      timeline: [
+        {
+          name: "Plate",
+          entityType: "adsk::fusion::Sketch",
+          entity: {
+            name: "Plate",
+            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            curves: [
+              line("0,0", "2,0"),
+              line("2,0", "2,1"),
+              line("2,1", "0,1"),
+              line("0,1", "0,0"),
+              {
+                type: "adsk::fusion::SketchCircle",
+                token: "bore",
+                construction: false,
+                center: { token: "pc", xyz: [bore.x, bore.y, 0] },
+                radius: bore.r,
+              },
+            ],
+            constraints: [],
+            dimensions: [],
+          },
+        },
+        {
+          name: "Extrude1",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          entity: {
+            operation: 3,
+            hasTwoExtents: false,
+            isThinExtrude: false,
+            extentOne: {
+              type: "adsk::fusion::DistanceExtentDefinition",
+              distance: { expression: "5 mm", value: 0.5 },
+            },
+            taperAngleOne: { value: 0 },
+            profile: {
+              items: [
+                {
+                  type: "adsk::fusion::Profile",
+                  sketch: "Plate",
+                  area,
+                  centroid,
+                },
+              ],
+            },
+            bodies: {
+              items: [{ type: "adsk::fusion::BRepBody", name: "Plate" }],
+            },
+            startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+          },
+        },
+      ],
+      bodies: [
+        { name: "Plate", volume: area * 0.5, min: [0, 0, 0], max: [2, 1, 0.5] },
+      ],
+    };
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const items = useStore.getState().items;
+    const plate = items.find((i) => i.name === "Plate" && i.type !== "sketch");
+    // Exact, off the solid: the bore must be a hole, not filled or extruded
+    // on its own.
+    const volume = Math.abs(
+      occAddon.shapeVolume(
+        buildItemShapeLocal(plate, items, activePrecision()),
+        1e-6,
+      ),
+    );
+    expect(volume, `volume ${volume} cm3, Fusion's ${area * 0.5}`).toBeCloseTo(
+      area * 0.5,
+      6,
+    );
+  }, 60000);
+
   // A join can work on several bodies at once (participantBodies), and they
   // all end up one body -- the medal's lettering extrude joins the 10k
   // Middle Ring into the spindle that way.  Joining the disc onto both the

@@ -49,6 +49,24 @@ const VOLUME_MATCH = 1e-4;
 const regionArea = (r) =>
   polyArea(r.polygon) - r.holes.reduce((s, h) => s + polyArea(h), 0);
 
+// The centroid of what a region leaves once its holes are out, as Fusion
+// measures a profile's: the outline's alone sat a plate's bore-side centroid
+// 1.68 mm from Fusion's, past the match tolerance.
+function regionCentroid(r) {
+  const c = polyAreaCentroid(r.polygon);
+  let a = polyArea(r.polygon);
+  let x = a * c.x;
+  let y = a * c.y;
+  for (const h of r.holes) {
+    const ha = polyArea(h);
+    const hc = polyAreaCentroid(h);
+    a -= ha;
+    x -= ha * hc.x;
+    y -= ha * hc.y;
+  }
+  return { x: x / a, y: y / a };
+}
+
 function addSketch(step) {
   const s = useStore.getState();
   const id = maxItemId(s.history) + 1;
@@ -92,7 +110,7 @@ function matchRegion(sketch, profile, stepName, within = null) {
     throw new Error(`${stepName}: the sketch has no closed region`);
   const [fx, fy] = profile.centroid;
   const scored = fine.map((r) => {
-    const c = polyAreaCentroid(r.polygon);
+    const c = regionCentroid(r);
     const area = regionArea(r);
     return {
       r,
@@ -116,11 +134,11 @@ function matchRegion(sketch, profile, stepName, within = null) {
   // The extrude takes the region as the document samples it, which is the
   // same region when bounded by the same shapes.
   const key = (r) => JSON.stringify(r.loopShapes);
-  const want = polyAreaCentroid(fits[0].r.polygon);
+  const want = regionCentroid(fits[0].r);
   const same = regionsAt(activePrecision())
     .filter((r) => r.polygon.length >= 3 && key(r) === key(fits[0].r))
     .map((r) => {
-      const c = polyAreaCentroid(r.polygon);
+      const c = regionCentroid(r);
       return { r, d: Math.hypot(c.x - want.x, c.y - want.y) };
     })
     .sort((a, b) => a.d - b.d);
