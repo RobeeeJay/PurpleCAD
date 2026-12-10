@@ -17,7 +17,7 @@ import {
 } from "./placement.js";
 import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
-import { nurbsPoint, nurbsToCubics } from "./nurbs.js";
+import { clampedNurbs, nurbsPoint, nurbsToCubics } from "./nurbs.js";
 import {
   HORIZONTAL,
   VERTICAL,
@@ -312,19 +312,32 @@ function curveShapes(c, report, sketchName) {
     case "SketchFittedSpline":
     case "SketchControlPointSpline":
     case "SketchFixedSpline": {
-      const { cubics, maxDeviation } = nurbsToCubics(c.nurbs, SPLINE_TOLERANCE);
+      const nurbs = clampedNurbs(c.nurbs);
+      if (!nurbs) {
+        report.push(
+          `${sketchName}: a closed ${kind(c.type)} written in a form the importer can't read was left out`,
+        );
+        return null;
+      }
+      const { cubics, maxDeviation } = nurbsToCubics(nurbs, SPLINE_TOLERANCE);
       // The chain's ends sit exactly on the spline's own end points, so it
       // meets the lines there without a gap.
       // A spline's own ends are its chain's; its inner fit points are
       // nowhere in PurpleCAD, so constraints on them are dropped.
       const ends = [];
       if (c.fitPoints) {
+        // A closed spline's fit points don't repeat its start at the end:
+        // its chain ends where it began, and that is one point.
+        const closed = c.nurbs.periodic;
         cubics[0][0] = c.fitPoints[0].xyz;
-        cubics.at(-1)[3] = c.fitPoints.at(-1).xyz;
-        ends.push(
-          { pt: c.fitPoints[0], offset: 0, key: "p0" },
-          { pt: c.fitPoints.at(-1), offset: cubics.length - 1, key: "p3" },
-        );
+        cubics.at(-1)[3] = (closed ? c.fitPoints[0] : c.fitPoints.at(-1)).xyz;
+        ends.push({ pt: c.fitPoints[0], offset: 0, key: "p0" });
+        if (!closed)
+          ends.push({
+            pt: c.fitPoints.at(-1),
+            offset: cubics.length - 1,
+            key: "p3",
+          });
       }
       return {
         type: null, // splines are absent from index.curves
@@ -399,7 +412,7 @@ function copyOf(c, built, source, shapes, move) {
       return { ...plain, ...dashed };
     });
   if (built.type === null) {
-    const off = chainDistance(c.nurbs, moved);
+    const off = chainDistance(clampedNurbs(c.nurbs), moved);
     return off <= 2 * SPLINE_TOLERANCE
       ? { type: null, deviation: off, shapes: moved }
       : null;

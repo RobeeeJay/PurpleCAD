@@ -156,6 +156,78 @@ function ringsProbe(joinOnto = ["Spindle"]) {
   };
 }
 
+// One sketch on XY and one 5 mm extrude of one profile of it into a body
+// named Plate, in the probe's shape.
+const line = (a, b) => ({
+  type: "adsk::fusion::SketchLine",
+  token: `l${a}-${b}`,
+  construction: false,
+  start: { token: `p${a}`, xyz: [...a.split(",").map(Number), 0] },
+  end: { token: `p${b}`, xyz: [...b.split(",").map(Number), 0] },
+});
+
+function plateProbe(curves, area, centroid) {
+  return {
+    format: "purplecad-fusion-probe",
+    version: 5,
+    userParameters: [],
+    timeline: [
+      {
+        name: "Plate",
+        entityType: "adsk::fusion::Sketch",
+        entity: {
+          name: "Plate",
+          transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+          curves,
+          constraints: [],
+          dimensions: [],
+        },
+      },
+      {
+        name: "Extrude1",
+        entityType: "adsk::fusion::ExtrudeFeature",
+        entity: {
+          operation: 3,
+          hasTwoExtents: false,
+          isThinExtrude: false,
+          extentOne: {
+            type: "adsk::fusion::DistanceExtentDefinition",
+            distance: { expression: "5 mm", value: 0.5 },
+          },
+          taperAngleOne: { value: 0 },
+          profile: {
+            items: [
+              {
+                type: "adsk::fusion::Profile",
+                sketch: "Plate",
+                area,
+                centroid,
+              },
+            ],
+          },
+          bodies: {
+            items: [{ type: "adsk::fusion::BRepBody", name: "Plate" }],
+          },
+          startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+        },
+      },
+    ],
+    bodies: [{ name: "Plate", volume: area * 0.5 }],
+  };
+}
+
+// The exact volume of the body Plate, off its rebuilt solid, in cm3.
+function plateVolume() {
+  const items = useStore.getState().items;
+  const plate = items.find((i) => i.name === "Plate" && i.type !== "sketch");
+  return Math.abs(
+    occAddon.shapeVolume(
+      buildItemShapeLocal(plate, items, activePrecision()),
+      1e-6,
+    ),
+  );
+}
+
 describe("executeFusionPlan", () => {
   it("rebuilds a filleted block at Fusion's size and volume", async () => {
     useStore.getState().newDocument();
@@ -333,94 +405,85 @@ describe("executeFusionPlan", () => {
   // and the import stopped at the extrude.
   it("matches a profile with a hole by the centroid of what is left", async () => {
     useStore.getState().newDocument();
-    const line = (a, b) => ({
-      type: "adsk::fusion::SketchLine",
-      token: `l${a}-${b}`,
-      construction: false,
-      start: { token: `p${a}`, xyz: [...a.split(",").map(Number), 0] },
-      end: { token: `p${b}`, xyz: [...b.split(",").map(Number), 0] },
-    });
     const bore = { r: 0.4, x: 1.5, y: 0.5 };
     const boreArea = Math.PI * bore.r ** 2;
     const area = 2 - boreArea;
     const centroid = [(2 * 1 - boreArea * bore.x) / area, 0.5, 0];
-    const probe = {
-      format: "purplecad-fusion-probe",
-      version: 5,
-      userParameters: [],
-      timeline: [
+    const probe = plateProbe(
+      [
+        line("0,0", "2,0"),
+        line("2,0", "2,1"),
+        line("2,1", "0,1"),
+        line("0,1", "0,0"),
         {
-          name: "Plate",
-          entityType: "adsk::fusion::Sketch",
-          entity: {
-            name: "Plate",
-            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
-            curves: [
-              line("0,0", "2,0"),
-              line("2,0", "2,1"),
-              line("2,1", "0,1"),
-              line("0,1", "0,0"),
-              {
-                type: "adsk::fusion::SketchCircle",
-                token: "bore",
-                construction: false,
-                center: { token: "pc", xyz: [bore.x, bore.y, 0] },
-                radius: bore.r,
-              },
-            ],
-            constraints: [],
-            dimensions: [],
-          },
-        },
-        {
-          name: "Extrude1",
-          entityType: "adsk::fusion::ExtrudeFeature",
-          entity: {
-            operation: 3,
-            hasTwoExtents: false,
-            isThinExtrude: false,
-            extentOne: {
-              type: "adsk::fusion::DistanceExtentDefinition",
-              distance: { expression: "5 mm", value: 0.5 },
-            },
-            taperAngleOne: { value: 0 },
-            profile: {
-              items: [
-                {
-                  type: "adsk::fusion::Profile",
-                  sketch: "Plate",
-                  area,
-                  centroid,
-                },
-              ],
-            },
-            bodies: {
-              items: [{ type: "adsk::fusion::BRepBody", name: "Plate" }],
-            },
-            startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
-          },
+          type: "adsk::fusion::SketchCircle",
+          token: "bore",
+          construction: false,
+          center: { token: "pc", xyz: [bore.x, bore.y, 0] },
+          radius: bore.r,
         },
       ],
-      bodies: [
-        { name: "Plate", volume: area * 0.5, min: [0, 0, 0], max: [2, 1, 0.5] },
-      ],
-    };
+      area,
+      centroid,
+    );
     const result = await executeFusionPlan(planFromProbe(probe));
     expect(result.ok, result.notes.join("\n")).toBe(true);
-    const items = useStore.getState().items;
-    const plate = items.find((i) => i.name === "Plate" && i.type !== "sketch");
     // Exact, off the solid: the bore must be a hole, not filled or extruded
     // on its own.
-    const volume = Math.abs(
-      occAddon.shapeVolume(
-        buildItemShapeLocal(plate, items, activePrecision()),
-        1e-6,
-      ),
-    );
+    const volume = plateVolume();
     expect(volume, `volume ${volume} cm3, Fusion's ${area * 0.5}`).toBeCloseTo(
       area * 0.5,
       6,
     );
+  }, 60000);
+
+  // Fusion writes a closed spline in a periodic form whose knots, read as a
+  // clamped curve's, ran off the end, and planning threw on seven of the
+  // sample designs.  Its fit points don't repeat the start at the end either,
+  // so ending the chain on the last fit point would tear the loop open.  A
+  // whole 10 mm circle written that way must extrude as a disc.
+  it("extrudes a closed spline all the way round", async () => {
+    useStore.getState().newDocument();
+    const w = Math.SQRT1_2;
+    const spline = {
+      type: "adsk::fusion::SketchFittedSpline",
+      token: "loop",
+      construction: false,
+      fitPoints: [
+        [1, 0],
+        [0, 1],
+        [-1, 0],
+        [0, -1],
+      ].map(([x, y]) => ({ token: `f${x},${y}`, xyz: [x, y, 0] })),
+      nurbs: {
+        degree: 2,
+        controlPoints: [
+          [1, 0, 0],
+          [1, 1, 0],
+          [0, 1, 0],
+          [-1, 1, 0],
+          [-1, 0, 0],
+          [-1, -1, 0],
+          [0, -1, 0],
+          [1, -1, 0],
+          [1, 0, 0],
+        ],
+        knots: [0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1],
+        weights: [1, w, 1, w, 1, w, 1, w, 1],
+        rational: true,
+        periodic: true,
+      },
+    };
+    const plan = planFromProbe(plateProbe([spline], Math.PI, [0, 0, 0]));
+    const result = await executeFusionPlan(plan);
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    // The spline is fitted to 1 um, which moves the area by at most its
+    // length times that: 6.3e-4 cm2 of 3.14.
+    const volume = plateVolume();
+    expect(
+      Math.abs(volume - Math.PI * 0.5),
+      `volume ${volume} cm3, a disc's ${Math.PI * 0.5}`,
+    ).toBeLessThan(2 * Math.PI * 1e-4 * 0.5);
   }, 60000);
 
   // A join can work on several bodies at once (participantBodies), and they
