@@ -136,6 +136,20 @@ Changing `ItemWidth` from 21.1 to 31.1 mm now does what it does in Fusion. The s
 
 `executeFusionPlan.test.js` checks both on every run where the stand's dump is in `fusion-exports/`, and skips otherwise. The test that always runs uses a synthetic block (`test-files/fusion-block-probe.json`) whose filleted volume is known exactly.
 
+### Surveying a Folder of Dumps
+
+One design tells you whether one design works. To find out what's stopping the rest, import a whole folder of dumps, such as the one the batch probe writes, and look at what they have in common:
+
+```bash
+node scripts/fusion-survey.mjs fusion-exports --jobs 4 --minutes 15
+```
+
+Each dump is imported headless in a vitest process of its own (`__tests__/fusionSurvey.test.js`), because a native OCC call can't be interrupted, so a fillet that never finishes would otherwise hold up everything behind it. Past `--minutes` its process is killed. The records go to `survey/` inside the folder, one JSON file per dump, and a dump that already has one is skipped, so a run can be stopped and started again; `--force` imports them all again.
+
+A record is written as the import goes, and its `phase` says how far it got: `plan`, `execute`, `measure` or `done`. A plan that throws leaves `planError` with the phase still at `plan`, so check for that before you take a record at `plan` to mean the process died. The rest is the plan's report, the steps it planned, the notes the import added, and each body's exact volume read off the rebuilt solid (`ours`) beside the volumes Fusion reported (`fusionBodies`). Fusion and PurpleCAD both count in cm³ there, so the two compare directly.
+
+It runs where vitest does, so the same caveats apply: no fonts are installed, which means text is never placed, and no extrude of text gets built.
+
 ## Known Limitations
 
 - **Some constraints have no PurpleCAD equivalent** and are left out, with a count in the alert: horizontal or vertical dimensions between points that differ on both axes (unless one of them is the origin), anything on a spline's inner fit points, on an ellipse's points or on geometry outside the sketch, and symmetry between points that don't make up whole curves or the ends of a mirrored spline's tangent handles. An earlier version of this list said the stand's four left-out symmetries were three pairs of tangent handles and a loose point. Measured, all four pair the two ends of each of its spline's two handles with the ends of the mirrored spline's, and the mirror holds them, so they now count as carried. A loose point held only by symmetry isn't brought in, since nothing that comes across would use it; in the sample designs those are spline handle ends. An earlier version of this list said every constraint on a loose point was left out because such a point had nothing to be in PurpleCAD. It does: PurpleCAD has sketch points of its own, and they take the same constraints. On the sample designs that ranged from none (the cup's fourth sketch, whose one constraint is a spline's fit point held at the middle of its tangent handle) to all of them (the medal's text and centre). The chess set's second sketch, all polygons and offsets from their centres, used to keep none, then the eight that aren't polygons, and now keeps all twelve.
