@@ -1,12 +1,55 @@
-// Sketch pattern-tool interaction state: the in-progress pick state for the
-// Mirror, Circular Pattern, and Rectangular Pattern tools (start / cancel /
-// toggle-shape / set-param / begin-edit).  Pure state setters — the geometry
-// COMMITS (confirmMirror / confirmCircularPattern / confirmRectangularPattern)
-// stay in sketchSlice.js with the rest of the shape/constraint mutations, since
-// they share that file's commit boilerplate and shared reindex helpers.  Split
-// out of sketchSlice.js and composed back via spread.
+// The Mirror, Circular Pattern and Rectangular Pattern tools: their
+// in-progress pick state (start / cancel / toggle-shape / set-param /
+// begin-edit) and the commits that build the copies (confirmMirror /
+// confirmCircularPattern / confirmRectangularPattern), with
+// removeCopiesForEdit, which deleting a pattern's constraint uses too.  The
+// commits stayed in sketchSlice.js at first, for that shared helper, and moved
+// here when the file passed 900 lines.  Composed into sketchSlice via spread.
 
 import { MM_PER_UNIT } from "../three/sceneObjects/dimensions.js";
+import {
+  pushSketchSnapshot,
+  withOrphanFlags,
+  saveTimeline,
+  invalidateEdit,
+  remapConstraintShapeIndices,
+} from "./internals.js";
+import { getShapePoint } from "../three/sceneObjects/sketchShapes.js";
+import { variablesToMap } from "../utils/formulas.js";
+import {
+  MIRRORABLE_TYPES,
+  mirrorShapeGeometry,
+} from "../three/sketchMirror.js";
+import {
+  CIRCULAR_PATTERNABLE_TYPES,
+  rotateShapeGeometry,
+} from "../three/sketchCircularPattern.js";
+import {
+  RECTANGULAR_PATTERNABLE_TYPES,
+  translateShapeGeometry,
+  resolveRectPatternParams,
+} from "../three/sketchRectangularPattern.js";
+
+// Editing a mirror / pattern in place removes its old copy shapes and rebuilds
+// fresh ones.  This drops `copyIndices`, reindexes every surviving constraint,
+// and returns a `remapIdx` to bring any kept references (sources, a mirror line,
+// a pattern centre) into the reduced frame.  remapIdx returns null for a
+// removed index.
+export const removeCopiesForEdit = (shapes, constraints, copyIndices) => {
+  const copySet = new Set(copyIndices);
+  const indexMap = new Map();
+  let ni = 0;
+  shapes.forEach((_, i) => indexMap.set(i, copySet.has(i) ? -1 : ni++));
+  const workShapes = shapes.filter((_, i) => !copySet.has(i));
+  const workConstraints = constraints
+    .map((c) => remapConstraintShapeIndices(c, indexMap))
+    .filter(Boolean);
+  const remapIdx = (i) => {
+    const m = indexMap.get(i);
+    return m == null || m === -1 ? null : m;
+  };
+  return { workShapes, workConstraints, remapIdx };
+};
 
 export const createSketchPatternToolSlice = (set) => ({
   // Mirror tool: pick a mirror line, then toggle geometry to preview/mirror
@@ -266,6 +309,353 @@ export const createSketchPatternToolSlice = (set) => ({
           offsetY: clicked.dyFormula ?? clicked.dy * MM_PER_UNIT,
           editCopyIndices: copyIndices,
         },
+      };
+    }),
+
+  // Create mirrored copies of the picked shapes across the picked mirror
+  // line, each linked to its original by a `mirror` constraint. The copies
+  // are exact reflections (see sketchMirror.js) and stay in sync via
+  // applyMirrorConstraints whenever the original or the mirror line moves —
+  // until the `mirror` constraint is deleted, which leaves the copy as
+  // ordinary independent geometry.
+  confirmMirror: (sketchId) =>
+    set((state) => {
+      const item = state.items.find((i) => i.id === sketchId);
+      const mirrorState = state.sketchMirrorState;
+      if (!item || !mirrorState || mirrorState.lineIdx == null) return {};
+      const done = { activeSketchTool: null, sketchMirrorState: null };
+
+      // Edit mode: drop the old copies first, reindexing every surviving
+      // constraint, and bring the line + source selection into the reduced
+      // frame.
+      let workShapes = item.shapes || [];
+      let workConstraints = item.constraints || [];
+      let lineIdx = mirrorState.lineIdx;
+      let selRaw = mirrorState.shapeIndices || [];
+      const copyIndices = mirrorState.editCopyIndices || [];
+      const editing = copyIndices.length > 0;
+      if (editing) {
+        const r = removeCopiesForEdit(workShapes, workConstraints, copyIndices);
+        workShapes = r.workShapes;
+        workConstraints = r.workConstraints;
+        lineIdx = r.remapIdx(lineIdx);
+        selRaw = selRaw.map(r.remapIdx).filter((i) => i != null);
+      }
+
+      const lineShape = lineIdx == null ? null : workShapes[lineIdx];
+      const sel = selRaw.filter(
+        (idx) =>
+          idx !== lineIdx && MIRRORABLE_TYPES.includes(workShapes[idx]?.type),
+      );
+      if (!lineShape || lineShape.type !== "line" || sel.length === 0) {
+        // A valid edit that empties the mirror still commits the removal.
+        if (!editing) return done;
+      }
+
+      const base = workShapes.length;
+      const newShapes = [];
+      const newConstraints = [];
+      if (lineShape && lineShape.type === "line") {
+        sel.forEach((origIdx) => {
+          const copy = mirrorShapeGeometry(workShapes[origIdx], lineShape);
+          if (!copy) return;
+          const newIdx = base + newShapes.length;
+          newShapes.push(copy);
+          newConstraints.push({
+            type: "mirror",
+            shapeIdx: newIdx,
+            origIdx,
+            lineIdx,
+          });
+        });
+      }
+      if (newShapes.length === 0 && !editing) return done;
+
+      pushSketchSnapshot(state, sketchId);
+      const updatedItems = state.items.map((it) =>
+        it.id === sketchId
+          ? Object.assign({}, it, {
+              shapes: [...workShapes, ...newShapes],
+              constraints: [...workConstraints, ...newConstraints],
+            })
+          : it,
+      );
+      const updatedItem = updatedItems.find((i) => i.id === sketchId);
+      const newHistory = state.history.map((entry) => {
+        if (
+          entry.instruction?.type === "create" &&
+          entry.instruction.item?.id === sketchId
+        ) {
+          return Object.assign({}, entry, {
+            instruction: Object.assign({}, entry.instruction, {
+              item: Object.assign({}, entry.instruction.item, {
+                shapes: updatedItem?.shapes,
+                constraints: updatedItem?.constraints,
+              }),
+            }),
+          });
+        }
+        return entry;
+      });
+      const edit = invalidateEdit(state.history, newHistory, updatedItems);
+      saveTimeline(edit.history, state.activeHistoryId);
+      return {
+        items: edit.items,
+        history: withOrphanFlags(edit.history),
+        activeSketchTool: null,
+        sketchMirrorState: null,
+      };
+    }),
+
+  // Create `count - 1` rotated copies of the picked shapes around the picked
+  // centre point, each linked to its original by a `circularPattern`
+  // constraint (index 1..count-1, sharing centre + count). The copies are
+  // exact rotations (see sketchCircularPattern.js) and stay in sync via
+  // applyCircularPatternConstraints whenever the original or the centre point
+  // moves — until the `circularPattern` constraint is deleted, which leaves
+  // the copy as ordinary independent geometry. The chosen count becomes the
+  // new document default for future circular patterns.
+  confirmCircularPattern: (sketchId) =>
+    set((state) => {
+      const item = state.items.find((i) => i.id === sketchId);
+      const patternState = state.sketchCircularPatternState;
+      if (!item || !patternState || patternState.centerShapeIdx == null)
+        return {};
+      const count = Math.max(2, Math.round(patternState.count) || 2);
+      const { centerPointKey } = patternState;
+      const done = {
+        activeSketchTool: null,
+        sketchCircularPatternState: null,
+        circularPatternDefaultCount: count,
+      };
+
+      // Edit mode: drop the old copies first, reindexing every surviving
+      // constraint, and bring the centre + source selection into the reduced
+      // frame.
+      let workShapes = item.shapes || [];
+      let workConstraints = item.constraints || [];
+      let centerShapeIdx = patternState.centerShapeIdx;
+      let selRaw = patternState.shapeIndices || [];
+      const copyIndices = patternState.editCopyIndices || [];
+      const editing = copyIndices.length > 0;
+      if (editing) {
+        const r = removeCopiesForEdit(workShapes, workConstraints, copyIndices);
+        workShapes = r.workShapes;
+        workConstraints = r.workConstraints;
+        centerShapeIdx = r.remapIdx(centerShapeIdx);
+        selRaw = selRaw.map(r.remapIdx).filter((i) => i != null);
+      }
+
+      const sel =
+        centerShapeIdx == null
+          ? []
+          : selRaw.filter((idx) =>
+              CIRCULAR_PATTERNABLE_TYPES.includes(workShapes[idx]?.type),
+            );
+      if (sel.length === 0 && !editing) return done;
+
+      const base = workShapes.length;
+      const newShapes = [];
+      const newConstraints = [];
+      if (centerShapeIdx != null) {
+        const center = getShapePoint(
+          workShapes[centerShapeIdx],
+          centerPointKey,
+        );
+        sel.forEach((origIdx) => {
+          for (let index = 1; index < count; index++) {
+            const angle = (index * 2 * Math.PI) / count;
+            const copy = rotateShapeGeometry(
+              workShapes[origIdx],
+              center,
+              angle,
+            );
+            if (!copy) continue;
+            const newIdx = base + newShapes.length;
+            newShapes.push(copy);
+            newConstraints.push({
+              type: "circularPattern",
+              shapeIdx: newIdx,
+              origIdx,
+              centerShapeIdx,
+              centerPointKey,
+              count,
+              index,
+            });
+          }
+        });
+      }
+      if (newShapes.length === 0 && !editing) return done;
+
+      pushSketchSnapshot(state, sketchId);
+      const updatedItems = state.items.map((it) =>
+        it.id === sketchId
+          ? Object.assign({}, it, {
+              shapes: [...workShapes, ...newShapes],
+              constraints: [...workConstraints, ...newConstraints],
+            })
+          : it,
+      );
+      const updatedItem = updatedItems.find((i) => i.id === sketchId);
+      const newHistory = state.history.map((entry) => {
+        if (
+          entry.instruction?.type === "create" &&
+          entry.instruction.item?.id === sketchId
+        ) {
+          return Object.assign({}, entry, {
+            instruction: Object.assign({}, entry.instruction, {
+              item: Object.assign({}, entry.instruction.item, {
+                shapes: updatedItem?.shapes,
+                constraints: updatedItem?.constraints,
+              }),
+            }),
+          });
+        }
+        return entry;
+      });
+      const edit = invalidateEdit(state.history, newHistory, updatedItems);
+      saveTimeline(edit.history, state.activeHistoryId);
+      return {
+        items: edit.items,
+        history: withOrphanFlags(edit.history),
+        activeSketchTool: null,
+        sketchCircularPatternState: null,
+        circularPatternDefaultCount: count,
+      };
+    }),
+
+  // Create a grid of translated copies of the picked shapes, offset by
+  // (offsetX, offsetY) per step in X/Y (skipping the (0,0) original cell),
+  // each linked to its original by a `rectangularPattern` constraint (grid
+  // position i,j sharing dx/dy/countX/countY). The copies are exact
+  // translations (see sketchRectangularPattern.js) and stay in sync via
+  // applyRectangularPatternConstraints whenever the original moves — until
+  // the `rectangularPattern` constraint is deleted, which leaves the copy as
+  // ordinary independent geometry. The chosen counts/offsets become the new
+  // document defaults for future rectangular patterns.
+  confirmRectangularPattern: (sketchId) =>
+    set((state) => {
+      const item = state.items.find((i) => i.id === sketchId);
+      const patternState = state.sketchRectangularPatternState;
+      if (!item || !patternState) return {};
+      const shapes = item.shapes || [];
+      // Raw params may be formulas (counts) / mm formulas (offsets); resolve
+      // against the live variables, keeping the raws for the constraints.
+      const { countX, countY, offsetX, offsetY } = resolveRectPatternParams(
+        patternState,
+        variablesToMap(state.variables),
+      );
+      const rawFormula = (v) => (typeof v === "string" ? v : null);
+      const dxFormula = rawFormula(patternState.offsetX);
+      const dyFormula = rawFormula(patternState.offsetY);
+      const countXFormula = rawFormula(patternState.countX);
+      const countYFormula = rawFormula(patternState.countY);
+      const defaults = {
+        activeSketchTool: null,
+        sketchRectangularPatternState: null,
+        rectangularPatternDefaultCountX: countXFormula ?? countX,
+        rectangularPatternDefaultCountY: countYFormula ?? countY,
+        rectangularPatternDefaultOffsetX: dxFormula ?? patternState.offsetX,
+        rectangularPatternDefaultOffsetY: dyFormula ?? patternState.offsetY,
+      };
+      // Edit mode (double-clicked an existing pattern): drop the old copies
+      // first, reindexing every surviving constraint, and carry the source
+      // selection through the same remap so it still points at the originals.
+      let workShapes = shapes;
+      let workConstraints = item.constraints || [];
+      let selRaw = patternState.shapeIndices || [];
+      const copyIndices = patternState.editCopyIndices || [];
+      const editing = copyIndices.length > 0;
+      if (editing) {
+        const copySet = new Set(copyIndices);
+        const indexMap = new Map();
+        let ni = 0;
+        workShapes.forEach((_, i) =>
+          indexMap.set(i, copySet.has(i) ? -1 : ni++),
+        );
+        workShapes = workShapes.filter((_, i) => !copySet.has(i));
+        workConstraints = workConstraints
+          .map((c) => remapConstraintShapeIndices(c, indexMap))
+          .filter(Boolean);
+        selRaw = selRaw
+          .map((i) => indexMap.get(i))
+          .filter((i) => i != null && i !== -1);
+      }
+
+      const sel = selRaw.filter((idx) =>
+        RECTANGULAR_PATTERNABLE_TYPES.includes(workShapes[idx]?.type),
+      );
+      // Nothing to do only when we're not editing — an edit with no sources
+      // (or counts of 1×1) still has to commit the removal of the old copies.
+      if (sel.length === 0 && !editing) return defaults;
+
+      const base = workShapes.length;
+      const newShapes = [];
+      const newConstraints = [];
+      sel.forEach((origIdx) => {
+        for (let i = 0; i < countX; i++) {
+          for (let j = 0; j < countY; j++) {
+            if (i === 0 && j === 0) continue;
+            const copy = translateShapeGeometry(
+              workShapes[origIdx],
+              i * offsetX,
+              j * offsetY,
+            );
+            if (!copy) continue;
+            const newIdx = base + newShapes.length;
+            newShapes.push(copy);
+            newConstraints.push({
+              type: "rectangularPattern",
+              shapeIdx: newIdx,
+              origIdx,
+              i,
+              j,
+              dx: offsetX,
+              dy: offsetY,
+              countX,
+              countY,
+              ...(dxFormula ? { dxFormula } : {}),
+              ...(dyFormula ? { dyFormula } : {}),
+              ...(countXFormula ? { countXFormula } : {}),
+              ...(countYFormula ? { countYFormula } : {}),
+            });
+          }
+        }
+      });
+      if (newShapes.length === 0 && !editing) return defaults;
+
+      pushSketchSnapshot(state, sketchId);
+      const updatedItems = state.items.map((it) =>
+        it.id === sketchId
+          ? Object.assign({}, it, {
+              shapes: [...workShapes, ...newShapes],
+              constraints: [...workConstraints, ...newConstraints],
+            })
+          : it,
+      );
+      const updatedItem = updatedItems.find((i) => i.id === sketchId);
+      const newHistory = state.history.map((entry) => {
+        if (
+          entry.instruction?.type === "create" &&
+          entry.instruction.item?.id === sketchId
+        ) {
+          return Object.assign({}, entry, {
+            instruction: Object.assign({}, entry.instruction, {
+              item: Object.assign({}, entry.instruction.item, {
+                shapes: updatedItem?.shapes,
+                constraints: updatedItem?.constraints,
+              }),
+            }),
+          });
+        }
+        return entry;
+      });
+      const edit = invalidateEdit(state.history, newHistory, updatedItems);
+      saveTimeline(edit.history, state.activeHistoryId);
+      return {
+        items: edit.items,
+        history: withOrphanFlags(edit.history),
+        ...defaults,
       };
     }),
 });

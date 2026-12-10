@@ -5,6 +5,7 @@ import { planFromProbe, fusionDesignName, PROBE_VERSION } from "../plan.js";
 import { solveConstraints } from "../../sketchSolver.js";
 import { variablesToMap } from "../../../utils/formulas.js";
 import { applyDerivedShapes } from "../../sketchDerived.js";
+import { extrudeStep, loftStep } from "../features.js";
 
 const read = (name) =>
   JSON.parse(fs.readFileSync(`test-files/${name}`, "utf8"));
@@ -1214,6 +1215,86 @@ describe("offsets and points on circles", () => {
     const post = res.shapes[1];
     expect(post.x1, `post ${JSON.stringify(post)}`).toBeCloseTo(3, 5);
     expect(post.x2, `post ${JSON.stringify(post)}`).toBeCloseTo(3, 5);
+  });
+
+  // A Fusion sketch can hold curves off its plane: the fridge clip's Plug
+  // base has layers 1.5 and 8 mm below the circles on it.  Flattened, a
+  // layer landed on those circles, the regions split, and the extrude of the
+  // circles found no region, so the import stopped there.
+  it("leaves out curves off the sketch's plane, and steps that use them", () => {
+    const below = (token, x, y) => ({ token, xyz: [x, y, -0.8] });
+    const plan = planFromProbe(
+      probeOf(
+        [
+          circle("on", pt("c", 1, 1), 0.4),
+          circle("low", below("d", 1, 1), 0.3),
+          line("seam", below("e", 0.7, 1), below("f", 1.3, 1)),
+        ],
+        [
+          {
+            type: "adsk::fusion::CoincidentConstraint",
+            point: ref("SketchPoint", "g"),
+            entity: ref("SketchCircle", "on"),
+          },
+        ],
+        [],
+        [],
+        [{ token: "g", xyz: [1, 1.4, -0.8] }],
+      ),
+    );
+    expect(plan.report.join("\n"), plan.report.join("\n")).toMatch(
+      /Sketch1: 2 curves lie off the sketch's plane, as far as 8 mm, and a PurpleCAD sketch is flat, so they were left out/,
+    );
+    expect(plan.steps[0].shapes, "only the circle on the plane").toEqual([
+      { type: "circle", cx: 1, cy: 1, r: 0.4 },
+    ]);
+
+    // A profile off the plane has no region in PurpleCAD's flat sketch, so
+    // the step is skipped and said so, rather than stopping the import.
+    const report = [];
+    const profile = (sketch, z) => ({
+      type: "adsk::fusion::Profile",
+      sketch,
+      centroid: [1, 1, z],
+      area: 0.28,
+    });
+    const bodies = { items: [{ type: "adsk::fusion::BRepBody", name: "B" }] };
+    expect(
+      extrudeStep(
+        {
+          name: "Extrude9",
+          entity: { operation: 3, profile: profile("Sketch1", -0.8), bodies },
+        },
+        new Set(),
+        new Map(),
+        new Map(),
+        report,
+      ),
+    ).toBeNull();
+    expect(
+      loftStep(
+        {
+          name: "Loft4",
+          entity: {
+            operation: 3,
+            isSolid: true,
+            bodies,
+            loftSections: {
+              items: [
+                { entity: profile("Sketch1", -0.8) },
+                { entity: profile("Sketch2", 0) },
+              ],
+            },
+          },
+        },
+        new Set(),
+        report,
+      ),
+    ).toBeNull();
+    expect(report).toEqual([
+      "Extrude9: not imported yet, because its profile lies off its sketch's plane",
+      "Loft4: not imported yet, because a section lies off its sketch's plane",
+    ]);
   });
 
   // Fusion's polygon keeps six lines a regular hexagon about a centre point.

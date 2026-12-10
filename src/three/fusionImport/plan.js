@@ -9,6 +9,12 @@
 // internal (x, z, -y).
 
 import { planTexts } from "./texts.js";
+import {
+  worldToScene,
+  placement,
+  canvasImage,
+  placeCanvas,
+} from "./placement.js";
 import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
 import { nurbsPoint, nurbsToCubics } from "./nurbs.js";
@@ -23,6 +29,7 @@ import {
 import { rotateShapeGeometry } from "../sketchCircularPattern.js";
 import { mirrorShapeGeometry } from "../sketchMirror.js";
 import {
+  OFF_PLANE,
   bevelSteps,
   combineStep,
   copyStep,
@@ -35,26 +42,6 @@ import {
 
 // How far a spline's cubic chain may stray from the Fusion curve: 1 um.
 export const SPLINE_TOLERANCE = 1e-4;
-
-// Fusion world to PurpleCAD scene.
-function worldToScene(up) {
-  return up === "Y"
-    ? new THREE.Matrix4()
-    : new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
-}
-
-// Sketch placement from Fusion's sketch-to-world matrix (row-major 4x4).
-function placement(transform, toScene) {
-  const m = toScene.clone().multiply(new THREE.Matrix4().set(...transform));
-  const position = new THREE.Vector3();
-  const quaternion = new THREE.Quaternion();
-  m.decompose(position, quaternion, new THREE.Vector3());
-  const e = new THREE.Euler().setFromQuaternion(quaternion, "XYZ");
-  return {
-    position: { x: position.x, y: position.y, z: position.z },
-    rotation: { x: e.x, y: e.y, z: e.z },
-  };
-}
 
 const xy = (p) => ({ x: p.xyz[0], y: p.xyz[1] });
 
@@ -78,7 +65,18 @@ function sketchShapes(sketch, report) {
   const turns = [];
   const mirrored = new Set();
   let deviation = 0;
+  // A PurpleCAD sketch is flat; a Fusion sketch can hold curves off its
+  // plane (the fridge clip's Plugs lies wholly in a plane square to its own,
+  // and Plug base has layers 1.5 and 8 mm below its circles).  Flattened,
+  // they landed on the curves beside them, and no region matched the
+  // extrude of those circles.  So they're left out, and said so.
+  const off = [];
   sketch.curves.forEach((c, i) => {
+    const z = depthOff(c);
+    if (z > OFF_PLANE) {
+      off.push(z);
+      return;
+    }
     const built = curveShapes(c, report, sketch.name);
     if (!built) return;
     const n = shapes.length;
@@ -121,6 +119,10 @@ function sketchShapes(sketch, report) {
     } else for (const e of built.ends) at(e.pt, n + e.offset, e.key);
     shapes.push(...own.shapes);
   });
+  if (off.length)
+    report.push(
+      `${sketch.name}: ${off.length === 1 ? "a curve lies" : `${off.length} curves lie`} off the sketch's plane, as far as ${Number((Math.max(...off) * 10).toPrecision(3))} mm, and a PurpleCAD sketch is flat, so ${off.length === 1 ? "it was" : "they were"} left out`,
+    );
   // Fusion's polygon constraint keeps its lines a regular polygon about a
   // centre point.  PurpleCAD has no such constraint, but a construction
   // circle with every corner held on it and the sides held equal keeps the
@@ -166,7 +168,12 @@ function sketchShapes(sketch, report) {
       if (v?.entityToken) held.add(v.entityToken);
   }
   for (const p of (sketch.points ?? []).slice(1)) {
-    if (owned.has(p.token) || index.points.has(p.token) || !held.has(p.token))
+    if (
+      owned.has(p.token) ||
+      index.points.has(p.token) ||
+      !held.has(p.token) ||
+      Math.abs(p.xyz[2]) > OFF_PLANE
+    )
       continue;
     at(p, shapes.length, "p");
     shapes.push({ type: "point", x: p.xyz[0], y: p.xyz[1] });
@@ -494,6 +501,15 @@ function nearestEnd(own, base, xyz) {
   return best.at;
 }
 
+// How far a curve strays from its sketch's plane: its points' and its
+// spline poles' largest |z|.
+function depthOff(c) {
+  return Math.max(
+    ...curvePoints(c).map((p) => Math.abs(p.xyz[2] ?? 0)),
+    ...(c.nurbs?.controlPoints ?? []).map((q) => Math.abs(q[2] ?? 0)),
+  );
+}
+
 // Every Fusion point that belongs to a curve.
 function curvePoints(c) {
   return [c.start, c.end, c.center, ...(c.fitPoints ?? [])].filter(
@@ -548,138 +564,6 @@ function sketchStep(entry, toScene, variables, report) {
     splineDeviationMm,
     texts: planTexts(sk),
   };
-}
-
-// Browsers decode these; Fusion also takes TIFF, which they don't.
-const IMAGE_DATA = /^data:image\/(jpeg|png|gif|webp|bmp);base64,/;
-
-// A canvas as a picture spanning a parallelogram in Fusion's world: its
-// centre and its two edge vectors.  Fusion's Matrix2D maps the image's unit
-// square, bottom-left corner at (0, 0), onto the plane's (u, v) coordinates.
-// Bottom-left was checked rather than assumed: the chess set's traced
-// profiles sit on the pieces in the photo that way, and float above them
-// with the top-left corner instead.
-function canvasImage(entry, report) {
-  const e = entry.entity;
-  const name = e?.name ?? entry.name;
-  if (!e?.imageData) {
-    report.push(
-      `${name}: the picture isn't in this dump; version 4 of the probe includes it`,
-    );
-    return null;
-  }
-  if (!IMAGE_DATA.test(e.imageData)) {
-    report.push(`${name}: the picture isn't a PNG or JPEG; left out`);
-    return null;
-  }
-  const v3 = (a) => new THREE.Vector3(...a.array);
-  const [a, b, tx, c, d, ty] = e.transform.array;
-  const o = v3(e.plane.origin);
-  const u = v3(e.plane.uDirection);
-  const v = v3(e.plane.vDirection);
-  const along = u.clone().multiplyScalar(a).addScaledVector(v, c);
-  const up = u.clone().multiplyScalar(b).addScaledVector(v, d);
-  const centre = o
-    .addScaledVector(u, tx)
-    .addScaledVector(v, ty)
-    .addScaledVector(along, 0.5)
-    .addScaledVector(up, 0.5);
-  return {
-    name,
-    centre,
-    along,
-    up,
-    dataUrl: e.imageData,
-    opacity: Math.min(Math.max((e.opacity ?? 50) / 100, 0), 1),
-  };
-}
-
-// The canvas becomes the underlay of every sketch on its plane, since an
-// underlay shows only while its own sketch is selected, and that's the
-// sketch traced over it.  With none, it gets an empty sketch of its own.
-function placeCanvas(canvas, steps, sketchTransforms, toScene, report) {
-  const underlay = (offset, x, y) => {
-    const ax = canvas.along.dot(x),
-      ay = canvas.along.dot(y);
-    return {
-      name: canvas.name,
-      dataUrl: canvas.dataUrl,
-      imageAspect: canvas.up.length() / canvas.along.length(),
-      widthMm: canvas.along.length() * 10,
-      offsetX: offset.dot(x),
-      offsetY: offset.dot(y),
-      rotationDeg: (Math.atan2(ay, ax) * 180) / Math.PI,
-      opacity: canvas.opacity,
-    };
-  };
-  const normal = canvas.along.clone().cross(canvas.up).normalize();
-  const on = [];
-  for (const step of steps) {
-    if (step.kind !== "sketch" || step.underlay) continue;
-    const m = sketchTransforms.get(step.name);
-    if (!m) continue;
-    const x = new THREE.Vector3(m[0], m[4], m[8]);
-    const y = new THREE.Vector3(m[1], m[5], m[9]);
-    const n = new THREE.Vector3(m[2], m[6], m[10]);
-    const offset = canvas.centre
-      .clone()
-      .sub(new THREE.Vector3(m[3], m[7], m[11]));
-    if (Math.abs(n.dot(normal)) < 1 - 1e-9 || Math.abs(offset.dot(n)) > 1e-6)
-      continue;
-    // An underlay can turn and scale but not flip or shear: seen from this
-    // sketch's side the picture must still read the right way round.
-    const ux = canvas.up.dot(x),
-      uy = canvas.up.dot(y);
-    const ax = canvas.along.dot(x),
-      ay = canvas.along.dot(y);
-    if (ax * uy - ay * ux <= 0 || Math.abs(ax * ux + ay * uy) > 1e-6) {
-      report.push(
-        `${canvas.name}: left off ${step.name}, which sees the picture mirrored`,
-      );
-      continue;
-    }
-    step.underlay = underlay(offset, x, y);
-    on.push(step.name);
-  }
-  if (on.length) {
-    report.push(`${canvas.name}: the underlay of ${on.join(", ")}`);
-    return;
-  }
-  // Its own sketch, framed on the picture: centred, x along its bottom edge.
-  const x = canvas.along.clone().normalize();
-  const y = canvas.up.clone().addScaledVector(x, -canvas.up.dot(x)).normalize();
-  const n = x.clone().cross(y);
-  const o = canvas.centre;
-  const frame = [
-    x.x,
-    y.x,
-    n.x,
-    o.x,
-    x.y,
-    y.y,
-    n.y,
-    o.y,
-    x.z,
-    y.z,
-    n.z,
-    o.z,
-    0,
-    0,
-    0,
-    1,
-  ];
-  steps.splice(canvas.at, 0, {
-    kind: "sketch",
-    name: canvas.name,
-    ...placement(frame, toScene),
-    shapes: [],
-    constraints: [],
-    splineDeviationMm: 0,
-    underlay: underlay(new THREE.Vector3(), x, y),
-  });
-  report.push(
-    `${canvas.name}: no sketch is on its plane, so it is the underlay of an empty sketch of the same name`,
-  );
 }
 
 // The name a design's project takes: Fusion's own name for the document, as

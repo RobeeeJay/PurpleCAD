@@ -1,0 +1,460 @@
+"""Tests for PurpleCADProbeBatch against a stand-in for Fusion's API.
+
+Fusion can't run outside its own app, so this checks the batch's own logic --
+which designs it finds, where it writes them, what it opens and closes -- with
+small fakes shaped like the parts of adsk.core the script touches.  Whether
+the real API behaves like the fakes is only known from a run in Fusion.
+
+    PYTHONDONTWRITEBYTECODE=1 python3 tools/fusion-probe/test_batch_probe.py
+"""
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True
+
+
+class Results:
+    DialogOK, DialogCancel, DialogYes, DialogNo = range(4)
+
+
+def install_adsk():
+    adsk = types.ModuleType("adsk")
+    core = types.ModuleType("adsk.core")
+    fusion = types.ModuleType("adsk.fusion")
+    core.DialogResults = Results
+    core.MessageBoxButtonTypes = types.SimpleNamespace(YesNoCancelButtonType=3)
+    core.MessageBoxIconTypes = types.SimpleNamespace(QuestionIconType=1)
+    core.Application = types.SimpleNamespace(get=lambda: core.app)
+    fusion.Design = types.SimpleNamespace(cast=lambda x: x)
+    fusion.DesignTypes = types.SimpleNamespace(ParametricDesignType=1)
+    adsk.core, adsk.fusion = core, fusion
+    adsk.doEvents = lambda: None
+    sys.modules.update({"adsk": adsk, "adsk.core": core, "adsk.fusion": fusion})
+    return core
+
+
+CORE = install_adsk()
+spec = importlib.util.spec_from_file_location(
+    "batch_under_test",
+    os.path.join(HERE, "PurpleCADProbeBatch", "PurpleCADProbeBatch.py"),
+)
+batch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(batch)
+
+
+class Coll:
+    def __init__(self, items):
+        self.items = list(items)
+        self.count = len(self.items)
+
+    def item(self, i):
+        return self.items[i]
+
+
+class File:
+    # fails: False, True (the probe raises) or "crash" (Fusion dies).
+    def __init__(self, name, ext="f3d", fails=False):
+        self.name, self.fileExtension, self.fails = name, ext, fails
+        self.id = "urn:" + name
+        self.versionNumber = 3
+
+
+class Crash(BaseException):
+    """Fusion dying mid-probe: nothing after it runs, not even except blocks."""
+
+
+class Folder:
+    def __init__(self, name, files=(), folders=()):
+        self.name = name
+        self.dataFiles = Coll(files)
+        self.dataFolders = Coll(folders)
+
+
+class Doc:
+    def __init__(self, data_file):
+        self.dataFile = data_file
+        self.name = data_file.name + " v3"
+        self.closed = None
+        design = types.SimpleNamespace(fails=data_file.fails)
+        self.products = types.SimpleNamespace(
+            itemByProductType=lambda t: design if t == "DesignProductType" else None
+        )
+
+    def activate(self):
+        pass
+
+    def close(self, save):
+        self.closed = "saved" if save else "discarded"
+
+
+class Documents(Coll):
+    def __init__(self, already_open=()):
+        super().__init__(already_open)
+        self.opened = []
+
+    def open(self, data_file, visible):
+        doc = Doc(data_file)
+        self.opened.append(doc)
+        return doc
+
+
+class Progress:
+    # stop_after: Stop is clicked while that many designs have been started.
+    def __init__(self, stop_after=None):
+        self.stop_after = stop_after
+        self.checks = 0
+        self.message, self.progressValue = "", 0
+        self.cancelButtonText = ""
+
+    @property
+    def wasCancelled(self):
+        self.checks += 1
+        return self.stop_after is not None and self.checks > self.stop_after
+
+    def show(self, *args):
+        pass
+
+    def hide(self):
+        pass
+
+
+class UI:
+    def __init__(self, answer, out, progress):
+        self.answer, self.out, self.progress = answer, out, progress
+        self.messages = []
+
+    def messageBox(self, text, *args):
+        self.messages.append(text)
+        return self.answer if len(self.messages) == 1 else Results.DialogOK
+
+    def createFolderDialog(self):
+        return types.SimpleNamespace(
+            title="", folder=self.out, showDialog=lambda: Results.DialogOK
+        )
+
+    def createProgressDialog(self):
+        return self.progress
+
+
+def fake_probe():
+    def probe(app, doc, design, json_path):
+        if design.fails == "crash":
+            raise Crash()
+        if design.fails:
+            raise RuntimeError("Fusion refused\nsecond line")
+        data = {"document": doc.name, "step": "x.step"}
+        with open(json_path, "w") as f:
+            json.dump(data, f)
+        return data
+
+    return types.SimpleNamespace(
+        probe=probe, short_error=lambda e: str(e).splitlines()[0]
+    )
+
+
+def run_batch(projects, active, answer, documents=None, progress=None, out=None):
+    out = out or tempfile.mkdtemp()
+    hub = types.SimpleNamespace(name="Hub", dataProjects=Coll(projects))
+    app = types.SimpleNamespace(
+        data=types.SimpleNamespace(activeHub=hub, activeProject=active),
+        documents=documents or Documents(),
+    )
+    ui = UI(answer, out, progress or Progress())
+    app.userInterface = ui
+    CORE.app = app
+    real = batch.load_probe
+    batch.load_probe = fake_probe
+    try:
+        batch.run(None)
+    finally:
+        batch.load_probe = real
+    written = sorted(
+        os.path.relpath(os.path.join(d, f), out)
+        for d, _, files in os.walk(out)
+        for f in files
+    )
+    with open(os.path.join(out, "batch-probe.txt")) as f:
+        report = f.read()
+    return written, report, app, ui
+
+
+def read(out, name):
+    with open(os.path.join(out, name)) as f:
+        return f.read()
+
+
+def project(name, root):
+    return types.SimpleNamespace(name=name, rootFolder=root)
+
+
+class BatchProbe(unittest.TestCase):
+    def test_keeps_the_data_panel_folders_and_skips_what_isnt_a_design(self):
+        home = project(
+            "Home",
+            Folder(
+                "root",
+                [File("Top"), File("Sheet", ext="f2d")],
+                [Folder("Parts", [File("Bolt")], [Folder("Clips", [File("Clip")])])],
+            ),
+        )
+        written, _, app, _ = run_batch([home], home, Results.DialogNo)
+        self.assertEqual(
+            written,
+            [
+                os.path.join("Home", "Parts", "Bolt v3-probe.json"),
+                os.path.join("Home", "Parts", "Clips", "Clip v3-probe.json"),
+                os.path.join("Home", "Top v3-probe.json"),
+                "batch-probe.log",
+                "batch-probe.txt",
+            ],
+            written,
+        )
+        # Every design it opened was closed again, and none was saved: the
+        # probe rolls the timeline, which must never reach the user's file.
+        closed = [d.closed for d in app.documents.opened]
+        self.assertEqual(closed, ["discarded"] * 3, closed)
+
+    def test_yes_takes_every_project_of_the_hub(self):
+        a = project("A", Folder("root", [File("One")]))
+        b = project("B", Folder("root", [File("Two")]))
+        written, _, _, _ = run_batch([a, b], a, Results.DialogYes)
+        self.assertEqual(
+            written,
+            [
+                os.path.join("A", "One v3-probe.json"),
+                os.path.join("B", "Two v3-probe.json"),
+                "batch-probe.log",
+                "batch-probe.txt",
+            ],
+            written,
+        )
+
+    def test_a_design_already_open_is_probed_and_left_open(self):
+        mine = File("Mine")
+        open_doc = Doc(mine)
+        home = project("Home", Folder("root", [mine, File("Other")]))
+        written, report, app, _ = run_batch(
+            [home], home, Results.DialogNo, documents=Documents([open_doc])
+        )
+        self.assertIn(os.path.join("Home", "Mine v3-probe.json"), written)
+        self.assertIsNone(open_doc.closed, "the user's open design was closed")
+        self.assertEqual([d.name for d in app.documents.opened], ["Other v3"])
+        self.assertIn("Already open, so left open:\nHome/Mine v3", report, report)
+
+    def test_a_failing_design_is_reported_and_the_rest_still_run(self):
+        home = project(
+            "Home", Folder("root", [File("Good"), File("Bad", fails=True), File("Last")])
+        )
+        written, report, app, ui = run_batch([home], home, Results.DialogNo)
+        self.assertIn(os.path.join("Home", "Last v3-probe.json"), written)
+        self.assertIn("Failed (1):\nHome/Bad v3: Fusion refused", report, report)
+        bad = [d for d in app.documents.opened if d.name == "Bad v3"][0]
+        self.assertEqual(bad.closed, "discarded", "a failed design stayed open")
+        self.assertIn("1 failed,", ui.messages[-1], ui.messages[-1])
+
+    def test_names_a_file_system_refuses_are_made_safe_and_same_names_kept_apart(self):
+        home = project(
+            "Home: 2",
+            Folder("root", [File("Same"), File("Same")], [Folder("a/b.", [File("x")])]),
+        )
+        written, _, _, _ = run_batch([home], home, Results.DialogNo)
+        self.assertEqual(
+            written,
+            [
+                os.path.join("Home_ 2", "Same v3 (2)-probe.json"),
+                os.path.join("Home_ 2", "Same v3-probe.json"),
+                os.path.join("Home_ 2", "a_b", "x v3-probe.json"),
+                "batch-probe.log",
+                "batch-probe.txt",
+            ],
+            written,
+        )
+
+    def test_stop_ends_the_run_between_designs_and_says_so(self):
+        home = project("Home", Folder("root", [File("One"), File("Two"), File("Three")]))
+        written, report, _, ui = run_batch(
+            [home], home, Results.DialogNo, progress=Progress(stop_after=1)
+        )
+        self.assertEqual(
+            written,
+            [
+                os.path.join("Home", "One v3-probe.json"),
+                "batch-probe.log",
+                "batch-probe.txt",
+            ],
+        )
+        self.assertTrue(report.startswith("Stopped after 1 of 3 designs."), report)
+        self.assertIn("you stopped it", ui.messages[-1], ui.messages[-1])
+
+    def test_a_second_run_into_the_same_folder_carries_on_where_the_first_stopped(self):
+        files = [File("One"), File("Bad", fails=True), File("Two"), File("Three")]
+        home = project("Home", Folder("root", files))
+        _, _, _, _ = run_batch(
+            [home], home, Results.DialogNo, progress=Progress(stop_after=2)
+        )
+        out = CORE.app.userInterface.out
+        written, report, app, _ = run_batch([home], home, Results.DialogNo, out=out)
+        # One is on disk already, so it isn't opened again; Bad only failed,
+        # so it is worth another go.
+        opened = [d.name for d in app.documents.opened]
+        self.assertEqual(opened, ["Bad v3", "Two v3", "Three v3"], opened)
+        self.assertIn("Already probed into this folder (1):\nHome/One v3", report, report)
+        self.assertIn(os.path.join("Home", "Three v3-probe.json"), written)
+
+    def test_a_design_fusion_died_on_is_logged_and_not_tried_again_by_the_same_probe(self):
+        files = [File("One"), File("Boom", fails="crash"), File("Two")]
+        home = project("Home", Folder("root", files))
+        out = tempfile.mkdtemp()
+        with self.assertRaises(Crash):
+            run_batch([home], home, Results.DialogNo, out=out)
+        # The log is all a crash leaves behind, so it must already say what
+        # was written and which design was in hand.
+        log = read(out, "batch-probe.log").splitlines()
+        self.assertEqual(
+            [line.split("\t")[:2] for line in log],
+            [
+                ["started", os.path.join("Home", "One v3-probe.json")],
+                ["written", os.path.join("Home", "One v3-probe.json")],
+                ["started", os.path.join("Home", "Boom v3-probe.json")],
+            ],
+            log,
+        )
+        written, report, app, ui = run_batch([home], home, Results.DialogNo, out=out)
+        opened = [d.name for d in app.documents.opened]
+        self.assertEqual(opened, ["Two v3"], opened)
+        self.assertIn("with this same PurpleCADProbe.py (1)", report, report)
+        self.assertIn("delete their lines from batch-probe.log:\nHome/Boom v3", report, report)
+        self.assertIn("1 skipped for crashing Fusion", ui.messages[-1], ui.messages[-1])
+        # A changed probe is presumably a fix for the crash, so it tries again
+        # without anyone editing the log.
+        real = batch.probe_fingerprint
+        batch.probe_fingerprint = lambda: "changed"
+        try:
+            with self.assertRaises(Crash):
+                run_batch([home], home, Results.DialogNo, out=out)
+        finally:
+            batch.probe_fingerprint = real
+
+    def test_the_probe_never_reads_what_makes_a_derive_load_its_source(self):
+        probe = batch.load_probe()
+        read_names = []
+
+        def prop(name):
+            def get(self):
+                read_names.append(name)
+                return name == "isParametric"
+
+            return property(get)
+
+        names = ["isParametric", "excludedEntities", "sourceDesign", "sourceEntities"]
+        Derive = type("DeriveFeature", (), {n: prop(n) for n in names})
+        derive = Derive()
+        derive.objectType = "adsk::fusion::DeriveFeature"
+        out = probe.reflect(derive, 0)
+        # Reading these made Fusion load the source design, and once crash.
+        self.assertEqual(read_names, ["isParametric"], read_names)
+        self.assertEqual(out["isParametric"], True, out)
+
+    def test_the_probe_writes_documents_and_components_as_names_without_walking_them(self):
+        probe = batch.load_probe()
+        # Walking a document reference reached the DataFile's milestones, a
+        # cloud query that crashed Fusion; walking a component recomputed its
+        # bounding boxes for every plane that points to it, and crashed too.
+        for kind, ns in (("DocumentReference", "core"), ("Component", "fusion")):
+            with self.subTest(kind):
+                read_names = []
+
+                class Watched:
+                    # Every attribute asked for is recorded.
+                    def __getattr__(self, name):
+                        read_names.append(name)
+                        raise AttributeError(name)
+
+                target = Watched.__new__(Watched)
+                object.__setattr__(target, "objectType", "adsk::{}::{}".format(ns, kind))
+                Feature = type("Feature", (), {"link": property(lambda self: target)})
+                feature = Feature()
+                feature.objectType = "adsk::fusion::ExtrudeFeature"
+                out = probe.reflect(feature, 0)
+                self.assertEqual(out["link"], {"type": target.objectType}, out)
+                # ref() may ask for a name and token, nothing more.
+                self.assertEqual(
+                    set(read_names) - {"name", "entityToken"}, set(), read_names
+                )
+
+    def test_the_probe_never_reads_bounding_boxes_fusion_computes_on_each_read(self):
+        probe = batch.load_probe()
+        read_names = []
+
+        def prop(name):
+            def get(self):
+                read_names.append(name)
+                return 1
+
+            return property(get)
+
+        names = ["isGrounded", "orientedMinimumBoundingBox", "preciseBoundingBox"]
+        Occurrence = type("Occurrence", (), {n: prop(n) for n in names})
+        occurrence = Occurrence()
+        occurrence.objectType = "adsk::fusion::Occurrence"
+        probe.reflect(occurrence, 0)
+        self.assertEqual(read_names, ["isGrounded"], read_names)
+
+    def test_the_probe_never_reads_the_faces_a_feature_made(self):
+        probe = batch.load_probe()
+        read_names = []
+
+        def prop(name):
+            def get(self):
+                read_names.append(name)
+                return 1
+
+            return property(get)
+
+        # Fusion crashed freeing one design's PatternElement.faces, and the
+        # importer reads only an element's transform.
+        names = ["isSuppressed", "faces", "sideFaces", "startFaces", "endFaces"]
+        Element = type("PatternElement", (), {n: prop(n) for n in names})
+        element = Element()
+        element.objectType = "adsk::fusion::PatternElement"
+        probe.reflect(element, 0)
+        self.assertEqual(read_names, ["isSuppressed"], read_names)
+
+    def test_a_direct_modelling_design_is_probed_without_its_parameters(self):
+        probe = batch.load_probe()
+
+        class Direct:
+            designType = 0
+            allComponents = Coll([])
+            rootComponent = types.SimpleNamespace(allOccurrences=Coll([]))
+
+            @property
+            def userParameters(self):
+                raise RuntimeError("3 : this is not a parametric design")
+
+            allParameters = userParameters
+
+        app = types.SimpleNamespace(version="test")
+        doc = types.SimpleNamespace(name="Mesh v1")
+        path = os.path.join(tempfile.mkdtemp(), "Mesh v1-probe.json")
+        data = probe.probe(app, doc, Direct(), path)
+        # Nine designs of a real hub failed whole on this, bodies and STEP
+        # included, because the parameters were read before anything else.
+        self.assertEqual((data["userParameters"], data["allParameters"]), ([], []))
+        self.assertNotIn("timeline", data)
+        self.assertTrue(os.path.exists(path), "no dump written")
+
+    def test_loads_the_probe_beside_it_in_the_repo(self):
+        probe = batch.load_probe()
+        self.assertTrue(callable(probe.probe), "PurpleCADProbe has no probe()")
+        self.assertEqual(probe.__file__, batch.PROBE)
+
+
+if __name__ == "__main__":
+    unittest.main()

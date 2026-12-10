@@ -44,6 +44,40 @@ SKIP = {
     "appearance", "material", "sketchCurves", "sketchPoints", "sketchTexts",
     "profiles", "geometricConstraints", "sketchDimensions",
     "physicalProperties", "parentFeature",
+    # Computed on every read, not stored; occurrences and mesh bodies have them.
+    "orientedMinimumBoundingBox", "preciseBoundingBox",
+    # The faces a feature or pattern instance made.  The importer takes its
+    # selections from a feature's inputs, never these; they were a sixth of
+    # the dumps, and Fusion crashed freeing one design's PatternElement.faces.
+    # An edge's two faces are still written, by edge().
+    "faces", "sideFaces", "startFaces", "endFaces",
+}
+
+# Properties of one kind of object only.  A Derive feature's getters for these
+# load the design it derives from, and Fusion can crash doing it: a batch run
+# died in DcExternalDerivedFeature::loadSourceComponent reading
+# excludedEntities of a derive whose source had to be downloaded first.  The
+# other two load the same source.  The importer reads none of them.
+SKIP_BY_KIND = {
+    "DeriveFeature": {"excludedEntities", "sourceDesign", "sourceEntities"},
+}
+
+# Objects written as a name, never walked.
+# Documents and the cloud data behind them: a Derive feature's or a
+# referenced occurrence's documentReference leads to the DataFile, whose
+# milestones, versions and thumbnail are queries to the cloud; counting
+# milestones crashed Fusion inside its MilestoneService.  A Design reached
+# through a property is another design, or this one again.
+# Components: every construction plane and axis points to one, and walking it
+# recomputed its bounding boxes and re-walked its features and occurrences
+# each time -- 195 MB of 328 MB of dumps, and a crash in
+# orientedMinimumBoundingBox.  Bodies and components are listed once at the
+# top level instead.
+NAME_ONLY = {
+    "Document", "FusionDocument", "DocumentReference", "DocumentReferences",
+    "DataFile", "DataFiles", "DataFolder", "DataFolders", "DataProject",
+    "DataProjects", "DataHub", "DataHubs", "DataObject", "DataObjectFuture",
+    "Milestone", "Milestones", "User", "SharedLink", "Design", "Component",
 }
 
 VECTORISH = {
@@ -229,6 +263,8 @@ def value(v, depth):
             return repr(v)
     v = downcast(v)
     kind = kind_of(v)
+    if kind in NAME_ONLY:
+        return ref(v)
     if kind in VECTORISH:
         return {"type": v.objectType, "array": arr(v)}
     if kind.endswith("Parameter"):
@@ -260,8 +296,9 @@ def value(v, depth):
 def reflect(obj, depth):
     out = ref(obj)
     cls = type(obj)
+    skip = SKIP | SKIP_BY_KIND.get(kind_of(obj), set())
     for name in sorted(dir(cls)):
-        if name.startswith("_") or name in SKIP:
+        if name.startswith("_") or name in skip:
             continue
         # Only properties: calling methods could modify the design.
         if not isinstance(getattr(cls, name, None), property):
@@ -489,6 +526,39 @@ def up_preference(app):
     return "Z" if orientation == z_up else "Y"
 
 
+def probe(app, document, design, json_path):
+    """Write the probe of an open design to json_path, its STEP beside it."""
+    # A direct-modelling design has no timeline and no parameters: asking
+    # for either throws "this is not a parametric design".
+    parametric = design.designType == adsk.fusion.DesignTypes.ParametricDesignType
+    data = {
+        "format": "purplecad-fusion-probe",
+        "version": VERSION,
+        "units": "Fusion internal: lengths cm, angles radians",
+        "fusionVersion": app.version,
+        "document": document.name,
+        "designType": design.designType,
+        "userParameters": (
+            [param(p) for p in each(design.userParameters)] if parametric else []
+        ),
+        "allParameters": (
+            [param(p) for p in each(design.allParameters)] if parametric else []
+        ),
+        "components": [c.name for c in each(design.allComponents)],
+        "occurrences": occurrences(design),
+    }
+    attempt(data, "upPreference", lambda: up_preference(app))
+    if parametric:
+        data["timeline"] = timeline(design)
+    data["bodies"] = bodies(design)
+    step_path = os.path.splitext(json_path)[0] + ".step"
+    attempt(data, "step", lambda: export_step(design, step_path))
+
+    with open(json_path, "w") as f:
+        json.dump(data, f, indent=1, default=repr)
+    return data
+
+
 def run(context):
     ui = None
     try:
@@ -506,28 +576,7 @@ def run(context):
         if dlg.showSave() != adsk.core.DialogResults.DialogOK:
             return
 
-        data = {
-            "format": "purplecad-fusion-probe",
-            "version": VERSION,
-            "units": "Fusion internal: lengths cm, angles radians",
-            "fusionVersion": app.version,
-            "document": app.activeDocument.name,
-            "designType": design.designType,
-            "userParameters": [param(p) for p in each(design.userParameters)],
-            "allParameters": [param(p) for p in each(design.allParameters)],
-            "components": [c.name for c in each(design.allComponents)],
-            "occurrences": occurrences(design),
-        }
-        attempt(data, "upPreference", lambda: up_preference(app))
-        # A direct-modelling design has no timeline to read.
-        if design.designType == adsk.fusion.DesignTypes.ParametricDesignType:
-            data["timeline"] = timeline(design)
-        data["bodies"] = bodies(design)
-        step_path = os.path.splitext(dlg.filename)[0] + ".step"
-        attempt(data, "step", lambda: export_step(design, step_path))
-
-        with open(dlg.filename, "w") as f:
-            json.dump(data, f, indent=1, default=repr)
+        data = probe(app, app.activeDocument, design, dlg.filename)
         steps = data.get("timeline", [])
         failed = sum(1 for s in steps if "entityError" in s)
         ui.messageBox(

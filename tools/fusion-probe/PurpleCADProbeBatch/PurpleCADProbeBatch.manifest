@@ -1,0 +1,10 @@
+{
+	"autodeskProduct": "Fusion360",
+	"type": "script",
+	"author": "PurpleCAD",
+	"description": {
+		"": "Run PurpleCADProbe on every design in a project or hub, keeping the Data Panel's folders. Repo only; run it from tools/fusion-probe."
+	},
+	"supportedOS": "windows|mac",
+	"editEnabled": true
+}

@@ -1,5 +1,5 @@
 // Numerical least-squares constraint solver.  Where enforceConstraints
-// (sketchConstraints.js) propagates one move through coincident/H-V/distance
+// (sketchEnforce.js) propagates one move through coincident/H-V/distance
 // rules — fast and good for live drags but unable to resolve a coupled system
 // like "resize one side of a right-angled quad" — this solves ALL constraints
 // at once: every coordinate is a variable, each constraint is a residual that
