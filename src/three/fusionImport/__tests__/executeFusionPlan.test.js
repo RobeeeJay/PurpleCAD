@@ -379,8 +379,10 @@ describe("executeFusionPlan", () => {
   // The medal's hook band had no region, and the hole inside it was within
   // 2% of its area, so the hole was extruded as a disc and the import only
   // failed two steps later.  Moving the plate's hole profile 1 mm sideways
-  // in the dump must stop the import at that extrude, saying why.
-  it("stops at an extrude whose profile matches no region in place", async () => {
+  // in the dump must fail that extrude, saying why.  (This used to expect the
+  // import to stop there; a failed step now taints only what it writes, so
+  // the boss joined onto the cut plate after it is skipped, not built.)
+  it("fails an extrude whose profile matches no region in place, and what is built on it", async () => {
     useStore.getState().newDocument();
     const plan = planFromProbe(
       JSON.parse(fs.readFileSync("test-files/fusion-plate-probe.json", "utf8")),
@@ -392,10 +394,15 @@ describe("executeFusionPlan", () => {
     ];
     const result = await executeFusionPlan(plan);
     expect(result.ok).toBe(false);
-    expect(result.notes.at(-1)).toMatch(
-      /^Stopped: Extrude2: no sketch region matches Fusion's profile of 12\.6 mm2; the nearest in area is 12\.6 mm2 with its centre 1\.00 mm away$/,
-    );
-    expect(result.built.map((b) => b.step)).not.toContain("Extrude2");
+    expect(result.failed).toEqual(["Extrude2"]);
+    expect(result.notes.slice(-3)).toEqual([
+      "Failed: Extrude2: no sketch region matches Fusion's profile of 12.6 mm2; the nearest in area is 12.6 mm2 with its centre 1.00 mm away",
+      "Extrude3: not built, because Plate failed at Extrude2",
+      "Not finished, left as they were before the step that failed: Plate (Extrude2)",
+    ]);
+    const steps = result.built.map((b) => b.step);
+    expect(steps).not.toContain("Extrude2");
+    expect(steps).not.toContain("Extrude3");
   }, 60000);
 
   // Fusion's profile centroid is the centre of the area that is there, so a
@@ -484,6 +491,79 @@ describe("executeFusionPlan", () => {
       Math.abs(volume - Math.PI * 0.5),
       `volume ${volume} cm3, a disc's ${Math.PI * 0.5}`,
     ).toBeLessThan(2 * Math.PI * 1e-4 * 0.5);
+  }, 60000);
+
+  // A step that fails used to stop the whole import, so a fillet OCC refused
+  // on one body lost every later step on every other body.  Now only what
+  // the failed step writes is tainted: a later step reading it is skipped
+  // and says why, and the rest are built.  Ring's fillet names an edge Ring
+  // doesn't have; Ring's move is skipped, Spindle's is built.
+  it("goes on past a failed step, skipping only the steps built on it", async () => {
+    useStore.getState().newDocument();
+    const probe = ringsProbe();
+    const body = (name) => ({
+      items: [{ type: "adsk::fusion::BRepBody", name }],
+    });
+    const lift = (name, bodyName) => ({
+      name,
+      entityType: "adsk::fusion::MoveFeature",
+      entity: { bodies: body(bodyName) },
+      inputs: {
+        inputEntities: body(bodyName),
+        definition: {
+          type: "adsk::fusion::MoveFeatureFreeMoveDefinition",
+          transform: {
+            array: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.1, 0, 0, 0, 1],
+          },
+        },
+      },
+    });
+    probe.timeline.push(
+      {
+        name: "Fillet1",
+        entityType: "adsk::fusion::FilletFeature",
+        entity: { bodies: body("Ring") },
+        inputs: {
+          edgeSets: {
+            items: [
+              {
+                type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+                radius: { expression: "0.5 mm", value: 0.05 },
+                edges: {
+                  items: [
+                    {
+                      type: "adsk::fusion::BRepEdge",
+                      curve: "Line3D",
+                      start: [5, 5, 0],
+                      end: [5, 5, 0.36],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+      lift("Lift ring", "Ring"),
+      lift("Lift spindle", "Spindle"),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    const notes = result.notes.join("\n");
+    expect(result.ok, notes).toBe(false);
+    expect(result.failed, notes).toEqual(["Fillet1"]);
+    expect(notes).toMatch(/^Failed: Fillet1: /m);
+    expect(notes).toContain(
+      "Lift ring: not built, because Ring failed at Fillet1",
+    );
+    expect(notes).toContain(
+      "Not finished, left as they were before the step that failed: Ring (Fillet1)",
+    );
+    // Only Spindle was moved.
+    const { items, history } = useStore.getState();
+    const moved = history
+      .filter((h) => h.instruction.type === "transform")
+      .map((h) => items.find((i) => i.id === h.instruction.itemId)?.name);
+    expect(moved, notes).toEqual(["Spindle"]);
   }, 60000);
 
   // A join can work on several bodies at once (participantBodies), and they

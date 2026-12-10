@@ -94,7 +94,7 @@ function run(dump) {
       }
       done++;
       console.log(
-        `[${done}/${todo.length}] ${path.relative(root, dump)}: ${r.phase}${r.ok === false ? " (stopped)" : ""}${signal ? " KILLED" : ""} ${(r.ms / 1000).toFixed(0)}s`,
+        `[${done}/${todo.length}] ${path.relative(root, dump)}: ${r.phase}${r.failed?.length ? ` (${r.failed.length} failed)` : ""}${signal ? " KILLED" : ""} ${(r.ms / 1000).toFixed(0)}s`,
       );
       resolve();
     });

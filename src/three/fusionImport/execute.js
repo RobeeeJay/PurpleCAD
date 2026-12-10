@@ -650,8 +650,9 @@ async function addBevel(step, itemId) {
   return note;
 }
 
-// Returns what was built and every note on the way.  A step that throws stops
-// the import there: later steps build on it.
+// Returns what was built, every note on the way, and the steps that failed.
+// A step that throws taints what it writes (plan.js#stepIO): a later step
+// that reads any of it is skipped, saying why, and every other step is built.
 export async function executeFusionPlan(plan) {
   const notes = [...plan.report];
   const built = [];
@@ -672,8 +673,20 @@ export async function executeFusionPlan(plan) {
   // Per sketch id, the shape each of its planned texts became (or null).
   const sketchTexts = new Map();
   const bodies = new Map();
-  try {
-    for (const step of plan.steps) {
+  // Each name a failed step wrote, with the step it failed at.
+  const tainted = new Map();
+  const failed = [];
+  for (const step of plan.steps) {
+    const blocked = step.reads.find((r) => tainted.has(r));
+    if (blocked) {
+      const at = tainted.get(blocked);
+      notes.push(
+        `${step.name}: not built, because ${blocked.replace(/^\w+:/, "")} failed at ${at}`,
+      );
+      for (const w of step.writes) tainted.set(w, at);
+      continue;
+    }
+    try {
       if (step.kind === "sketch") {
         const id = addSketch(step);
         sketches.set(step.name, id);
@@ -770,10 +783,27 @@ export async function executeFusionPlan(plan) {
         if (note) notes.push(note);
         built.push({ step: step.name, id });
       }
+    } catch (err) {
+      // Some failures name their step and some don't.
+      const why = err.message.startsWith(`${step.name}: `)
+        ? err.message.slice(step.name.length + 2)
+        : err.message;
+      notes.push(`Failed: ${step.name}: ${why}`);
+      failed.push(step.name);
+      for (const w of step.writes) tainted.set(w, step.name);
+      // It may have failed part-way through a commit; the next step starts
+      // on a settled model.
+      await waitForSettled();
     }
-  } catch (err) {
-    notes.push(`Stopped: ${err.message}`);
-    return { ok: false, built, notes };
   }
-  return { ok: true, built, notes };
+  // These are in the document and look finished, so the alert says they
+  // aren't.
+  const unfinished = [...tainted]
+    .filter(([w]) => w.startsWith("body:") && bodies.has(w.slice(5)))
+    .map(([w, at]) => `${w.slice(5)} (${at})`);
+  if (unfinished.length)
+    notes.push(
+      `Not finished, left as they were before the step that failed: ${unfinished.join(", ")}`,
+    );
+  return { ok: failed.length === 0, built, notes, failed };
 }

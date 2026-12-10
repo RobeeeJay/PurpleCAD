@@ -74,10 +74,16 @@ it.skipIf(!dump)(
     try {
       result = await executeFusionPlan(plan);
     } catch (err) {
-      result = { ok: false, built: [], notes: [`Threw: ${err.message}`] };
+      result = {
+        ok: false,
+        built: [],
+        notes: [`Threw: ${err.message}`],
+        failed: [],
+      };
       record.executeStack = String(err.stack).split("\n").slice(0, 6);
     }
     record.ok = result.ok;
+    record.failed = result.failed;
     record.notes = result.notes.slice(plan.report.length);
     record.built = result.built.length;
     record.phase = "measure";

@@ -603,20 +603,61 @@ export function probeVersionNote(version) {
   return null;
 }
 
+// What a planned step reads and writes, as "sketch:<name>" and
+// "body:<name>".  The executor skips a step that reads anything a failed step
+// wrote, so this has to be everything: a step reads only what it names (an
+// extrude's start or end face is a number by now), and a step kind missing
+// here throws rather than run unguarded.
+export function stepIO(step) {
+  const bodies = (names) => names.filter(Boolean).map((n) => `body:${n}`);
+  const sketches = (names) => names.map((n) => `sketch:${n}`);
+  const targets = step.op === "new" ? [] : (step.targets ?? []);
+  switch (step.kind) {
+    case "sketch":
+      return { reads: [], writes: sketches([step.name]) };
+    case "extrude":
+      return {
+        reads: [...sketches([step.sketch]), ...bodies(targets)],
+        // A join merges its targets into the body Fusion reports after it.
+        writes: bodies([...step.bodyNames, ...targets]),
+      };
+    case "loft":
+      return {
+        reads: [
+          ...sketches(step.sections.map((x) => x.sketch)),
+          ...bodies(targets),
+        ],
+        writes: bodies([...step.bodyNames, ...targets]),
+      };
+    case "combine":
+      return {
+        reads: bodies([step.target, ...step.tools]),
+        writes: bodies([step.target, ...(step.keepTools ? [] : step.tools)]),
+      };
+    case "copy":
+      return { reads: bodies([step.from]), writes: bodies([step.to]) };
+    case "move":
+      return { reads: bodies(step.bodyNames), writes: bodies(step.bodyNames) };
+    case "pattern":
+      return { reads: bodies([step.source]), writes: bodies(step.copies) };
+    case "fillet":
+    case "chamfer":
+      return {
+        reads: bodies([step.bodyName]),
+        writes: bodies([step.bodyName]),
+      };
+  }
+  throw new Error(`no reads and writes for a ${step.kind} step`);
+}
+
 // Why a planned step can't take a pattern's copies, or null.  The copies are
 // one body here, so a step must take all of them or none: turning one copy
 // would turn them all.
 function splitPattern(step, patterns) {
   const takes = new Set(
-    [
-      ...(step.op !== "new" ? (step.targets ?? []) : []),
-      step.target,
-      ...(step.tools ?? []),
-      step.from,
-      ...(step.kind === "move" ? step.bodyNames : []),
-      step.bodyName,
-      step.source,
-    ].filter(Boolean),
+    stepIO(step)
+      .reads.filter((r) => r.startsWith("body:"))
+      .map((r) => r.slice("body:".length)),
   );
   for (const [name, copies] of patterns) {
     const n = copies.filter((c) => takes.has(c)).length;
@@ -783,5 +824,11 @@ export function planFromProbe(probe, { up } = {}) {
       .filter((b) => b.volume > 0)
       .map((b) => [b.name, b.volume]),
   );
-  return { variables, steps, report, bodyCentres, bodyVolumes };
+  return {
+    variables,
+    steps: steps.map((s) => ({ ...s, ...stepIO(s) })),
+    report,
+    bodyCentres,
+    bodyVolumes,
+  };
 }

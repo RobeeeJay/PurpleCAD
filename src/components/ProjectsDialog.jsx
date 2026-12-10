@@ -70,13 +70,14 @@ const ProjectsDialog = () => {
       await createProject(fusionDesignName(probe, file.name));
       const result = await executeFusionPlan(plan);
       const built = new Set(result.built.map((b) => b.step)).size;
+      const failed = result.failed.length;
       // A report of several lines, which the 4-second toast is too small
       // and too alarming for, and a native alert too tall for when there
       // are many.
       useStore.getState().showImportReport({
         title: result.ok
           ? `Rebuilt ${built} steps of the Fusion design.`
-          : `The Fusion import stopped after ${built} steps.`,
+          : `Rebuilt ${built} steps of the Fusion design. ${failed === 1 ? "One step" : `${failed} steps`} failed, and what was built on ${failed === 1 ? "it" : "them"} was left out.`,
         notes: result.notes,
       });
     } catch (err) {

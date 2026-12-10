@@ -102,8 +102,17 @@ describe("planFromProbe", () => {
       copy("Copy3", ["Ghost"], ["Ghost (1)"]),
     );
     const plan = planFromProbe(probe);
+    // reads/writes name what a failed step taints for the executor: a copy
+    // built from a broken body is broken too.
     expect(plan.steps.filter((s) => s.kind === "copy")).toEqual([
-      { kind: "copy", name: "Copy1", from: block, to: `${block} (1)` },
+      {
+        kind: "copy",
+        name: "Copy1",
+        from: block,
+        to: `${block} (1)`,
+        reads: [`body:${block}`],
+        writes: [`body:${block} (1)`],
+      },
     ]);
     expect(plan.report).toContain(
       "Copy2: not imported yet, because it copies more than one body, and the dump doesn't say which copy came from which",
@@ -146,6 +155,8 @@ describe("planFromProbe", () => {
       combine("Odd", block, ["A"], 3, false),
     );
     const plan = planFromProbe(probe);
+    // A consumed tool is written as well as read: if the Combine fails, a
+    // later step naming B must not find it as if it had been used up.
     expect(plan.steps.filter((s) => s.kind === "combine")).toEqual([
       {
         kind: "combine",
@@ -154,6 +165,8 @@ describe("planFromProbe", () => {
         target: block,
         tools: ["A"],
         keepTools: true,
+        reads: [`body:${block}`, "body:A"],
+        writes: [`body:${block}`],
       },
       {
         kind: "combine",
@@ -162,6 +175,8 @@ describe("planFromProbe", () => {
         target: block,
         tools: ["B"],
         keepTools: false,
+        reads: [`body:${block}`, "body:B"],
+        writes: [`body:${block}`, "body:B"],
       },
     ]);
     expect(plan.report).toContain(
