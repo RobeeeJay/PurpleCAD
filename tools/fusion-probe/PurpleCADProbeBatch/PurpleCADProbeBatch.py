@@ -14,9 +14,9 @@ nothing unsaved in it is lost.
 Every design is logged to batch-probe.log in the chosen folder as it goes, so
 the record survives Fusion crashing part way.  Run it again into the same
 folder and it carries on: a design whose probe is already there is skipped,
-and so is one that Fusion died on last time, unless PurpleCADProbe.py has
-changed since.  A summary of the run goes to
-batch-probe.txt.
+unless an older version of PurpleCADProbe wrote it, and so is one that Fusion
+died on last time, unless PurpleCADProbe.py has changed since.  A summary of
+the run goes to batch-probe.txt.
 """
 import hashlib
 import importlib.util
@@ -118,6 +118,17 @@ def plan(todo, out):
 LOG = "batch-probe.log"
 
 
+def probed_version(json_path):
+    """The probe version a dump says it was written by, 0 if it doesn't say.
+
+    The probe writes "format" and then "version" first, so the first lines
+    are enough, and a hub's dumps run to tens of megabytes each.
+    """
+    with open(json_path, encoding="utf-8", errors="replace") as f:
+        found = re.search(r'"version":\s*(\d+)', f.read(200))
+    return int(found.group(1)) if found else 0
+
+
 def probe_fingerprint():
     """Which PurpleCADProbe.py a crash happened under."""
     with open(PROBE, "rb") as f:
@@ -161,9 +172,16 @@ def probe_all(app, probe, planned, out, progress, fingerprint):
         if earlier.get(rel) == ("started", fingerprint):
             done["crashed"].append(where)
             continue
+        # A dump from an older probe is missing whatever the newer one
+        # writes (version 7 added a timeline group's features), so it is
+        # probed again over the top.
+        older = None
         if os.path.exists(json_path):
-            done["skipped"].append(where)
-            continue
+            version = probed_version(json_path)
+            if version >= probe.VERSION:
+                done["skipped"].append(where)
+                continue
+            older = version
         progress.message = "{} ({} of {})".format(where, k + 1, len(planned))
         progress.progressValue = k
         adsk.doEvents()
@@ -182,7 +200,12 @@ def probe_all(app, probe, planned, out, progress, fingerprint):
                 data.get("stepError")
             )
             log(out, "written", rel, note)
-            done["written"].append(rel + (" ({})".format(note) if note else ""))
+            notes = [note] if note else []
+            if older is not None:
+                notes.append("was version {}".format(older))
+            done["written"].append(
+                rel + (" ({})".format("; ".join(notes)) if notes else "")
+            )
             if not opened:
                 done["left_open"].append(where)
         except Exception as e:

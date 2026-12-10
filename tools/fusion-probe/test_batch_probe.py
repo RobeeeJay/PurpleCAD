@@ -142,19 +142,30 @@ class UI:
         return self.progress
 
 
+FAKE_VERSION = 7
+
+
 def fake_probe():
     def probe(app, doc, design, json_path):
         if design.fails == "crash":
             raise Crash()
         if design.fails:
             raise RuntimeError("Fusion refused\nsecond line")
-        data = {"document": doc.name, "step": "x.step"}
+        # Laid out as the real probe writes it: format and version first.
+        data = {
+            "format": "purplecad-fusion-probe",
+            "version": FAKE_VERSION,
+            "document": doc.name,
+            "step": "x.step",
+        }
         with open(json_path, "w") as f:
-            json.dump(data, f)
+            json.dump(data, f, indent=1)
         return data
 
     return types.SimpleNamespace(
-        probe=probe, short_error=lambda e: str(e).splitlines()[0]
+        probe=probe,
+        short_error=lambda e: str(e).splitlines()[0],
+        VERSION=FAKE_VERSION,
     )
 
 
@@ -306,6 +317,39 @@ class BatchProbe(unittest.TestCase):
         self.assertEqual(opened, ["Bad v3", "Two v3", "Three v3"], opened)
         self.assertIn("Already probed into this folder (1):\nHome/One v3", report, report)
         self.assertIn(os.path.join("Home", "Three v3-probe.json"), written)
+
+    def test_a_dump_from_an_older_probe_is_probed_again_over_the_top(self):
+        files = [File("Old"), File("Current"), File("Newer")]
+        home = project("Home", Folder("root", files))
+        out = tempfile.mkdtemp()
+        os.makedirs(os.path.join(out, "Home"))
+        for name, version in (
+            ("Old", FAKE_VERSION - 1),
+            ("Current", FAKE_VERSION),
+            ("Newer", FAKE_VERSION + 1),
+        ):
+            with open(os.path.join(out, "Home", name + " v3-probe.json"), "w") as f:
+                json.dump({"format": "purplecad-fusion-probe", "version": version}, f, indent=1)
+        written, report, app, _ = run_batch([home], home, Results.DialogNo, out=out)
+        # Version 7 writes what version 6 left out (a timeline group's
+        # features), and the dumps a hub already had were all version 6: a
+        # run that skipped them by name could never bring that across.
+        opened = [d.name for d in app.documents.opened]
+        self.assertEqual(opened, ["Old v3"], opened)
+        dump = json.loads(read(out, os.path.join("Home", "Old v3-probe.json")))
+        self.assertEqual(dump["version"], FAKE_VERSION, dump)
+        self.assertIn(
+            "{} (was version {})".format(
+                os.path.join("Home", "Old v3-probe.json"), FAKE_VERSION - 1
+            ),
+            report,
+            report,
+        )
+        self.assertIn(
+            "Already probed into this folder (2):\nHome/Current v3\nHome/Newer v3",
+            report,
+            report,
+        )
 
     def test_a_design_fusion_died_on_is_logged_and_not_tried_again_by_the_same_probe(self):
         files = [File("One"), File("Boom", fails="crash"), File("Two")]
