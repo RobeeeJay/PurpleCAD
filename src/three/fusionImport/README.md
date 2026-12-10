@@ -82,7 +82,7 @@ Some things it can't help with:
 
 - **It's slow.** Every design is downloaded before it opens, then the probe rolls the timeline through it as usual.
 - **A dialog stops it.** If a design opens with a question, a missing reference for example, the run waits until you answer it. A script can catch an error but not a dialog.
-- **Its crash handling has only been tested against a stand-in.** The first real run was the old version, the one that kept no log. Its tests (`tools/fusion-probe/test_batch_probe.py`, run by `npm test`) drive it against a stand-in for Fusion's API: which designs it finds, where each one goes, what it opens and closes, and what a second run does after a stop or a crash. Whether Fusion behaves like the stand-in is only known from a real run, so read `batch-probe.txt` afterwards.
+- **Getting to the end of one hub took five runs.** The first four each ended in a Fusion crash on a different design, each fixed above, and each later run carried on from the log, retrying the crasher once the probe had changed. The fifth finished, with all 201 designs written and none failed. Its tests (`tools/fusion-probe/test_batch_probe.py`, run by `npm test`) drive the same paths against a stand-in for Fusion's API: which designs it finds, where each one goes, what it opens and closes, and what a second run does after a stop or a crash. Read `batch-probe.txt` after a run either way.
 - **A design that crashes Fusion some other way will still crash it.** The fixes above cover the four crashes seen so far, each found only by running again. The log means you lose that design and not the run.
 
 The same goes for the one-design probe if you work from the repo: add `tools/fusion-probe/PurpleCADProbe` to Fusion directly, and it can't fall behind.
