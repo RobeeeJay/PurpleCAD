@@ -32,6 +32,39 @@ The script only reads. It never calls anything that changes the design, but it d
 
 If you keep your dumps in the repo's `fusion-exports/` folder, git ignores them. They're your models, not project files.
 
+### Probing a Whole Project at Once
+
+Running the probe by hand on fifteen designs gets old fast, and it's how a copy of the script in another folder ended up one version behind the repo: every dump it wrote was rewritten and still said version 5. So there's a second script for working from the repo, `tools/fusion-probe/PurpleCADProbeBatch/`, which probes every design in a project, or in every project of a hub, in one run. The app doesn't ship it. It doesn't carry a copy of the probe either: it loads `PurpleCADProbe.py` from the folder beside it each time it runs, so add it to Fusion from the repo itself. Moved anywhere else, it stops and says where it expected the probe to be.
+
+1. In Fusion, open **Utilities > Scripts and Add-Ins**, click **+** and pick `tools/fusion-probe/PurpleCADProbeBatch` in the repo.
+2. Make the project you want the active one in the Data Panel, then run **PurpleCADProbeBatch**.
+3. Answer **Yes** to probe every project in the hub, or **No** for just the active project.
+4. Pick a folder for the dumps. A progress box follows each design, and **Stop** ends the run after the design it's on.
+
+The Data Panel's folders come across as folders under the one you picked, starting with the project's name. A design in the folder `Parts/Clips` of a project called `Home` lands like this:
+
+```
+<the folder you picked>/
+  batch-probe.txt
+  Home/
+    Parts/
+      Clips/
+        Fridge Clip v14-probe.json
+        Fridge Clip v14-probe.step
+```
+
+The names are Fusion's own, version and all, the same as the one-design probe writes. A character Windows or macOS won't have in a file name becomes `_`, and two designs with the same name in one folder get `(2)` and so on rather than overwriting each other.
+
+Each design is opened, probed and closed WITHOUT saving, so the marker moves the probe makes never reach your files. A design you already had open is probed where it is and left open, since closing it unsaved would throw away whatever you'd changed in it. Like the one-design probe, it may then offer to save when you close it, and there's still nothing to save. A design that fails doesn't stop the run. `batch-probe.txt` lists what was written, what failed and why, and what was left open.
+
+Some things it can't help with:
+
+- **It's slow.** Every design is downloaded before it opens, then the probe rolls the timeline through it as usual.
+- **A dialog stops it.** If a design opens with a question, a missing reference for example, the run waits until you answer it. A script can catch an error but not a dialog.
+- **It hasn't been run in Fusion yet.** Its tests (`tools/fusion-probe/test_batch_probe.py`, run by `npm test`) drive it against a stand-in for Fusion's API: which designs it finds, where each one goes, what it opens and closes. Whether the real API behaves like the stand-in is only known from a real run, so read `batch-probe.txt` after the first one.
+
+The same goes for the one-design probe if you work from the repo: add `tools/fusion-probe/PurpleCADProbe` to Fusion directly, and it can't fall behind.
+
 ## Step Two - Import It into PurpleCAD
 
 Open the **Projects** dialog, choose **Import Fusion design** and pick the `.json`. (It used to be in **Load / Import**, which now only adds to the project that's open.) The design opens as a new project named after it, the way a `.pcad` does, so the project you had open is left alone. The name is the one Fusion gives the document ("Box Set Vertical Stand v4"), or the file's name without `-probe` for a dump that doesn't record it. It's built one step at a time, and when it's done an alert lists everything that was left out or approximated. Read that list: it's the only place you'll be told that a constraint wasn't carried over.

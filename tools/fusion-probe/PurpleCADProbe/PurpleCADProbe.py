@@ -489,6 +489,33 @@ def up_preference(app):
     return "Z" if orientation == z_up else "Y"
 
 
+def probe(app, document, design, json_path):
+    """Write the probe of an open design to json_path, its STEP beside it."""
+    data = {
+        "format": "purplecad-fusion-probe",
+        "version": VERSION,
+        "units": "Fusion internal: lengths cm, angles radians",
+        "fusionVersion": app.version,
+        "document": document.name,
+        "designType": design.designType,
+        "userParameters": [param(p) for p in each(design.userParameters)],
+        "allParameters": [param(p) for p in each(design.allParameters)],
+        "components": [c.name for c in each(design.allComponents)],
+        "occurrences": occurrences(design),
+    }
+    attempt(data, "upPreference", lambda: up_preference(app))
+    # A direct-modelling design has no timeline to read.
+    if design.designType == adsk.fusion.DesignTypes.ParametricDesignType:
+        data["timeline"] = timeline(design)
+    data["bodies"] = bodies(design)
+    step_path = os.path.splitext(json_path)[0] + ".step"
+    attempt(data, "step", lambda: export_step(design, step_path))
+
+    with open(json_path, "w") as f:
+        json.dump(data, f, indent=1, default=repr)
+    return data
+
+
 def run(context):
     ui = None
     try:
@@ -506,28 +533,7 @@ def run(context):
         if dlg.showSave() != adsk.core.DialogResults.DialogOK:
             return
 
-        data = {
-            "format": "purplecad-fusion-probe",
-            "version": VERSION,
-            "units": "Fusion internal: lengths cm, angles radians",
-            "fusionVersion": app.version,
-            "document": app.activeDocument.name,
-            "designType": design.designType,
-            "userParameters": [param(p) for p in each(design.userParameters)],
-            "allParameters": [param(p) for p in each(design.allParameters)],
-            "components": [c.name for c in each(design.allComponents)],
-            "occurrences": occurrences(design),
-        }
-        attempt(data, "upPreference", lambda: up_preference(app))
-        # A direct-modelling design has no timeline to read.
-        if design.designType == adsk.fusion.DesignTypes.ParametricDesignType:
-            data["timeline"] = timeline(design)
-        data["bodies"] = bodies(design)
-        step_path = os.path.splitext(dlg.filename)[0] + ".step"
-        attempt(data, "step", lambda: export_step(design, step_path))
-
-        with open(dlg.filename, "w") as f:
-            json.dump(data, f, indent=1, default=repr)
+        data = probe(app, app.activeDocument, design, dlg.filename)
         steps = data.get("timeline", [])
         failed = sum(1 for s in steps if "entityError" in s)
         ui.messageBox(
