@@ -46,6 +46,15 @@ SKIP = {
     "physicalProperties", "parentFeature",
 }
 
+# Properties of one kind of object only.  A Derive feature's getters for these
+# load the design it derives from, and Fusion can crash doing it: a batch run
+# died in DcExternalDerivedFeature::loadSourceComponent reading
+# excludedEntities of a derive whose source had to be downloaded first.  The
+# other two load the same source.  The importer reads none of them.
+SKIP_BY_KIND = {
+    "DeriveFeature": {"excludedEntities", "sourceDesign", "sourceEntities"},
+}
+
 VECTORISH = {
     "Point2D", "Point3D", "Vector2D", "Vector3D", "Matrix2D", "Matrix3D",
 }
@@ -260,8 +269,9 @@ def value(v, depth):
 def reflect(obj, depth):
     out = ref(obj)
     cls = type(obj)
+    skip = SKIP | SKIP_BY_KIND.get(kind_of(obj), set())
     for name in sorted(dir(cls)):
-        if name.startswith("_") or name in SKIP:
+        if name.startswith("_") or name in skip:
             continue
         # Only properties: calling methods could modify the design.
         if not isinstance(getattr(cls, name, None), property):

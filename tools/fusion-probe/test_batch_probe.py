@@ -271,6 +271,26 @@ class BatchProbe(unittest.TestCase):
         self.assertTrue(report.startswith("Stopped after 1 of 3 designs."), report)
         self.assertIn("you stopped it", ui.messages[-1], ui.messages[-1])
 
+    def test_the_probe_never_reads_what_makes_a_derive_load_its_source(self):
+        probe = batch.load_probe()
+        read_names = []
+
+        def prop(name):
+            def get(self):
+                read_names.append(name)
+                return name == "isParametric"
+
+            return property(get)
+
+        names = ["isParametric", "excludedEntities", "sourceDesign", "sourceEntities"]
+        Derive = type("DeriveFeature", (), {n: prop(n) for n in names})
+        derive = Derive()
+        derive.objectType = "adsk::fusion::DeriveFeature"
+        out = probe.reflect(derive, 0)
+        # Reading these made Fusion load the source design, and once crash.
+        self.assertEqual(read_names, ["isParametric"], read_names)
+        self.assertEqual(out["isParametric"], True, out)
+
     def test_loads_the_probe_beside_it_in_the_repo(self):
         probe = batch.load_probe()
         self.assertTrue(callable(probe.probe), "PurpleCADProbe has no probe()")
