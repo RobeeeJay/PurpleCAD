@@ -46,6 +46,11 @@ SKIP = {
     "physicalProperties", "parentFeature",
     # Computed on every read, not stored; occurrences and mesh bodies have them.
     "orientedMinimumBoundingBox", "preciseBoundingBox",
+    # The faces a feature or pattern instance made.  The importer takes its
+    # selections from a feature's inputs, never these; they were a sixth of
+    # the dumps, and Fusion crashed freeing one design's PatternElement.faces.
+    # An edge's two faces are still written, by edge().
+    "faces", "sideFaces", "startFaces", "endFaces",
 }
 
 # Properties of one kind of object only.  A Derive feature's getters for these

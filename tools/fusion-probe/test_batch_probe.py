@@ -406,6 +406,26 @@ class BatchProbe(unittest.TestCase):
         probe.reflect(occurrence, 0)
         self.assertEqual(read_names, ["isGrounded"], read_names)
 
+    def test_the_probe_never_reads_the_faces_a_feature_made(self):
+        probe = batch.load_probe()
+        read_names = []
+
+        def prop(name):
+            def get(self):
+                read_names.append(name)
+                return 1
+
+            return property(get)
+
+        # Fusion crashed freeing one design's PatternElement.faces, and the
+        # importer reads only an element's transform.
+        names = ["isSuppressed", "faces", "sideFaces", "startFaces", "endFaces"]
+        Element = type("PatternElement", (), {n: prop(n) for n in names})
+        element = Element()
+        element.objectType = "adsk::fusion::PatternElement"
+        probe.reflect(element, 0)
+        self.assertEqual(read_names, ["isSuppressed"], read_names)
+
     def test_a_direct_modelling_design_is_probed_without_its_parameters(self):
         probe = batch.load_probe()
 
