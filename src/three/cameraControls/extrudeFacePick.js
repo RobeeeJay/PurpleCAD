@@ -1,11 +1,15 @@
-// Picking a face for the extrude dialog: "Start from…" (where the prism begins)
-// and "To…" (where it ends -- fills in the distance).  Split out of extrude.js,
-// which owns the profile list and the preview prisms and passes them in.
+// Picking a face for the extrude dialog: the face a profile is read from,
+// "Start from…" (where the prism begins) and "To…" (where it ends -- fills in
+// the distance).  Split out of extrude.js, which owns the profile list and the
+// preview prisms and passes them in.
 
 import * as THREE from "three";
 import { useStore } from "../../store";
 import { MM_PER_UNIT } from "../sceneObjects.js";
 import { EXTRUDE_FACE_HIGHLIGHT_ALT } from "../theme.js";
+import { activePrecision } from "../resolution.js";
+import { withLivePolygons, withLiveDepth } from "../csgUtils.js";
+import { readFaceProfile } from "./extrudeGeometry.js";
 
 // The extrude distance that ends the prism on a picked point: its signed
 // distance along the extrude normal from the profile plane, less the start
@@ -26,6 +30,34 @@ export function distanceToFace({
     faceNormal && faceCorner && Math.abs(faceNormal.dot(normal)) > 1 - 1e-9;
   const on = parallel ? faceCorner : point;
   return on.clone().sub(origin).dot(normal) - (startOffset ?? 0);
+}
+
+// The profile of the flat face picked at a point and normal in a body's
+// mesh frame (the frame its OCC shape is built in): the face's own outline,
+// holes and exact curves, read from the shape (faceOutline).  Null, saying
+// so, when the face isn't flat -- there is no profile to extrude then.
+export async function readPickedFaceProfile(items, itemId, n, c) {
+  const item = items.find((i) => i.id === itemId);
+  if (!item) return null;
+  const printPrecision = activePrecision();
+  const source = withLivePolygons(
+    withLiveDepth({ ...item }, item.depth),
+    items,
+    printPrecision,
+  );
+  const pick = { nx: n.x, ny: n.y, nz: n.z, cx: c.x, cy: c.y, cz: c.z };
+  const profile = await readFaceProfile(
+    source,
+    items,
+    pick,
+    printPrecision,
+  ).catch((err) => {
+    console.warn(`Couldn't read the face's outline: ${err.message}`);
+    return null;
+  });
+  if (!profile)
+    useStore.getState().showNotification?.("Only a flat face can be extruded");
+  return profile;
 }
 
 export function createExtrudeFacePick({

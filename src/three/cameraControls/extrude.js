@@ -18,12 +18,9 @@ import { resolveItemDepth, formatAsFormula } from "../geometryParams.js";
 import { polyArea, polyContainsPoint } from "../sceneObjects.js";
 import {
   makeExtrudePreviewMesh,
-  readFaceProfile,
   sameFace,
   bestProfileMatchIndex,
 } from "./extrudeGeometry.js";
-import { activePrecision } from "../resolution.js";
-import { withLivePolygons, withLiveDepth } from "../csgUtils.js";
 import {
   runCutExtrusion,
   runCutExtrudes,
@@ -36,7 +33,10 @@ import {
 // Re-exported: the agent API builds its extrudes with it.
 export { buildExtrudeDef };
 import { EXTRUDE_FACE_HIGHLIGHT } from "../theme.js";
-import { createExtrudeFacePick } from "./extrudeFacePick.js";
+import {
+  createExtrudeFacePick,
+  readPickedFaceProfile,
+} from "./extrudeFacePick.js";
 
 export function createExtrudeHelpers(
   { scene, renderer, objectsRef, itemsRef, extrudeSelectGroupRef },
@@ -280,37 +280,6 @@ export function createExtrudeHelpers(
     rebuildPreviews(resolveItemDepth(sourceItems[0]));
   };
 
-  // The profile of the flat face picked at a point and normal in a body's
-  // mesh frame (the frame its OCC shape is built in): the face's own outline,
-  // holes and exact curves, read from the shape (faceOutline).  Null, saying
-  // so, when the face isn't flat -- there is no profile to extrude then.
-  const exactFaceProfile = async (itemId, n, c) => {
-    const items = itemsRef.current;
-    const item = items.find((i) => i.id === itemId);
-    if (!item) return null;
-    const printPrecision = activePrecision();
-    const source = withLivePolygons(
-      withLiveDepth({ ...item }, item.depth),
-      items,
-      printPrecision,
-    );
-    const pick = { nx: n.x, ny: n.y, nz: n.z, cx: c.x, cy: c.y, cz: c.z };
-    const profile = await readFaceProfile(
-      source,
-      items,
-      pick,
-      printPrecision,
-    ).catch((err) => {
-      console.warn(`Couldn't read the face's outline: ${err.message}`);
-      return null;
-    });
-    if (!profile)
-      useStore
-        .getState()
-        .showNotification?.("Only a flat face can be extruded");
-    return profile;
-  };
-
   // Extrude the currently-selected solid face along its normal — the
   // shortcut the React extrude button takes when a face is selected, so the
   // user doesn't have to re-click the face in profile-select mode.  Returns
@@ -321,7 +290,8 @@ export function createExtrudeHelpers(
     const face = sub?.faces?.[0];
     if (!face || face.cx == null) return false;
     if (!objectsRef.current[sub.itemId]) return false;
-    void exactFaceProfile(
+    void readPickedFaceProfile(
+      itemsRef.current,
       sub.itemId,
       { x: face.nx, y: face.ny, z: face.nz },
       { x: face.cx, y: face.cy, z: face.cz },
@@ -415,14 +385,23 @@ export function createExtrudeHelpers(
     }
   };
 
-  const handleExtrudeProfileClick = async (screenX, screenY, shift = false) => {
+  // Face clicks still reading their outline, a round trip to the OCC worker:
+  // Confirm waits for them, or it finds nothing to extrude and does nothing.
+  const pendingPicks = new Set();
+  const handleExtrudeProfileClick = (screenX, screenY, shift = false) => {
+    const pick = pickExtrudeProfile(screenX, screenY, shift);
+    pendingPicks.add(pick);
+    return pick.finally(() => pendingPicks.delete(pick));
+  };
+  const pickExtrudeProfile = async (screenX, screenY, shift) => {
     const found = findProfileAt(screenX, screenY);
     if (!found) return;
     const kind = extrudeProfileList[0]?.type;
     if (found.hit) {
       if (kind && kind !== "face") return;
       const { object, face, point } = found.hit;
-      found.profile = await exactFaceProfile(
+      found.profile = await readPickedFaceProfile(
+        itemsRef.current,
         object.userData.itemId,
         face.normal,
         object.worldToLocal(point.clone()),
@@ -546,9 +525,6 @@ export function createExtrudeHelpers(
     if (changed) rebuildPreviews(currentDepthValue());
   };
 
-  // The extrude item definition for a profile.  Used both for items added to the
-  // store and as the EMBEDDED prism recipes inside a multi-area union (so the
-  // whole multi-area extrude is one timeline entry, not N prisms + a union).
   // Create one extrude item from a profile and, for a cut, run its per-target
   // difference.  (Multi-area non-cut prisms are created together via addItems
   // and fused by a separate union; this path handles cuts and lone extrudes.)
@@ -585,6 +561,10 @@ export function createExtrudeHelpers(
   };
 
   const finalizeExtrude = (depthOverride = null, formulaOverride = null) => {
+    if (pendingPicks.size)
+      return void Promise.allSettled(pendingPicks).then(() =>
+        finalizeExtrude(depthOverride, formulaOverride),
+      );
     if (!extrudeProfileList.length) return;
     // Allow negative depths so the user can extrude backwards from the
     // sketch plane.  Only the *magnitude* is clamped to the 0.05 minimum

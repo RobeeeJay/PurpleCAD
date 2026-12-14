@@ -369,6 +369,9 @@ test("a clicked face extrudes as itself, bore and all", async () => {
   const overlay = page.locator(".sketch-distance-input-overlay");
   await expect(overlay).toBeVisible({ timeout: 5000 });
   await page.locator("#extrude-distance").fill("5");
+  // Confirm at once, as a quick user would, while the face's outline may
+  // still be on its way back from the OCC worker: Confirm waits for it.  It
+  // used to find no profile yet and do nothing, leaving the bar open.
   await page
     .locator(tip("Confirm — create the extrude at this distance"))
     .click();
