@@ -1,4 +1,5 @@
 #include "occ_core.h"
+#include <GeomLib_IsPlanarSurface.hxx>
 
 #include <TopoDS_Iterator.hxx>
 
@@ -176,10 +177,15 @@ Val PushPullFaces(Js& js) {
   bool oneWay = !asOffset;
   if (oneWay) {
     FaceNormal n0 = ComputeFaceNormal(faces[0]);
+    // A stretched body's flat faces are planar B-splines (a per-axis scale is
+    // a general transform), and sent to the offset they failed wherever a
+    // neighbour was a stretched curve, as a bore's wall is.
     for (const auto& face : faces) {
       BRepAdaptor_Surface s(face, false);
       FaceNormal n = ComputeFaceNormal(face);
-      if (s.GetType() != GeomAbs_Plane || !n.valid || !n0.valid ||
+      if ((s.GetType() != GeomAbs_Plane &&
+           !GeomLib_IsPlanarSurface(BRep_Tool::Surface(face)).IsPlanar()) ||
+          !n.valid || !n0.valid ||
           std::abs(n.x - n0.x) + std::abs(n.y - n0.y) + std::abs(n.z - n0.z) >
               1e-6) {
         oneWay = false;

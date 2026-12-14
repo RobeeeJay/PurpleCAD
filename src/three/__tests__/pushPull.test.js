@@ -188,6 +188,81 @@ describe("push/pull faces", () => {
     expect(topWidth(prism.geometryData.positions)).toBeCloseTo(1, 4);
     expect(topWidth(offset.geometryData.positions)).toBeCloseTo(0.5, 4);
   });
+
+  // A per-axis scale rebuilds a body through a general transform, which hands
+  // back its flat faces as planar B-spline surfaces and its circles as B-spline
+  // curves; a boolean bakes its inputs' scales in.  Push/pull swept a prism
+  // only off a face OCC calls a plane, so such a top went to the offset path
+  // instead, which can't extend a B-spline bore to meet it: "the faces could
+  // not be offset together".  Here a 4 x 4 square stretched to 8 x 8 x 0.5 is
+  // cut by a radius-1 circle stretched to radius 0.5; its top, 64 - pi / 4,
+  // pulled 0.1 gains that times 0.1.
+  it("pulls a stretched body's flat top as a prism", async () => {
+    const N = 48;
+    const at0 = { x: 0, y: 0, z: 0 };
+    const extrude = (id, polygon2D, curves2D, scale, z) => ({
+      id,
+      type: "extrude",
+      position: { x: 0, y: 0, z },
+      rotation: at0,
+      scale,
+      depth: 1,
+      profile: { type: "face", polygon2D, holes: [], curves2D },
+    });
+    const square = extrude(
+      4,
+      [
+        { x: -2, y: -2 },
+        { x: 2, y: -2 },
+        { x: 2, y: 2 },
+        { x: -2, y: 2 },
+      ],
+      { outer: [], holes: [] },
+      { x: 2, y: 2, z: 0.5 },
+      0,
+    );
+    const bore = extrude(
+      5,
+      Array.from({ length: N }, (_, k) => ({
+        x: Math.cos((2 * Math.PI * k) / N),
+        y: Math.sin((2 * Math.PI * k) / N),
+      })),
+      {
+        outer: [{ start: 0, count: N, type: "arc", cx: 0, cy: 0, r: 1 }],
+        holes: [],
+      },
+      { x: 0.5, y: 0.5, z: 2 },
+      -0.5,
+    );
+    const plate = {
+      id: 6,
+      type: "csg",
+      position: at0,
+      rotation: at0,
+      scale: { x: 1, y: 1, z: 1 },
+      regenerator: {
+        kind: "boolean",
+        op: "difference",
+        inputIds: [4, 5],
+        originalCenter: at0,
+      },
+    };
+    const pull = (distance) =>
+      pushPullFaces({
+        source: plate,
+        subGeo: { faces: [{ nx: 0, ny: 0, nz: 1 }] },
+        distance,
+        allItems: [square, bore, plate],
+        printPrecision: 0.01,
+      });
+    const before = meshVolume((await pull(0)).geometryData);
+    const after = meshVolume((await pull(0.1)).geometryData);
+    const want = (64 - Math.PI / 4) * 0.1;
+    expect(
+      Math.abs(after - before - want),
+      `gained ${after - before}, want ${want}`,
+    ).toBeLessThan(1e-4);
+  });
 });
 
 // Enclosed volume of a closed triangle mesh (divergence theorem).
