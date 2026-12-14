@@ -449,12 +449,42 @@ function loftLoop(profile) {
   };
 }
 
+// A box, or a cylinder or cone whose two cross-section scales are equal,
+// built at its stretched size.  Stretched by scaleShapeXYZ's general
+// transform instead, its planes and circles came back as B-splines, which
+// OCC's offset can't extend to meet a moved face (push/pull's Offset failed
+// on a stretched bore) and which mesh about four times as densely.  Null
+// when the stretch can't be built so: other shapes, an oval section, or a
+// negative scale, which mirrors.
+function primitiveAtScale(item, sx, sy, sz) {
+  if (!item || !(sx > 0 && sy > 0 && sz > 0)) return null;
+  const d = item.dimensions || {};
+  if (item.type === "cube") {
+    const w = ((d.width || 2) / 2) * sx;
+    const h = ((d.height || 2) / 2) * sy;
+    const dp = ((d.depth || 2) / 2) * sz;
+    return occ.makeBox(-w, -h, -dp, w, h, dp);
+  }
+  if (Math.abs(sx - sz) >= 1e-9) return null;
+  const height = (d.height ?? 2) * sy;
+  if (item.type === "cylinder")
+    return occ.makeCylinder(-height / 2, (d.radius ?? 1) * sx, height);
+  if (item.type === "cone")
+    return occ.makeCone(
+      -height / 2,
+      (d.radiusBottom ?? 1) * sx,
+      (d.radiusTop ?? 0) * sx,
+      height,
+    );
+  return null;
+}
+
 // Apply an item's local-frame scale to a freshly built shape, BEFORE it is
 // rotated/translated into world space (matching the mesh's T·R·S order).  A
 // uniform scale uses the analytic scaleShape; a per-axis stretch needs the
 // affine scaleShapeXYZ.  Returns the scaled shape id (a NEW shape when it
 // scales, with the input released) or `localId` unchanged when scale ≈ 1.
-function scaleLocal(localId, scale) {
+function scaleLocal(localId, scale, item = null) {
   const sx = scale?.x ?? 1;
   const sy = scale?.y ?? 1;
   const sz = scale?.z ?? 1;
@@ -464,6 +494,11 @@ function scaleLocal(localId, scale) {
     const id = occ.scaleShape(localId, sx);
     occ.releaseShape(localId);
     return id;
+  }
+  const exact = primitiveAtScale(item, sx, sy, sz);
+  if (exact != null) {
+    occ.releaseShape(localId);
+    return exact;
   }
   const id = occ.scaleShapeXYZ(localId, sx, sy, sz);
   occ.releaseShape(localId);
@@ -1030,7 +1065,7 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
           const localId = buildItemShapeLocal(inp, pool, precision);
           if (localId == null) return null;
           const t = buildBrushTransform(inp);
-          const scaledId = scaleLocal(localId, t.scale);
+          const scaledId = scaleLocal(localId, t.scale, inp);
           const worldId = occ.transformShape(
             scaledId,
             t.position.x,
@@ -1087,7 +1122,7 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
         const localId = buildItemShapeLocal(inp, pool, precision);
         if (localId == null) return null;
         const t = buildBrushTransform(inp);
-        const scaledId = scaleLocal(localId, t.scale);
+        const scaledId = scaleLocal(localId, t.scale, inp);
         const worldId = occ.transformShape(
           scaledId,
           t.position.x,
@@ -2062,7 +2097,7 @@ async function performCsg({
     const localId = booleanInputLocal(item, sources, printPrecision);
     if (localId == null) continue;
     const t = buildBrushTransform(item);
-    const scaledId = scaleLocal(localId, t.scale);
+    const scaledId = scaleLocal(localId, t.scale, item);
     const worldId = occ.transformShape(
       scaledId,
       t.position.x,
@@ -2137,7 +2172,7 @@ function splitHalvesWorld(target, plane, allItems, printPrecision) {
   const localId = buildItemShapeLocal(target, allItems, printPrecision);
   if (localId == null) throw new Error("Couldn't build the object to split.");
   const t = buildBrushTransform(target);
-  const scaledId = scaleLocal(localId, t.scale);
+  const scaledId = scaleLocal(localId, t.scale, target);
   const solidId = occ.transformShape(
     scaledId,
     t.position.x,
@@ -2281,7 +2316,7 @@ function buildWorldSolid(item, allItems, precision) {
   const localId = buildItemShapeLocal(item, allItems, precision);
   if (localId == null) return null;
   const t = buildBrushTransform(item);
-  const id = scaleLocal(localId, t.scale);
+  const id = scaleLocal(localId, t.scale, item);
   const w = occ.transformShape(
     id,
     t.position.x,

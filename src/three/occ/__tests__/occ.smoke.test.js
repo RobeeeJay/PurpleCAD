@@ -1408,6 +1408,72 @@ describe("OCC boolean operations", () => {
     expect(maxX).toBeCloseTo(1, 3);
   });
 
+  // A stretched cylinder or cone (alike across its section) is built at its
+  // size instead of stretched by a general transform, which made B-splines;
+  // it must still land exactly where the display draws it.  Each is cut by a
+  // cube far away, which leaves it whole.
+  it("a stretched cylinder and cone are built at their size where they are drawn", async () => {
+    const { ops } = await import("../../occOps.js");
+    const far = {
+      id: 9,
+      type: "cube",
+      position: { x: 50, y: 50, z: 50 },
+      scale: { x: 1, y: 1, z: 1 },
+    };
+    const worldOf = async (body) => {
+      const r = await ops.performCsg({
+        selectedItems: [body, far],
+        allItems: [body, far],
+        operation: "difference",
+        printPrecision: 0.01,
+      });
+      const p = r.geometryData.positions;
+      const pts = [];
+      for (let i = 0; i < p.length; i += 3)
+        pts.push([
+          r.position.x + p[i],
+          r.position.y + p[i + 1],
+          r.position.z + p[i + 2],
+        ]);
+      const lo = [0, 1, 2].map((k) => Math.min(...pts.map((q) => q[k])));
+      const hi = [0, 1, 2].map((k) => Math.max(...pts.map((q) => q[k])));
+      return { pts, box: [...lo, ...hi] };
+    };
+    // Within the mesh's faceting: a radial extent reads a hair under, where
+    // no vertex falls on the circle's extreme.
+    const near = (box, want) =>
+      expect(
+        box.every((v, i) => Math.abs(v - want[i]) < 1e-3),
+        `world box ${box.map((v) => v.toFixed(4))}`,
+      ).toBe(true);
+    // Radius 1, height 2, stretched to radius 1.5 and height 6, turned onto
+    // the X axis and moved to (2, 1, -1).
+    const cyl = await worldOf({
+      id: 1,
+      type: "cylinder",
+      position: { x: 2, y: 1, z: -1 },
+      rotation: { x: 0, y: 0, z: Math.PI / 2 },
+      scale: { x: 1.5, y: 3, z: 1.5 },
+    });
+    near(cyl.box, [-1, -0.5, -2.5, 5, 2.5, 0.5]);
+    // Radii 1 below and 0.5 above, height 2, stretched 2, 0.5, 2: radius 2 at
+    // y = -0.5 and radius 1 at y = 0.5.
+    const cone = await worldOf({
+      id: 2,
+      type: "cone",
+      dimensions: { radiusBottom: 1, radiusTop: 0.5, height: 2 },
+      position: { x: 0, y: 0, z: 0 },
+      scale: { x: 2, y: 0.5, z: 2 },
+    });
+    near(cone.box, [-2, -0.5, -2, 2, 0.5, 2]);
+    const topR = Math.max(
+      ...cone.pts
+        .filter((q) => q[1] > 0.4999)
+        .map((q) => Math.hypot(q[0], q[2])),
+    );
+    expect(topR, `top radius ${topR}`).toBeCloseTo(1, 4);
+  });
+
   it("boolean respects a scaled extrude with an off-centre profile (offset stays put)", async () => {
     // Regression for: a scaled (and rotated) extrude reverted / shifted during a
     // boolean.  The extrude's centroid offset must NOT be scaled — the renderer

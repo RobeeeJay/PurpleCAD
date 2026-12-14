@@ -1094,7 +1094,13 @@ Established landmines (each was a real bug — extend this list, never shrink it
 
 - **Per-axis scale.** `buildBrushTransform` returns the full `{x,y,z}`;
   `scaleLocal` applies uniform via `scaleShape`, non-uniform via the affine
-  `scaleShapeXYZ`. Collapsing to `scale.x` silently drops a stretch.
+  `scaleShapeXYZ`. Collapsing to `scale.x` silently drops a stretch. The
+  affine transform hands back planes and circles as B-splines, which OCC's
+  offset can't extend (push/pull's Offset refused a stretched bore) and which
+  push/pull's prism and the face outline once refused as "not flat"; so a
+  box, or a cylinder or cone alike across its section, is built at its
+  stretched size instead (`primitiveAtScale`), and anything else still
+  stretched must be read as flat or circular by tolerance, not by type.
 - **Extrude centroid offset is UNSCALED.** The renderer adds it via
   `mesh.position` (which `mesh.scale` never touches); scaling it shifts a
   scaled extrude. A square profile hides this (centroid `(0,0)`) — test an

@@ -451,10 +451,40 @@ function resultCenterOffset(regen, item) {
   return { cx: v.x, cy: v.y, cz: v.z };
 }
 
+// Mirrors occOps.js#primitiveAtScale.  A box, or a cylinder or cone whose two cross-section scales are equal,
+// built at its stretched size.  Stretched by scaleShapeXYZ's general
+// transform instead, its planes and circles came back as B-splines, which
+// OCC's offset can't extend to meet a moved face (push/pull's Offset failed
+// on a stretched bore) and which mesh about four times as densely.  Null
+// when the stretch can't be built so: other shapes, an oval section, or a
+// negative scale, which mirrors.
+function primitiveAtScale(item, sx, sy, sz) {
+  if (!item || !(sx > 0 && sy > 0 && sz > 0)) return null;
+  const d = item.dimensions || {};
+  if (item.type === "cube") {
+    const w = ((d.width || 2) / 2) * sx;
+    const h = ((d.height || 2) / 2) * sy;
+    const dp = ((d.depth || 2) / 2) * sz;
+    return occ.makeBox(-w, -h, -dp, w, h, dp);
+  }
+  if (Math.abs(sx - sz) >= 1e-9) return null;
+  const height = (d.height ?? 2) * sy;
+  if (item.type === "cylinder")
+    return occ.makeCylinder(-height / 2, (d.radius ?? 1) * sx, height);
+  if (item.type === "cone")
+    return occ.makeCone(
+      -height / 2,
+      (d.radiusBottom ?? 1) * sx,
+      (d.radiusTop ?? 0) * sx,
+      height,
+    );
+  return null;
+}
+
 // Mirrors occOps.js#scaleLocal — apply an item's local-frame scale to a shape
 // before it is rotated/translated.  Uniform → analytic scaleShape; per-axis →
 // affine scaleShapeXYZ.  Returns the scaled id (input released) or `localId`.
-function scaleLocal(localId, scale) {
+function scaleLocal(localId, scale, item = null) {
   const sx = scale && scale.x != null ? scale.x : 1;
   const sy = scale && scale.y != null ? scale.y : 1;
   const sz = scale && scale.z != null ? scale.z : 1;
@@ -464,6 +494,11 @@ function scaleLocal(localId, scale) {
     const id = occ.scaleShape(localId, sx);
     occ.releaseShape(localId);
     return id;
+  }
+  const exact = primitiveAtScale(item, sx, sy, sz);
+  if (exact != null) {
+    occ.releaseShape(localId);
+    return exact;
   }
   const id = occ.scaleShapeXYZ(localId, sx, sy, sz);
   occ.releaseShape(localId);
@@ -936,7 +971,7 @@ function buildItemShapeLocal(item, allItems, precision) {
           if (localId == null) return null;
           const t = buildBrushTransform(inp);
           // Scale BEFORE translate+rotate (mirrors occOps.js#performCsg)
-          const scaledId = scaleLocal(localId, t.scale);
+          const scaledId = scaleLocal(localId, t.scale, inp);
           const worldId = occ.transformShape(
             scaledId,
             t.position.x, t.position.y, t.position.z,
@@ -992,7 +1027,7 @@ function buildItemShapeLocal(item, allItems, precision) {
         const localId = buildItemShapeLocal(inp, pool, precision);
         if (localId == null) return null;
         const t = buildBrushTransform(inp);
-        const scaledId = scaleLocal(localId, t.scale);
+        const scaledId = scaleLocal(localId, t.scale, inp);
         const worldId = occ.transformShape(
           scaledId,
           t.position.x, t.position.y, t.position.z,
@@ -1046,7 +1081,7 @@ function performCsg({ selectedItems, allItems, operation, printPrecision }) {
     const t = buildBrushTransform(item);
 
     // Apply scale before rotate+translate (mirrors occOps.js)
-    const scaledId = scaleLocal(localId, t.scale);
+    const scaledId = scaleLocal(localId, t.scale, item);
     const worldId = occ.transformShape(
       scaledId,
       t.position.x, t.position.y, t.position.z,
@@ -1831,7 +1866,7 @@ function splitHalvesWorld(target, plane, allItems, printPrecision) {
   const localId = buildItemShapeLocal(target, allItems, printPrecision);
   if (localId == null) throw new Error("Couldn't build the object to split.");
   const t = buildBrushTransform(target);
-  const scaledId = scaleLocal(localId, t.scale);
+  const scaledId = scaleLocal(localId, t.scale, target);
   const solidId = occ.transformShape(
     scaledId, t.position.x, t.position.y, t.position.z,
     t.rotation.x || 0, t.rotation.y || 0, t.rotation.z || 0,
@@ -1941,7 +1976,7 @@ function buildWorldSolid(item, allItems, precision) {
   const localId = buildItemShapeLocal(item, allItems, precision);
   if (localId == null) return null;
   const t = buildBrushTransform(item);
-  const id = scaleLocal(localId, t.scale);
+  const id = scaleLocal(localId, t.scale, item);
   const w = occ.transformShape(
     id, t.position.x, t.position.y, t.position.z,
     t.rotation.x || 0, t.rotation.y || 0, t.rotation.z || 0,

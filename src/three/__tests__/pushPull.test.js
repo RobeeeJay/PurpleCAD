@@ -263,6 +263,60 @@ describe("push/pull faces", () => {
       `gained ${after - before}, want ${want}`,
     ).toBeLessThan(1e-4);
   });
+
+  // A stretched box and a stretched cylinder are built at their size, not
+  // stretched by a general transform: stretched, the bore's wall was a
+  // B-spline, which the offset can't extend to meet the moved top, and
+  // Offset refused the plate outright.  A 4 x 1 x 4 plate (a cube scaled 2,
+  // 0.5, 2) bored by a cylinder scaled 0.5, 1, 0.5 has a top of 16 - pi / 4.
+  it("offsets the top of a plate made from stretched primitives", async () => {
+    const at0 = { x: 0, y: 0, z: 0 };
+    const box = {
+      id: 7,
+      type: "cube",
+      position: at0,
+      rotation: at0,
+      scale: { x: 2, y: 0.5, z: 2 },
+    };
+    const bore = {
+      id: 8,
+      type: "cylinder",
+      position: at0,
+      rotation: at0,
+      scale: { x: 0.5, y: 1, z: 0.5 },
+    };
+    const plate = {
+      id: 9,
+      type: "csg",
+      position: at0,
+      rotation: at0,
+      scale: { x: 1, y: 1, z: 1 },
+      regenerator: {
+        kind: "boolean",
+        op: "difference",
+        inputIds: [7, 8],
+        originalCenter: at0,
+      },
+    };
+    const pull = (distance) =>
+      pushPullFaces({
+        source: plate,
+        subGeo: { faces: [{ nx: 0, ny: 1, nz: 0 }] },
+        distance,
+        offset: true,
+        allItems: [box, bore, plate],
+        printPrecision: 0.01,
+      });
+    const before = meshVolume((await pull(0)).geometryData);
+    const after = meshVolume((await pull(0.1)).geometryData);
+    // The mesh's bore is a polygon inside the circle, so the slab it adds
+    // reads a little over: 1e-4 measured.
+    const want = (16 - Math.PI / 4) * 0.1;
+    expect(
+      Math.abs(after - before - want),
+      `gained ${after - before}, want ${want}`,
+    ).toBeLessThan(5e-4);
+  });
 });
 
 // Enclosed volume of a closed triangle mesh (divergence theorem).
