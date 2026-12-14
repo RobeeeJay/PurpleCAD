@@ -36,6 +36,20 @@ Notes:
   reaches the point you clicked. It fills in a number, so it doesn't follow
   the face if that moves later.
 
+### Extrude a face of a body
+
+Instead of a sketch region, click a **flat face** of a body (or select the
+face and press Extrude). The face itself is the profile: its outline, its
+holes and its exact curves, read from the body, so a bored plate's top
+extrudes as a bored slab with a round bore. It goes along the face's outward
+normal, so a positive depth grows out of the body and a negative one runs
+into it, and Cut, Combine and Start-from work as they do for a sketch. Faces
+added with further clicks must lie on the same plane as the first. A curved
+face can't be extruded; the tool says so.
+
+The outline is taken when you click: if the body changes later, the
+extrusion keeps the face as it was.
+
 The result is a solid body on the [timeline](timeline-and-history.md); its
 recipe remembers the sketch, so editing the sketch rebuilds the solid.
 

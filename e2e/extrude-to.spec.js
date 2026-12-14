@@ -308,3 +308,97 @@ test("an extrusion combines with the visible body it runs into", async () => {
   expect(made.inputs, "fused into Base").toContain(15);
   expect(made.inputs, "not into the lid it doesn't touch").not.toContain(19);
 });
+
+// A click on a body's flat face extrudes that face, read from the body's
+// exact shape: a plate's bored top extrudes as a bored slab, the bore an exact
+// circle.  It used to take the convex hull of the face's mesh vertices, which
+// filled the bore.
+test("a clicked face extrudes as itself, bore and all", async () => {
+  await page.evaluate(() =>
+    window.__api.call("document.new", { discardCurrent: true }),
+  );
+  // A 40 mm square plate, 10 mm thick, its top 5 mm up (world y = 0.5),
+  // bored through by a 5 mm radius cylinder.  The Extrude tool picks faces of
+  // bodies other than extrusions, so the plate is a Boolean of primitives.
+  const plate = await page.evaluate(async () => {
+    const s = window.__store.getState();
+    const base = { children: [], rotation: { x: 0, y: 0, z: 0 } };
+    s.addItem({
+      ...base,
+      id: 600,
+      name: "Plate",
+      type: "cube",
+      position: { x: 0, y: 0, z: 0 },
+      scale: { x: 2, y: 0.5, z: 2 },
+    });
+    s.addItem({
+      ...base,
+      id: 601,
+      name: "Bore",
+      type: "cylinder",
+      position: { x: 0, y: 0, z: 0 },
+      scale: { x: 0.5, y: 1, z: 0.5 },
+    });
+    return window.__api.call("feature.boolean", {
+      operation: "difference",
+      target: 600,
+      tools: [601],
+    });
+  });
+  expect(plate.ok, JSON.stringify(plate.error)).toBe(true);
+  await page.evaluate(() => window.__store.getState().selectItem(null));
+  await page.locator(tip("Reset view")).click();
+  await page.evaluate(() =>
+    window.__store.getState().setExtrudeSelectMode("profile"),
+  );
+  await clickView(
+    await screen(1.5, 0.5, 1.5),
+    "the plate's top, beside the bore",
+  );
+  const overlay = page.locator(".sketch-distance-input-overlay");
+  await expect(overlay).toBeVisible({ timeout: 5000 });
+  await page.locator("#extrude-distance").fill("5");
+  await page
+    .locator(tip("Confirm — create the extrude at this distance"))
+    .click();
+  // Combine fuses the slab into the plate: one body, the slab's profile the
+  // face's own -- one hole, an exact 5 mm circle -- and the volume of the
+  // bored square 15 mm deep (the hull's slab would add 393 mm3 more).
+  const body = () =>
+    page.evaluate(() => {
+      const it = window.__store
+        .getState()
+        .items.find((i) => i.regenerator?.kind === "extrudeUnion");
+      if (!it?.geometryData) return null;
+      const p = it.regenerator.extrudeDefs[0].profile;
+      const Q = it.geometryData.positions;
+      const I = it.geometryData.indices;
+      let v = 0;
+      for (let t = 0; t < I.length; t += 3) {
+        const [a, b, c] = [I[t] * 3, I[t + 1] * 3, I[t + 2] * 3];
+        v +=
+          Q[a] * (Q[b + 1] * Q[c + 2] - Q[b + 2] * Q[c + 1]) -
+          Q[a + 1] * (Q[b] * Q[c + 2] - Q[b + 2] * Q[c]) +
+          Q[a + 2] * (Q[b] * Q[c + 1] - Q[b + 1] * Q[c]);
+      }
+      return {
+        holes: p.holes.length,
+        bore: p.curves2D?.holes?.[0]?.[0]?.type ?? null,
+        r: p.curves2D?.holes?.[0]?.[0]?.r ?? null,
+        mm3: Math.abs(v / 6) * 1000,
+      };
+    });
+  await expect.poll(body, { timeout: 30000 }).not.toBeNull();
+  const got = await body();
+  expect({ holes: got.holes, bore: got.bore }).toEqual({
+    holes: 1,
+    bore: "arc",
+  });
+  expect(got.r).toBeCloseTo(0.5, 6);
+  // The mesh's bore is a polygon inside the circle, so it reads a little
+  // over: about 16 mm3 at the default 0.05 mm Resolution *(est: from the
+  // chords' sagitta)*, against the hull's 393.
+  const exact = (1600 - 25 * Math.PI) * 15;
+  expect(got.mm3 - exact, `volume ${got.mm3} mm3`).toBeGreaterThan(-1);
+  expect(got.mm3 - exact, `volume ${got.mm3} mm3`).toBeLessThan(150);
+});

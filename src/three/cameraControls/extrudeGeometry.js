@@ -1,12 +1,13 @@
-// Pure geometry helpers for the extrude flow: build the translucent preview
-// prism, derive a 2D profile from a clicked solid face, and the 2D convex hull
-// that profile uses.  No scene/store state — split out of extrude.js so that
-// file stays focused on the hover/click/commit pipeline.
+// Geometry helpers for the extrude flow: build the translucent preview prism,
+// and read a body face's exact outline as a profile.  No scene/store state —
+// split out of extrude.js so that file stays focused on the hover/click/commit
+// pipeline.
 
 import * as THREE from "three";
 import { CUT_FACE_HIGHLIGHT, EXTRUDE_FACE_HIGHLIGHT } from "../theme.js";
 import { polyArea, polyCentroid } from "../sceneObjects.js";
 import { loopShapesKey } from "../sceneObjects/closedLoops.js";
+import { buildBrushTransform } from "../csgUtils.js";
 
 // Build the translucent preview prism for a profile + depth.  Returns the mesh
 // (positioned/oriented in world space); the caller owns adding/removing it from
@@ -56,104 +57,128 @@ export function makeExtrudePreviewMesh(
   return mesh;
 }
 
-// Gift-wrap (Jarvis march) 2D convex hull.
-function convexHull2D(points) {
-  if (points.length <= 3) return points;
-  let lo = 0;
-  for (let i = 1; i < points.length; i++)
-    if (points[i].x < points[lo].x) lo = i;
-  const hull = [];
-  let p = lo,
-    safety = 0;
-  do {
-    hull.push(points[p]);
-    let q = (p + 1) % points.length;
-    for (let i = 0; i < points.length; i++) {
-      const cross =
-        (points[q].x - points[p].x) * (points[i].y - points[p].y) -
-        (points[q].y - points[p].y) * (points[i].x - points[p].x);
-      if (cross > 0) q = i;
-    }
-    p = q;
-  } while (p !== lo && ++safety <= points.length + 2);
-  return hull;
-}
-
-// Derive a flat 2D profile (+ world placement) from a raycast hit on a solid
-// face: gathers the coplanar face vertices, projects them into a face-local 2D
-// frame, and convex-hulls them.  Returns null when fewer than 3 points.
-export function extractFaceProfile(hit) {
-  const hitMesh = hit.object;
-  const localNormal = hit.face.normal.clone();
-  const normalMatrix = new THREE.Matrix3().getNormalMatrix(hitMesh.matrixWorld);
-  const worldNormal = localNormal
-    .clone()
-    .applyMatrix3(normalMatrix)
+// A face profile from the exact outline of a body's flat face (the
+// faceOutline op, in the body's local frame): the face's own loops, holes
+// and exact curves, placed in the world as the body is, in a frame turned
+// from +Z onto the face's normal about the face's centre of area -- so two
+// clicks on one face make the same profile.  `pick` is the face pick that
+// found it.  It replaced the convex hull of every mesh vertex facing the
+// same way, which filled a face's holes and notches and took in any other
+// face on that plane.
+export function faceProfileFromOutline(outline, item, pick = null) {
+  const { position, rotation, scale } = buildBrushTransform(item);
+  const m = new THREE.Matrix4().compose(
+    new THREE.Vector3(position.x, position.y, position.z),
+    new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(rotation.x || 0, rotation.y || 0, rotation.z || 0),
+    ),
+    new THREE.Vector3(scale.x, scale.y, scale.z),
+  );
+  const toWorld = (x, y, z) => new THREE.Vector3(x, y, z).applyMatrix4(m);
+  const normalWorld = new THREE.Vector3(...outline.normal)
+    .applyMatrix3(new THREE.Matrix3().getNormalMatrix(m))
     .normalize();
-
-  const posAttr = hitMesh.geometry.getAttribute("position");
-  const idxAttr = hitMesh.geometry.index;
-  const triCount = idxAttr ? idxAttr.count / 3 : posAttr.count / 3;
-  const vA = new THREE.Vector3(),
-    vB = new THREE.Vector3(),
-    vC = new THREE.Vector3();
-  const seen = new Map();
-  for (let i = 0; i < triCount; i++) {
-    let a, b, c;
-    if (idxAttr) {
-      a = idxAttr.getX(i * 3);
-      b = idxAttr.getX(i * 3 + 1);
-      c = idxAttr.getX(i * 3 + 2);
-    } else {
-      a = i * 3;
-      b = i * 3 + 1;
-      c = i * 3 + 2;
-    }
-    vA.set(posAttr.getX(a), posAttr.getY(a), posAttr.getZ(a));
-    vB.set(posAttr.getX(b), posAttr.getY(b), posAttr.getZ(b));
-    vC.set(posAttr.getX(c), posAttr.getY(c), posAttr.getZ(c));
-    const triNorm = new THREE.Vector3()
-      .crossVectors(
-        new THREE.Vector3().subVectors(vB, vA),
-        new THREE.Vector3().subVectors(vC, vA),
-      )
-      .normalize();
-    if (triNorm.dot(localNormal) < 0.99) continue;
-    for (const v of [vA, vB, vC]) {
-      const key = `${v.x.toFixed(4)},${v.y.toFixed(4)},${v.z.toFixed(4)}`;
-      if (!seen.has(key))
-        seen.set(key, v.clone().applyMatrix4(hitMesh.matrixWorld));
-    }
-  }
-  if (seen.size < 3) return null;
-
-  // Build face-local 2D coordinate system consistent with the rotation quaternion
+  const origin = toWorld(...outline.centre);
   const q = new THREE.Quaternion().setFromUnitVectors(
     new THREE.Vector3(0, 0, 1),
-    worldNormal,
+    normalWorld,
   );
   const euler = new THREE.Euler().setFromQuaternion(q);
   const xLocal = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
   const yLocal = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
-
-  const origin = hit.point.clone();
-  const verts2D = [...seen.values()].map((v) => {
-    const rel = v.clone().sub(origin);
+  const flat = (w) => {
+    const rel = w.clone().sub(origin);
     return { x: rel.dot(xLocal), y: rel.dot(yLocal) };
+  };
+  const at = (a, i) => flat(toWorld(a[i], a[i + 1], a[i + 2]));
+  // A stretched circle is an ellipse no run here describes: under a
+  // non-uniform scale arcs and ellipses stay as their samples.
+  const s = scale.x;
+  const uniform =
+    Math.abs(scale.y - s) < 1e-9 * Math.abs(s) &&
+    Math.abs(scale.z - s) < 1e-9 * Math.abs(s);
+  const runsOf = (raw) => {
+    const runs = [];
+    for (let i = 0; i < raw.length; i += 15) {
+      const [start, count, kind] = raw.slice(i, i + 3);
+      const q3 = raw.slice(i + 3, i + 15);
+      if (kind === 1 && uniform) {
+        const c = at(q3, 0);
+        runs.push({
+          start,
+          count,
+          type: "arc",
+          cx: c.x,
+          cy: c.y,
+          r: q3[3] * Math.abs(s),
+        });
+      } else if (kind === 3 && uniform) {
+        const c = at(q3, 0);
+        const a = flat(toWorld(q3[0] + q3[3], q3[1] + q3[4], q3[2] + q3[5]));
+        runs.push({
+          start,
+          count,
+          type: "ellipse",
+          cx: c.x,
+          cy: c.y,
+          rx: q3[6] * Math.abs(s),
+          ry: q3[7] * Math.abs(s),
+          rotation: Math.atan2(a.y - c.y, a.x - c.x),
+        });
+      } else if (kind === 2) {
+        const [p0, p1, p2, p3] = [0, 3, 6, 9].map((k) => at(q3, k));
+        runs.push({ start, count, type: "bezier", p0, p1, p2, p3 });
+      }
+    }
+    return runs;
+  };
+  const loops = outline.loops.map((l) => {
+    const pts = [];
+    for (let i = 0; i < l.pts.length; i += 3) pts.push(at(l.pts, i));
+    return { pts, runs: runsOf(l.runs) };
   });
-  const polygon2D = convexHull2D(verts2D);
-  if (polygon2D.length < 3) return null;
-
+  const [outer, ...holes] = loops;
   return {
     type: "face",
-    polygon2D,
+    polygon2D: outer.pts,
+    holes: holes.map((h) => h.pts),
+    curves2D: { outer: outer.runs, holes: holes.map((h) => h.runs) },
     position: { x: origin.x, y: origin.y, z: origin.z },
     rotation: { x: euler.x, y: euler.y, z: euler.z },
-    normalWorld: { x: worldNormal.x, y: worldNormal.y, z: worldNormal.z },
-    // The solid the face came from — used as the natural target of a
-    // cut-extrusion when one is requested via the depth-overlay toggle.
-    sourceItemId: hitMesh.userData?.itemId ?? null,
+    normalWorld: { x: normalWorld.x, y: normalWorld.y, z: normalWorld.z },
+    sourceItemId: item.id,
+    ...(pick ? { facePick: pick } : null),
   };
+}
+
+// The face profile of the flat face `pick` names in `source`'s local frame,
+// read off its shape; `source` carries its live sketch and depth, which the
+// OCC bridge can't derive.  Null when the pick finds no flat face.
+export async function readFaceProfile(source, items, pick, printPrecision) {
+  const { faceOutline } = await import("../occClient.js");
+  const outline = await faceOutline({
+    source,
+    subGeo: { faces: [pick] },
+    allItems: items,
+    printPrecision,
+  });
+  return outline ? faceProfileFromOutline(outline, source, pick) : null;
+}
+
+// Two face profiles are the same face (to toggle a second click off):
+// aligned normals and the same centre of area.
+export function sameFace(a, b) {
+  if (a.type !== "face" || b.type !== "face") return false;
+  const na = a.normalWorld,
+    nb = b.normalWorld;
+  if (na.x * nb.x + na.y * nb.y + na.z * nb.z < 0.999) return false;
+  return (
+    Math.hypot(
+      a.position.x - b.position.x,
+      a.position.y - b.position.y,
+      a.position.z - b.position.z,
+    ) < 1e-2
+  );
 }
 
 // Which candidate region profile is the one an extrude was built from?

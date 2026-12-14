@@ -1206,6 +1206,29 @@ function pushPullFaces({ source, sourceShapeId, retainResult, subGeo, distance, 
   return finishSolidResult(resultId, printPrecision, retainResult, { resolvedSubGeo: subGeo });
 }
 
+// Mirrors occOps.js#faceOutline — one flat face's outline in the item's
+// local frame, for extruding the face itself; null when there's no such face.
+function faceOutline({ source, sourceShapeId, subGeo, allItems, printPrecision }) {
+  const { id: sourceId, owns } = resolveSourceSolid(sourceShapeId, source, allItems, printPrecision);
+  if (sourceId == null) {
+    throw new Error(
+      "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs."
+    );
+  }
+  let out;
+  try {
+    out = occ.faceOutline(sourceId, subGeo, (printPrecision ?? 0.1) / 10);
+  } finally {
+    if (owns) occ.releaseShape(sourceId);
+  }
+  if (!out) return null;
+  return {
+    normal: out.normal,
+    centre: out.centre,
+    loops: out.loops.map((l) => ({ pts: Array.from(l.pts), runs: Array.from(l.runs) })),
+  };
+}
+
 // Mirrors occOps.js#shellItem — hollow the source solid into a shell of
 // `thickness` (scene units), then bbox-centre the result.
 function shellItem({ source, sourceShapeId, retainResult, thickness, openFaces, allItems, printPrecision }) {
@@ -2294,6 +2317,6 @@ function setCancelBuffer(view) {
 }
 
 module.exports = {
-  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, shellItem, holeItem, embossItem, draftItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, releaseShape, solidFromMesh, tessellateItem, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
+  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, releaseShape, solidFromMesh, tessellateItem, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
 // Internals the unit tests check against occOps.js's copies.
 module.exports.__test = { embossVolumeHolds };

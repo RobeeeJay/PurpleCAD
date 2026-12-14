@@ -130,6 +130,7 @@ try {
     "touchingItems",
     "chamferOrFilletItem",
     "pushPullFaces",
+    "faceOutline",
     "shellItem",
     "holeItem",
     "embossItem",

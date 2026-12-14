@@ -316,6 +316,7 @@ Val EnrichSubGeo(Js& js);
 Val TessellateShape(Js& js);
 Val FaceNames(Js& js);
 Val NamedFacePoint(Js& js);
+Val FaceOutline(Js& js);
 Val ReleaseShape(Js& js);
 Val ShapeVolume(Js& js);
 Val ShapeDistance(Js& js);

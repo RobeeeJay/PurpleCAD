@@ -397,6 +397,11 @@ export function pushPullFaces(args) {
   return runOp("pushPullFaces", args);
 }
 
+// One flat face's outline in the item's local frame (occOps.js#faceOutline).
+export function faceOutline(args) {
+  return runOp("faceOutline", args);
+}
+
 export function shellItem(args) {
   return runOp("shellItem", args);
 }

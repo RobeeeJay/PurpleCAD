@@ -18,15 +18,18 @@ import { resolveItemDepth, formatAsFormula } from "../geometryParams.js";
 import { polyArea, polyContainsPoint } from "../sceneObjects.js";
 import {
   makeExtrudePreviewMesh,
-  extractFaceProfile,
+  readFaceProfile,
+  sameFace,
   bestProfileMatchIndex,
 } from "./extrudeGeometry.js";
+import { activePrecision } from "../resolution.js";
+import { withLivePolygons, withLiveDepth } from "../csgUtils.js";
 import {
   runCutExtrusion,
   runCutExtrudes,
   runUnionExtrudes,
   runExtrudeUnion,
-  liveHostId,
+  hostSolidIdFor,
   withTouchingBodies,
   buildExtrudeDef,
 } from "./extrudeBoolean.js";
@@ -97,23 +100,6 @@ export function createExtrudeHelpers(
   const currentDepthValue = () =>
     useStore.getState().extrudeDepthInput?.currentDepth ?? DEFAULT_DEPTH;
 
-  // The solid a non-cut extrude should union into: a face profile's source
-  // solid, or the solid the sketch was placed on (its hostSolidId).  Null when
-  // the sketch sits on a bare axis plane with nothing to merge into.
-  const hostSolidIdFor = (profile, items) => {
-    if (profile?.type === "face" && profile.sourceItemId != null)
-      return profile.sourceItemId;
-    const sketch =
-      profile?.sketchId != null
-        ? items.find((i) => i.id === profile.sketchId)
-        : null;
-    // The solid it was placed on may since have been consumed by a cut or
-    // union; join the body that took its place.
-    return sketch?.hostSolidId != null
-      ? liveHostId(items, sketch.hostSolidId)
-      : null;
-  };
-
   // Collect the existing solids a fresh batch of prisms should fuse with: the
   // start-from solid plus each profile's host.  A HIDDEN solid is never a union
   // target — the user hid it deliberately, so a boss must not silently fuse it
@@ -155,22 +141,6 @@ export function createExtrudeHelpers(
       (point.y - first.position.y) * na.y +
       (point.z - first.position.z) * na.z;
     return Math.abs(d) < 1e-2;
-  };
-
-  // Two captured face profiles are the same face (for toggle de-dup): aligned
-  // normals and near-coincident anchor points.
-  const sameFace = (a, b) => {
-    if (a.type !== "face" || b.type !== "face") return false;
-    const na = a.normalWorld,
-      nb = b.normalWorld;
-    if (na.x * nb.x + na.y * nb.y + na.z * nb.z < 0.999) return false;
-    return (
-      Math.hypot(
-        a.position.x - b.position.x,
-        a.position.y - b.position.y,
-        a.position.z - b.position.z,
-      ) < 1e-2
-    );
   };
 
   const handleExtrudeHover = (screenX, screenY, shift = false) => {
@@ -310,34 +280,63 @@ export function createExtrudeHelpers(
     rebuildPreviews(resolveItemDepth(sourceItems[0]));
   };
 
+  // The profile of the flat face picked at a point and normal in a body's
+  // mesh frame (the frame its OCC shape is built in): the face's own outline,
+  // holes and exact curves, read from the shape (faceOutline).  Null, saying
+  // so, when the face isn't flat -- there is no profile to extrude then.
+  const exactFaceProfile = async (itemId, n, c) => {
+    const items = itemsRef.current;
+    const item = items.find((i) => i.id === itemId);
+    if (!item) return null;
+    const printPrecision = activePrecision();
+    const source = withLivePolygons(
+      withLiveDepth({ ...item }, item.depth),
+      items,
+      printPrecision,
+    );
+    const pick = { nx: n.x, ny: n.y, nz: n.z, cx: c.x, cy: c.y, cz: c.z };
+    const profile = await readFaceProfile(
+      source,
+      items,
+      pick,
+      printPrecision,
+    ).catch((err) => {
+      console.warn(`Couldn't read the face's outline: ${err.message}`);
+      return null;
+    });
+    if (!profile)
+      useStore
+        .getState()
+        .showNotification?.("Only a flat face can be extruded");
+    return profile;
+  };
+
   // Extrude the currently-selected solid face along its normal — the
   // shortcut the React extrude button takes when a face is selected, so the
-  // user doesn't have to re-click the face in profile-select mode.  Builds a
-  // synthetic hit from the stored face normal + centroid so extractFaceProfile
-  // can capture the face outline.  Returns true if it started a face extrude.
+  // user doesn't have to re-click the face in profile-select mode.  Returns
+  // true when a face was selected; its outline is read from the body, and the
+  // extrude opens on it (or on profile picking, when it isn't flat).
   const startFaceExtrudeFromSelection = () => {
     const sub = useStore.getState().selectedSubGeometry;
     const face = sub?.faces?.[0];
     if (!face || face.cx == null) return false;
-    const mesh = objectsRef.current[sub.itemId];
-    if (!mesh) return false;
-    mesh.updateMatrixWorld(true);
-    const hit = {
-      object: mesh,
-      face: { normal: new THREE.Vector3(face.nx, face.ny, face.nz) },
-      point: mesh.localToWorld(new THREE.Vector3(face.cx, face.cy, face.cz)),
-    };
-    const profile = extractFaceProfile(hit);
-    if (!profile) return false;
-    useStore.getState().clearSelectedSubGeometry();
-    beginFaceDepthExtrude(profile);
+    if (!objectsRef.current[sub.itemId]) return false;
+    void exactFaceProfile(
+      sub.itemId,
+      { x: face.nx, y: face.ny, z: face.nz },
+      { x: face.cx, y: face.cy, z: face.cz },
+    ).then((profile) => {
+      useStore.getState().clearSelectedSubGeometry();
+      if (profile) beginFaceDepthExtrude(profile);
+      else useStore.getState().setExtrudeSelectMode("profile");
+    });
     return true;
   };
 
   // Find the extrude profile under the cursor: the most specific (smallest-area)
-  // sketch region first, then a solid face.  Returns { profile, fill } or null.
-  // `fill` is the region's fill mesh (for persistent highlight) or null for a
-  // face pick.
+  // sketch region first, then a solid face.  Returns { profile, fill } for a
+  // region (`fill` its fill mesh, for the persistent highlight), { hit } for
+  // a face -- its outline is read from the body, asynchronously -- or null.
   const findProfileAt = (screenX, screenY) => {
     const fills = extrudeSelectGroupRef?.current?.children ?? [];
     if (fills.length > 0) {
@@ -385,10 +384,7 @@ export function createExtrudeHelpers(
       return it && it.type !== "sketch" && it.type !== "extrude";
     });
     const solidHits = ray.intersectObjects(solids, false);
-    if (solidHits.length > 0) {
-      const profile = extractFaceProfile(solidHits[0]);
-      if (profile) return { profile, fill: null };
-    }
+    if (solidHits.length > 0) return { hit: solidHits[0], fill: null };
     return null;
   };
 
@@ -419,10 +415,21 @@ export function createExtrudeHelpers(
     }
   };
 
-  const handleExtrudeProfileClick = (screenX, screenY, shift = false) => {
+  const handleExtrudeProfileClick = async (screenX, screenY, shift = false) => {
     const found = findProfileAt(screenX, screenY);
     if (!found) return;
     const kind = extrudeProfileList[0]?.type;
+    if (found.hit) {
+      if (kind && kind !== "face") return;
+      const { object, face, point } = found.hit;
+      found.profile = await exactFaceProfile(
+        object.userData.itemId,
+        face.normal,
+        object.worldToLocal(point.clone()),
+      );
+      // Nothing to add, or the tool was closed while the outline was read.
+      if (!found.profile || !useStore.getState().extrudeSelectMode) return;
+    }
     if (kind && found.profile.type !== kind) return;
     if (
       found.profile.type === "face" &&

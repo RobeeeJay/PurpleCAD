@@ -1355,6 +1355,45 @@ async function pushPullFaces({
   });
 }
 
+// The outline of one flat face of an item, in the item's local frame, for
+// extruding the face itself (extrudeGeometry.js#faceProfileFromOutline makes
+// it a profile).  Null when the pick finds no flat face.
+async function faceOutline({
+  source,
+  sourceShapeId,
+  subGeo,
+  allItems,
+  printPrecision,
+}) {
+  const { id: sourceId, owns } = resolveSourceSolid(
+    sourceShapeId,
+    source,
+    allItems,
+    printPrecision,
+  );
+  if (sourceId == null) {
+    throw new Error(
+      "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs.",
+    );
+  }
+  let out;
+  try {
+    // The Resolution in mm, as scene units (tessellate's own rule).
+    out = occ.faceOutline(sourceId, subGeo, (printPrecision ?? 0.1) / 10);
+  } finally {
+    if (owns) occ.releaseShape(sourceId);
+  }
+  if (!out) return null;
+  return {
+    normal: out.normal,
+    centre: out.centre,
+    loops: out.loops.map((l) => ({
+      pts: Array.from(l.pts),
+      runs: Array.from(l.runs),
+    })),
+  };
+}
+
 // Hollow a solid into a shell of `thickness` (scene units).  Mirrors
 // pushPullFaces: rebuild the source, run the native shell, tessellate, and
 // bbox-centre the result so the rendered mesh stays origin-centred.
@@ -2915,6 +2954,7 @@ export const ops = {
   touchingItems,
   chamferOrFilletItem,
   pushPullFaces,
+  faceOutline,
   shellItem,
   holeItem,
   embossItem,

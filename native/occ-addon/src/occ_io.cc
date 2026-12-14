@@ -1,5 +1,11 @@
 #include "occ_core.h"
 #include <Standard_ErrorHandler.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <GCPnts_QuasiUniformDeflection.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <GeomConvert.hxx>
+#include <GeomConvert_BSplineCurveToBezierCurve.hxx>
 
 namespace occ {
 
@@ -72,6 +78,177 @@ Val NamedFacePoint(Js& js) {
   js.setAt(out, 0, js.makeNumber(p.X()));
   js.setAt(out, 1, js.makeNumber(p.Y()));
   js.setAt(out, 2, js.makeNumber(p.Z()));
+  return out;
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// A face's outline, for extruding the face itself
+// ════════════════════════════════════════════════════════════════════════
+
+// Width of one row of FaceOutline's curve runs: start, count, kind, then up
+// to twelve numbers -- an arc's centre and radius, an ellipse's centre, major
+// direction and radii, or a cubic Bezier's four poles.
+constexpr int kOutlineRunWidth = 15;
+
+// Appends one edge, walked the way its wire runs, to a loop: its points from
+// its start up to (not including) its end, where the next edge begins, and a
+// run naming its curve when it has one the extrude can build exactly.
+static void AppendOutlineEdge(const TopoDS_Edge& edge, double defl,
+                              std::vector<double>& pts,
+                              std::vector<double>& runs) {
+  BRepAdaptor_Curve c(edge);
+  const bool rev = edge.Orientation() == TopAbs_REVERSED;
+  const double f = c.FirstParameter(), l = c.LastParameter();
+  auto at = [&](double s) { return rev ? l - s * (l - f) : f + s * (l - f); };
+  auto put = [&](const gp_Pnt& p) {
+    pts.push_back(p.X());
+    pts.push_back(p.Y());
+    pts.push_back(p.Z());
+  };
+  auto sample = [&](int n) {
+    for (int k = 0; k < n; k++) put(c.Value(at(double(k) / n)));
+  };
+  auto run = [&](size_t start, int n, int kind,
+                 std::initializer_list<double> params) {
+    std::vector<double> row(kOutlineRunWidth, 0.0);
+    row[0] = double(start);
+    row[1] = n;
+    row[2] = kind;
+    int i = 3;
+    for (double v : params) row[i++] = v;
+    runs.insert(runs.end(), row.begin(), row.end());
+  };
+  // Segments for a turn of `span` radians on radius r, by the sagitta rule
+  // tessellation uses.
+  auto arcSegments = [&](double r, double span) {
+    double step = 2 * std::acos(std::max(-1.0, 1 - defl / std::max(r, 1e-12)));
+    if (!(step > 1e-6)) step = 1e-6;
+    return std::max(2, std::min(720, int(std::ceil(span / step))));
+  };
+  const size_t start = pts.size() / 3;
+  switch (c.GetType()) {
+    case GeomAbs_Line:
+      put(c.Value(at(0)));
+      return;
+    case GeomAbs_Circle: {
+      const gp_Circ circ = c.Circle();
+      const int n = arcSegments(circ.Radius(), std::abs(l - f));
+      sample(n);
+      const gp_Pnt o = circ.Location();
+      run(start, n, 1, {o.X(), o.Y(), o.Z(), circ.Radius()});
+      return;
+    }
+    case GeomAbs_Ellipse: {
+      const gp_Elips el = c.Ellipse();
+      const int n = arcSegments(el.MajorRadius(), std::abs(l - f));
+      sample(n);
+      const gp_Pnt o = el.Location();
+      const gp_Dir x = el.XAxis().Direction();
+      run(start, n, 3,
+          {o.X(), o.Y(), o.Z(), x.X(), x.Y(), x.Z(), el.MajorRadius(),
+           el.MinorRadius()});
+      return;
+    }
+    case GeomAbs_BezierCurve:
+    case GeomAbs_BSplineCurve: {
+      // A polynomial curve of degree 3 or less is a run of cubic Beziers:
+      // each span, raised to degree 3, is one exact run.
+      Handle(Geom_BSplineCurve) bs;
+      if (c.GetType() == GeomAbs_BSplineCurve) {
+        bs = c.BSpline();
+      } else {
+        Handle(Geom_BezierCurve) bz = c.Bezier();
+        if (!bz->IsRational() && bz->Degree() <= 3)
+          bs = GeomConvert::CurveToBSplineCurve(bz);
+      }
+      if (!bs.IsNull() && !bs->IsRational() && bs->Degree() <= 3) {
+        bs->Segment(f, l);
+        GeomConvert_BSplineCurveToBezierCurve spans(bs);
+        const int count = spans.NbArcs();
+        for (int a = 0; a < count; a++) {
+          Handle(Geom_BezierCurve) arc = spans.Arc(rev ? count - a : a + 1);
+          arc->Increase(3);
+          if (rev) arc->Reverse();
+          const size_t s0 = pts.size() / 3;
+          const int n = 16;
+          for (int k = 0; k < n; k++) put(arc->Value(double(k) / n));
+          run(s0, n, 2,
+              {arc->Pole(1).X(), arc->Pole(1).Y(), arc->Pole(1).Z(),
+               arc->Pole(2).X(), arc->Pole(2).Y(), arc->Pole(2).Z(),
+               arc->Pole(3).X(), arc->Pole(3).Y(), arc->Pole(3).Z(),
+               arc->Pole(4).X(), arc->Pole(4).Y(), arc->Pole(4).Z()});
+        }
+        return;
+      }
+      [[fallthrough]];
+    }
+    default: {
+      // No closed form the extrude builds: straight segments, as close as
+      // the Resolution asks.
+      GCPnts_QuasiUniformDeflection q(c, defl, f, l);
+      const int n = q.IsDone() ? std::max(2, q.NbPoints() - 1) : 32;
+      sample(n);
+      return;
+    }
+  }
+}
+
+// faceOutline(id, subGeo, deflection) →
+//   { normal: [x,y,z], centre: [x,y,z],
+//     loops: [{ pts: Float64Array, runs: Float64Array }] } | null
+// The outline of the one FLAT face `subGeo` picks, in the shape's frame: its
+// outer loop first, then its holes, each as points along its edges in wire
+// order (x,y,z each) and runs naming the exact curves among them (rows of
+// kOutlineRunWidth, edge k from point k to k+1).  `normal` is the face's
+// outward normal; `centre` its centre of area.  Null when the pick finds no
+// face, more than one, or one that isn't flat -- a curved face has no
+// profile to extrude.
+Val FaceOutline(Js& js) {
+  ShapeRecord rec = FetchRecord(js.int32(js[0]));
+  EdgeFaceSpec spec = ParseSubGeo(js, js[1]);
+  const double defl = std::max(1e-5, js.num(js[2], 0.001));
+  if (spec.faces.size() != 1) return js.makeNull();
+  auto faces = SelectSubGeoFaces(rec.shape, spec, &rec.faces);
+  if (faces.size() != 1) return js.makeNull();
+  const TopoDS_Face& face = faces[0];
+  if (BRepAdaptor_Surface(face, false).GetType() != GeomAbs_Plane)
+    return js.makeNull();
+  FaceNormal n = ComputeFaceNormal(face);
+  if (!n.valid) return js.makeNull();
+  GProp_GProps props;
+  BRepGProp::SurfaceProperties(face, props);
+  const gp_Pnt centre = props.CentreOfMass();
+
+  const TopoDS_Wire outer = BRepTools::OuterWire(face);
+  std::vector<TopoDS_Wire> wires{outer};
+  for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next())
+    if (!ex.Current().IsSame(outer)) wires.push_back(TopoDS::Wire(ex.Current()));
+
+  Val loops = js.makeArray(static_cast<uint32_t>(wires.size()));
+  for (size_t w = 0; w < wires.size(); w++) {
+    std::vector<double> pts, runs;
+    for (BRepTools_WireExplorer wex(wires[w], face); wex.More(); wex.Next()) {
+      const TopoDS_Edge& e = wex.Current();
+      if (BRep_Tool::Degenerated(e)) continue;
+      AppendOutlineEdge(e, defl, pts, runs);
+    }
+    if (pts.size() < 9) return js.makeNull();
+    Val loop = js.makeObject();
+    js.set(loop, "pts", js.makeFloat64Array(pts.data(), pts.size()));
+    js.set(loop, "runs", js.makeFloat64Array(runs.data(), runs.size()));
+    js.setAt(loops, static_cast<uint32_t>(w), loop);
+  }
+  auto vec3 = [&](double x, double y, double z) {
+    Val v = js.makeArray(3);
+    js.setAt(v, 0, js.makeNumber(x));
+    js.setAt(v, 1, js.makeNumber(y));
+    js.setAt(v, 2, js.makeNumber(z));
+    return v;
+  };
+  Val out = js.makeObject();
+  js.set(out, "normal", vec3(n.x, n.y, n.z));
+  js.set(out, "centre", vec3(centre.X(), centre.Y(), centre.Z()));
+  js.set(out, "loops", loops);
   return out;
 }
 
@@ -598,6 +775,7 @@ const std::vector<occjs::Op>& occjs::Ops() {
       {"enrichSubGeo", Guarded<EnrichSubGeo>},
       {"faceNames", Guarded<FaceNames>},
       {"namedFacePoint", Guarded<NamedFacePoint>},
+      {"faceOutline", Guarded<FaceOutline>},
 
       // Tessellation
       {"tessellate", Guarded<TessellateShape>},
