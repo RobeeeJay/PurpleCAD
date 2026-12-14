@@ -189,6 +189,9 @@ struct EdgeFaceSpec {
     // the hover highlight draws by -- so a click on a bore's wall takes the
     // whole wall.  0 = the picked face alone (and every older document).
     double smoothDeg = 0;
+    // The point lies ON the face (the Fusion import's picks): only a face it
+    // is on, facing the pick's way there, will do (SelectSubGeoFaces).
+    bool onFace = false;
   };
   std::vector<EdgeEp> edges;
   std::vector<FaceNorm> faces;

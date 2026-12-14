@@ -97,4 +97,53 @@ describe("push/pull faces", () => {
       }),
     ).rejects.toThrow();
   });
+
+  // A click's point needn't be on the face, so a pick takes the nearest face
+  // with its normal however far off.  The Fusion import's points ARE on the
+  // face, and taking the nearest would move some other face when Fusion's is
+  // on another body; with onFace a point off every face is refused.
+  it("refuses an onFace pick whose point is on no face", async () => {
+    const above = { ...topFace, cy: 3 };
+    const loose = await pushPullFaces({
+      source: cube,
+      subGeo: { faces: [above] },
+      distance: 0.5,
+      allItems: [cube],
+      printPrecision: 0.01,
+    });
+    expect(extents(loose.geometryData.positions)[1]).toBeCloseTo(2.5, 5);
+    await expect(
+      pushPullFaces({
+        source: cube,
+        subGeo: { faces: [{ ...above, onFace: true }] },
+        distance: 0.5,
+        allItems: [cube],
+        printPrecision: 0.01,
+      }),
+    ).rejects.toThrow(/couldn't find a matching face/);
+  });
+
+  // Fusion's Offset Faces names a curved face by a point on it and the
+  // normal there, which is not the normal at the face's middle that a click
+  // is matched by.  On the face, the wall of a radius-1 cylinder is found and
+  // offset to radius 1.5.
+  it("offsets a curved face picked onFace by a point on it", async () => {
+    const cylinder = {
+      id: 2,
+      type: "cylinder",
+      position: { x: 0, y: 0, z: 0 },
+    };
+    const wall = { nx: 1, ny: 0, nz: 0, cx: 1, cy: 0.3, cz: 0, onFace: true };
+    const result = await pushPullFaces({
+      source: cylinder,
+      subGeo: { faces: [wall] },
+      distance: 0.5,
+      allItems: [cylinder],
+      printPrecision: 0.01,
+    });
+    const [ex, ey, ez] = extents(result.geometryData.positions);
+    expect(ex, `width ${ex}`).toBeCloseTo(3, 2);
+    expect(ez, `depth ${ez}`).toBeCloseTo(3, 2);
+    expect(ey, `height ${ey}`).toBeCloseTo(2, 5);
+  });
 });

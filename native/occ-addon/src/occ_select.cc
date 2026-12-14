@@ -3,6 +3,9 @@
 
 #include "occ_core.h"
 
+#include <GeomLProp_SLProps.hxx>
+#include <ShapeAnalysis_Surface.hxx>
+
 namespace occ {
 
 
@@ -197,7 +200,9 @@ EdgeFaceSpec ParseSubGeo(Js& js, Val subGeo) {
         hasCx ? js.num(js.get(f, "cy")) : 0.0,
         hasCx ? js.num(js.get(f, "cz")) : 0.0,
         name,
-        js.has(f, "smoothDeg") ? js.num(js.get(f, "smoothDeg")) : 0.0
+        js.has(f, "smoothDeg") ? js.num(js.get(f, "smoothDeg")) : 0.0,
+        js.has(f, "onFace") && js.isBoolean(js.get(f, "onFace")) &&
+            js.boolean(js.get(f, "onFace"))
       });
     }
   }
@@ -720,6 +725,25 @@ static double PointToFace(const gp_Pnt& p, const TopoDS_Face& face) {
   return (dist.IsDone() && dist.NbSolution() >= 1) ? dist.Value() : 1e299;
 }
 
+// The outward normal of `face` at the point of it nearest `p`.
+static bool NormalNear(const TopoDS_Face& face, const gp_Pnt& p,
+                       gp_Dir& out) {
+  try {
+    Handle(Geom_Surface) s = BRep_Tool::Surface(face);
+    if (s.IsNull()) return false;
+    ShapeAnalysis_Surface sas(s);
+    const gp_Pnt2d uv = sas.ValueOfUV(p, 1e-7);
+    GeomLProp_SLProps props(s, uv.X(), uv.Y(), 1, 1e-9);
+    if (!props.IsNormalDefined()) return false;
+    gp_Dir n = props.Normal();
+    if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+    out = n;
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
 // Resolve the actual faces a subGeo spec selects — the face-only analogue of
 // SelectSubGeoEdges (which explodes matched faces into their edges for
 // chamfer/fillet).  Matches by normal, using the stored centroid only as a
@@ -740,6 +764,32 @@ std::vector<TopoDS_Face> SelectSubGeoFaces(
     TopoDS_Face named = ResolveNamedFace(shape, namedFaces, req.name);
     if (!named.IsNull()) {
       picked.push_back(named);
+    } else if (req.onFace && req.hasCentroid) {
+      // A point known to be ON the face takes only a face it lies on (within
+      // 1e-4 units, 1 um) whose normal there is the pick's.  The match below
+      // takes the nearest face with the same normal however far away it is,
+      // which for a Fusion face on some other body moved the wrong face
+      // without a word.  A pick that finds nothing refuses the whole
+      // selection, rather than moving the rest without it.
+      const gp_Pnt p(req.cx, req.cy, req.cz);
+      gp_Vec want(req.nx, req.ny, req.nz);
+      if (want.Magnitude() < 1e-12) return {};
+      want.Normalize();
+      TopoDS_Face best;
+      double bestDist = 1e-4;
+      for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        const TopoDS_Face face = TopoDS::Face(ex.Current());
+        const double d = PointToFace(p, face);
+        if (d >= bestDist) continue;
+        gp_Dir n;
+        if (!NormalNear(face, p, n) ||
+            gp_Vec(n).Dot(want) < std::cos(M_PI / 180.0))
+          continue;
+        best = face;
+        bestDist = d;
+      }
+      if (best.IsNull()) return {};
+      picked.push_back(best);
     } else {
       TopoDS_Face best;
       double bestDist = 1e300;
