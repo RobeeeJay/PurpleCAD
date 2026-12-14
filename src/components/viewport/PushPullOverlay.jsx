@@ -74,6 +74,12 @@ export default function PushPullOverlay() {
   useEffect(() => {
     if (editing) seed(editRegen);
   }, [editTarget?.entryId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The bar stays mounted while closed, so a fresh push/pull has to reset
+  // what the last one left: a Flip carried over pushed where it should pull,
+  // and an Offset left on would make the next push/pull an offset unasked.
+  useEffect(() => {
+    if (open && !editing && !retargetTarget) seed(null);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!retargetTarget) return;
     const prior = items.find(

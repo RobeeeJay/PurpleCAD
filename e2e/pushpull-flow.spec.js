@@ -217,5 +217,28 @@ test.describe.serial("push/pull lifecycle", () => {
     await expect(overlay).toBeHidden();
     await expect.poll(async () => (await lastStep()).d).toBe(0.4);
     expect((await lastStep()).offset).toBe(true);
+
+    // The next push/pull starts afresh: 1 mm out, Offset off.  The bar stays
+    // mounted while closed and used to keep both toggles, so an Offset left
+    // on made the next push/pull an offset (and the Flip of the test before
+    // this one turned its 2 mm into -2).
+    await page.evaluate((id) => {
+      const s = window.__store.getState();
+      s.setSelectedSubGeometry({
+        itemId: id,
+        edges: [],
+        faces: [{ nx: 0, ny: 1, nz: 0 }],
+      });
+      s.setPushPullSelectMode("pushpull");
+    }, CUBE_ID);
+    await expect(overlay).toBeVisible();
+    await expect(overlay.locator("input").first()).toHaveValue("1");
+    for (const name of ["Offset", "Flip"])
+      await expect(
+        overlay.getByRole("button", { name }),
+        `${name} starts off`,
+      ).toHaveAttribute("aria-pressed", "false");
+    await page.keyboard.press("Escape");
+    await expect(overlay).toBeHidden();
   });
 });
