@@ -174,13 +174,13 @@ test.describe.serial("Fusion import", () => {
     await page.evaluate(
       (notes) =>
         window.__store.getState().showImportReport({
-          title: "The Fusion import stopped after 12 steps.",
+          title: "Rebuilt 12 steps of the Fusion design. 3 steps failed, and what was built on them was left out.",
           notes,
         }),
       notes,
     );
     const report = page.getByRole("dialog", {
-      name: "The Fusion import stopped after 12 steps.",
+      name: "Rebuilt 12 steps of the Fusion design. 3 steps failed, and what was built on them was left out.",
     });
     await expect(report).toBeVisible();
     const view = await page.evaluate(() => ({

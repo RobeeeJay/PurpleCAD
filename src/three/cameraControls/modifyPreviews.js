@@ -55,10 +55,20 @@ export function attachModifyPreviews({
     itemsRef,
     objectsRef,
   });
-  controls.updatePushPullPreview = (distanceMm) =>
-    pushPullPreview.updatePushPullPreview(distanceMm);
-  controls.updatePushPullEditPreview = (regenerator, distanceMm, itemId) =>
-    pushPullPreview.updatePushPullEditPreview(regenerator, distanceMm, itemId);
+  controls.updatePushPullPreview = (distanceMm, offset) =>
+    pushPullPreview.updatePushPullPreview(distanceMm, offset);
+  controls.updatePushPullEditPreview = (
+    regenerator,
+    distanceMm,
+    itemId,
+    offset,
+  ) =>
+    pushPullPreview.updatePushPullEditPreview(
+      regenerator,
+      distanceMm,
+      itemId,
+      offset,
+    );
   controls.clearPushPullPreview = () => pushPullPreview.clearPushPullPreview();
 
   const shellPreview = createShellPreviewHelpers({

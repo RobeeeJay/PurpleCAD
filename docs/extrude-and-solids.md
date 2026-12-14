@@ -36,6 +36,20 @@ Notes:
   reaches the point you clicked. It fills in a number, so it doesn't follow
   the face if that moves later.
 
+### Extrude a face of a body
+
+Instead of a sketch region, click a **flat face** of a body (or select the
+face and press Extrude). The face itself is the profile: its outline, its
+holes and its exact curves, read from the body, so a bored plate's top
+extrudes as a bored slab with a round bore. It goes along the face's outward
+normal, so a positive depth grows out of the body and a negative one runs
+into it, and Cut, Combine and Start-from work as they do for a sketch. Faces
+added with further clicks must lie on the same plane as the first. A curved
+face can't be extruded; the tool says so.
+
+The outline is taken when you click: if the body changes later, the
+extrusion keeps the face as it was.
+
 The result is a solid body on the [timeline](timeline-and-history.md); its
 recipe remembers the sketch, so editing the sketch rebuilds the solid.
 
@@ -70,6 +84,14 @@ Move faces along their normal to add or remove material.
 2. Set a **distance** and confirm — the faces move out (add) or in (remove).
 
 A quick way to thicken a wall, deepen a pocket, or extend a boss.
+
+A flat face is swept straight out of itself, so a pulled top grows square
+sides whatever slope the faces around it have. Turn on **Offset** in the bar
+to offset the faces instead: the faces around them are extended or trimmed to
+meet them where they now lie, so the top of a tapered block rises with its
+sides still tapering. Curved faces, and faces that don't all face one way,
+are always offset. The step remembers which it was, and its **Edit** opens
+with Offset as you left it.
 
 ## Shell
 

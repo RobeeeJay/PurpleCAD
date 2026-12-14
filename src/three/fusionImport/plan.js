@@ -17,7 +17,7 @@ import {
 } from "./placement.js";
 import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
-import { nurbsPoint, nurbsToCubics } from "./nurbs.js";
+import { clampedNurbs, nurbsPoint, nurbsToCubics } from "./nurbs.js";
 import {
   HORIZONTAL,
   VERTICAL,
@@ -35,6 +35,7 @@ import {
   copyStep,
   patternStep,
   extrudeStep,
+  offsetFacesStep,
   kind,
   loftStep,
   moveStep,
@@ -312,19 +313,32 @@ function curveShapes(c, report, sketchName) {
     case "SketchFittedSpline":
     case "SketchControlPointSpline":
     case "SketchFixedSpline": {
-      const { cubics, maxDeviation } = nurbsToCubics(c.nurbs, SPLINE_TOLERANCE);
+      const nurbs = clampedNurbs(c.nurbs);
+      if (!nurbs) {
+        report.push(
+          `${sketchName}: a closed ${kind(c.type)} written in a form the importer can't read was left out`,
+        );
+        return null;
+      }
+      const { cubics, maxDeviation } = nurbsToCubics(nurbs, SPLINE_TOLERANCE);
       // The chain's ends sit exactly on the spline's own end points, so it
       // meets the lines there without a gap.
       // A spline's own ends are its chain's; its inner fit points are
       // nowhere in PurpleCAD, so constraints on them are dropped.
       const ends = [];
       if (c.fitPoints) {
+        // A closed spline's fit points don't repeat its start at the end:
+        // its chain ends where it began, and that is one point.
+        const closed = c.nurbs.periodic;
         cubics[0][0] = c.fitPoints[0].xyz;
-        cubics.at(-1)[3] = c.fitPoints.at(-1).xyz;
-        ends.push(
-          { pt: c.fitPoints[0], offset: 0, key: "p0" },
-          { pt: c.fitPoints.at(-1), offset: cubics.length - 1, key: "p3" },
-        );
+        cubics.at(-1)[3] = (closed ? c.fitPoints[0] : c.fitPoints.at(-1)).xyz;
+        ends.push({ pt: c.fitPoints[0], offset: 0, key: "p0" });
+        if (!closed)
+          ends.push({
+            pt: c.fitPoints.at(-1),
+            offset: cubics.length - 1,
+            key: "p3",
+          });
       }
       return {
         type: null, // splines are absent from index.curves
@@ -399,7 +413,7 @@ function copyOf(c, built, source, shapes, move) {
       return { ...plain, ...dashed };
     });
   if (built.type === null) {
-    const off = chainDistance(c.nurbs, moved);
+    const off = chainDistance(clampedNurbs(c.nurbs), moved);
     return off <= 2 * SPLINE_TOLERANCE
       ? { type: null, deviation: off, shapes: moved }
       : null;
@@ -576,7 +590,7 @@ export function fusionDesignName(probe, fileName = "") {
 
 // The probe version this importer was written against: VERSION in
 // tools/fusion-probe/PurpleCADProbe/PurpleCADProbe.py.
-export const PROBE_VERSION = 6;
+export const PROBE_VERSION = 7;
 
 // A first line for the import's alert when the dump isn't from the current
 // probe: an older one can't carry everything (and the notes below may come
@@ -590,20 +604,66 @@ export function probeVersionNote(version) {
   return null;
 }
 
+// What a planned step reads and writes, as "sketch:<name>" and
+// "body:<name>".  The executor skips a step that reads anything a failed step
+// wrote, so this has to be everything: a step reads only what it names (an
+// extrude's start or end face is a number by now), and a step kind missing
+// here throws rather than run unguarded.
+export function stepIO(step) {
+  const bodies = (names) => names.filter(Boolean).map((n) => `body:${n}`);
+  const sketches = (names) => names.map((n) => `sketch:${n}`);
+  const targets = step.op === "new" ? [] : (step.targets ?? []);
+  switch (step.kind) {
+    case "sketch":
+      return { reads: [], writes: sketches([step.name]) };
+    case "extrude":
+      return {
+        // A face extrude reads its faces off bodies, found when it is built.
+        reads: [
+          ...(step.sketch ? sketches([step.sketch]) : []),
+          ...bodies(targets),
+        ],
+        // A join merges its targets into the body Fusion reports after it.
+        writes: bodies([...step.bodyNames, ...targets]),
+      };
+    case "loft":
+      return {
+        reads: [
+          ...sketches(step.sections.map((x) => x.sketch)),
+          ...bodies(targets),
+        ],
+        writes: bodies([...step.bodyNames, ...targets]),
+      };
+    case "combine":
+      return {
+        reads: bodies([step.target, ...step.tools]),
+        writes: bodies([step.target, ...(step.keepTools ? [] : step.tools)]),
+      };
+    case "copy":
+      return { reads: bodies([step.from]), writes: bodies([step.to]) };
+    case "move":
+      return { reads: bodies(step.bodyNames), writes: bodies(step.bodyNames) };
+    case "pattern":
+      return { reads: bodies([step.source]), writes: bodies(step.copies) };
+    case "pushpull":
+    case "fillet":
+    case "chamfer":
+      return {
+        reads: bodies([step.bodyName]),
+        writes: bodies([step.bodyName]),
+      };
+  }
+  throw new Error(`no reads and writes for a ${step.kind} step`);
+}
+
 // Why a planned step can't take a pattern's copies, or null.  The copies are
 // one body here, so a step must take all of them or none: turning one copy
 // would turn them all.
 function splitPattern(step, patterns) {
   const takes = new Set(
-    [
-      ...(step.op !== "new" ? (step.targets ?? []) : []),
-      step.target,
-      ...(step.tools ?? []),
-      step.from,
-      ...(step.kind === "move" ? step.bodyNames : []),
-      step.bodyName,
-      step.source,
-    ].filter(Boolean),
+    stepIO(step)
+      .reads.filter((r) => r.startsWith("body:"))
+      .map((r) => r.slice("body:".length)),
   );
   for (const [name, copies] of patterns) {
     const n = copies.filter((c) => takes.has(c)).length;
@@ -691,6 +751,12 @@ export function planFromProbe(probe, { up } = {}) {
   // Each imported pattern's copies, which are one body here.
   const patterns = new Map();
   for (const entry of probe.timeline ?? []) {
+    // Probes before version 7 didn't write a group's features at all, and
+    // nothing else in the dump says what they were.
+    if (entry.isGroup && (probe.version ?? 0) < 7)
+      report.push(
+        `${entry.name}: the features in this timeline group aren't in the dump, which a probe before version 7 couldn't read`,
+      );
     if (entry.isSuppressed || entry.isGroup) continue;
     const k = kind(entry.entityType);
     const before = new Set(bodies);
@@ -702,7 +768,14 @@ export function planFromProbe(probe, { up } = {}) {
       steps.push(step);
     } else if (k === "ExtrudeFeature")
       planned = [
-        extrudeStep(entry, bodies, sketchTransforms, sketchTexts, report),
+        extrudeStep(
+          entry,
+          bodies,
+          sketchTransforms,
+          sketchTexts,
+          toScene,
+          report,
+        ),
       ];
     else if (k === "LoftFeature") planned = [loftStep(entry, bodies, report)];
     else if (k === "FilletFeature")
@@ -712,6 +785,8 @@ export function planFromProbe(probe, { up } = {}) {
     else if (k === "CombineFeature")
       planned = [combineStep(entry, bodies, report)];
     else if (k === "CopyPasteBody") planned = [copyStep(entry, bodies, report)];
+    else if (k === "OffsetFacesFeature")
+      planned = [offsetFacesStep(entry, bodies, toScene, report)];
     else if (k === "MoveFeature")
       planned = [moveStep(entry, bodies, toScene, report)];
     else if (k === "CircularPatternFeature")
@@ -764,5 +839,11 @@ export function planFromProbe(probe, { up } = {}) {
       .filter((b) => b.volume > 0)
       .map((b) => [b.name, b.volume]),
   );
-  return { variables, steps, report, bodyCentres, bodyVolumes };
+  return {
+    variables,
+    steps: steps.map((s) => ({ ...s, ...stepIO(s) })),
+    report,
+    bodyCentres,
+    bodyVolumes,
+  };
 }

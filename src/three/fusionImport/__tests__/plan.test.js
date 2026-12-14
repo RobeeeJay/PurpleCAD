@@ -52,6 +52,24 @@ describe("probe version note", () => {
     expect(report.filter((r) => /PurpleCAD probe/.test(r))).toEqual([]);
   });
 
+  // A collapsed group's features were never written before version 7, so an
+  // older dump imported short with nothing in the alert to say so (20 of a
+  // hub's 201 designs had a group).
+  it("says when an older dump leaves out a timeline group's features", () => {
+    const grouped = (version) => {
+      const probe = { ...read("fusion-block-probe.json"), version };
+      probe.timeline = [
+        { name: "Group1", isGroup: true, index: 0 },
+        ...probe.timeline,
+      ];
+      return planFromProbe(probe).report;
+    };
+    const line =
+      "Group1: the features in this timeline group aren't in the dump, which a probe before version 7 couldn't read";
+    expect(grouped(6)).toContain(line);
+    expect(grouped(7)).not.toContain(line);
+  });
+
   // Bumping the probe without the importer would call every new dump newer
   // than PurpleCAD reads.
   it("knows the probe script's own version", () => {
@@ -84,8 +102,17 @@ describe("planFromProbe", () => {
       copy("Copy3", ["Ghost"], ["Ghost (1)"]),
     );
     const plan = planFromProbe(probe);
+    // reads/writes name what a failed step taints for the executor: a copy
+    // built from a broken body is broken too.
     expect(plan.steps.filter((s) => s.kind === "copy")).toEqual([
-      { kind: "copy", name: "Copy1", from: block, to: `${block} (1)` },
+      {
+        kind: "copy",
+        name: "Copy1",
+        from: block,
+        to: `${block} (1)`,
+        reads: [`body:${block}`],
+        writes: [`body:${block} (1)`],
+      },
     ]);
     expect(plan.report).toContain(
       "Copy2: not imported yet, because it copies more than one body, and the dump doesn't say which copy came from which",
@@ -93,6 +120,101 @@ describe("planFromProbe", () => {
     expect(plan.report).toContain(
       "Copy3: not imported yet, because its body Ghost was not imported",
     );
+  });
+
+  // Fusion extrudes a body's flat faces as it extrudes a sketch's profiles,
+  // and so does PurpleCAD's Extrude tool: the step names the faces, which the
+  // import finds again on the bodies it built.  Offset Faces is push/pull's
+  // Offset mode.  What can't be said that way says why.
+  it("plans face extrudes as extrudes of the faces, and Offset Faces as offsets", () => {
+    const probe = read("fusion-block-probe.json");
+    const block = planFromProbe(probe).steps.at(-1).bodyName;
+    const face = (normal, z = 1) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      area: 4,
+      point: [0, 0, z],
+      normal,
+    });
+    const extrude = (
+      name,
+      operation,
+      value,
+      faces,
+      participants = [block],
+      extentOne = {
+        type: "adsk::fusion::DistanceExtentDefinition",
+        distance: { expression: "2 mm", value },
+      },
+    ) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation,
+        extentOne,
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: block }] },
+        participantBodies: participants.map((name) => ({
+          type: "adsk::fusion::BRepBody",
+          name,
+        })),
+      },
+      inputs: { profile: { items: faces } },
+    });
+    const offsetFaces = (name, bodies) => ({
+      name,
+      entityType: "adsk::fusion::OffsetFacesFeature",
+      entity: {
+        distance: { expression: "-0.2 mm", value: -0.02 },
+        bodies: {
+          items: bodies.map((n) => ({
+            type: "adsk::fusion::BRepBody",
+            name: n,
+          })),
+        },
+      },
+      inputs: { inputFaces: [up] },
+    });
+    const up = face([0, 0, 1]);
+    probe.timeline.push(
+      extrude("Pull", 0, 0.2, [up]),
+      extrude("Apart", 0, 0.2, [up, face([1, 0, 0])]),
+      extrude("Both", 1, -0.2, [up], [block, "Other"]),
+      extrude("Steps", 0, 0, [up, face([0, 0, 1], 2)], [block], {
+        type: "adsk::fusion::ToEntityExtentDefinition",
+        entity: face([0, 0, -1], 3),
+      }),
+      offsetFaces("Thin", [block]),
+      offsetFaces("Thinner", [block, "Other"]),
+    );
+    const plan = planFromProbe(probe);
+    const named = (n) => plan.steps.find((s) => s.name === n);
+    // Fusion's Z-up face, in PurpleCAD's Y-up scene.
+    expect(named("Pull")).toMatchObject({
+      kind: "extrude",
+      op: "join",
+      targets: [block],
+      depth: "2",
+      startOffset: 0,
+      profiles: [{ area: 4 }],
+    });
+    const [pick] = named("Pull").faces;
+    expect(pick.normal.map((v) => Math.round(v * 1e9) / 1e9)).toEqual([
+      0, 1, 0,
+    ]);
+    expect(named("Pull").sketch).toBeUndefined();
+    expect(named("Thin")).toMatchObject({
+      kind: "pushpull",
+      offset: true,
+      bodyName: block,
+      distanceMm: -0.2,
+    });
+    for (const line of [
+      "Apart: not imported yet, because its faces aren't all flat and facing one way",
+      "Both: not imported yet, because its body Other was not imported",
+      "Steps: not imported yet, because its faces are at different heights and it runs to a face",
+      "Thinner: not imported yet, because it offsets faces of 2 bodies at once",
+    ])
+      expect(plan.report).toContain(line);
   });
 
   // Combine's target and tools are read with the timeline rolled back, so
@@ -128,6 +250,8 @@ describe("planFromProbe", () => {
       combine("Odd", block, ["A"], 3, false),
     );
     const plan = planFromProbe(probe);
+    // A consumed tool is written as well as read: if the Combine fails, a
+    // later step naming B must not find it as if it had been used up.
     expect(plan.steps.filter((s) => s.kind === "combine")).toEqual([
       {
         kind: "combine",
@@ -136,6 +260,8 @@ describe("planFromProbe", () => {
         target: block,
         tools: ["A"],
         keepTools: true,
+        reads: [`body:${block}`, "body:A"],
+        writes: [`body:${block}`],
       },
       {
         kind: "combine",
@@ -144,6 +270,8 @@ describe("planFromProbe", () => {
         target: block,
         tools: ["B"],
         keepTools: false,
+        reads: [`body:${block}`, "body:B"],
+        writes: [`body:${block}`, "body:B"],
       },
     ]);
     expect(plan.report).toContain(
@@ -523,6 +651,32 @@ describe("planFromProbe", () => {
     expect(slanted.report).toContain(
       "Extrude3: not imported yet, because it runs up to a face that isn't parallel to its sketch",
     );
+  });
+
+  // A sketch can be missing from the dump's timeline: inside a collapsed
+  // timeline group (which probes before version 7 didn't list) or a Base
+  // Feature.  Placing an extrude up to a face on it read the missing
+  // sketch's transform and threw; the extrude, by a distance or to a face,
+  // has nothing to be built on, so it is skipped and says why.
+  it("skips an extrude whose sketch the dump doesn't have, rather than throwing", () => {
+    const probe = read("fusion-plate-probe.json");
+    probe.timeline = probe.timeline.filter((e) => e.name !== "Features");
+    probe.timeline.find((e) => e.name === "Extrude3").entity.extentOne = {
+      type: "adsk::fusion::ToEntityExtentDefinition",
+      entity: {
+        type: "adsk::fusion::BRepFace",
+        surface: "Plane",
+        point: [1, 0.5, 0.9],
+        normal: [0, 0, -1],
+      },
+    };
+    const plan = planFromProbe(probe);
+    for (const name of ["Extrude2", "Extrude3"]) {
+      expect(plan.steps.find((s) => s.name === name)).toBeUndefined();
+      expect(plan.report).toContain(
+        `${name}: not imported yet, because its sketch Features wasn't imported`,
+      );
+    }
   });
 
   // Fusion can extrude a sketch text object itself.  Its items name no
@@ -1268,6 +1422,7 @@ describe("offsets and points on circles", () => {
         new Set(),
         new Map(),
         new Map(),
+        new THREE.Matrix4(),
         report,
       ),
     ).toBeNull();

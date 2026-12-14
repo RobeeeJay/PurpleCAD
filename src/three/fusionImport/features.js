@@ -11,7 +11,10 @@ export const kind = (type) =>
     .split("::")
     .pop();
 
-const items = (v) => v?.items ?? (v && !v.error && v.type ? [v] : []);
+// A list as the probe writes it: {items: [...]}, a bare array (Offset Faces'
+// inputFaces), or a single object.
+const items = (v) =>
+  v?.items ?? (Array.isArray(v) ? v : v && !v.error && v.type ? [v] : []);
 
 // A list the probe cut short: before version 5 it wrote at most 25 items of
 // any list, and a medal's 33 letters came across as 25, silently.  Says which
@@ -33,6 +36,16 @@ function length(param) {
     note: `"${param.expression}" has no PurpleCAD formula; used its value`,
   };
 }
+
+// A Fusion face as a point on it and its outward normal there, in the scene
+// frame: how a click records a face, and how the face extrude, push/pull and
+// the bevels find it.
+const facePick = (face, toScene) => ({
+  point: new THREE.Vector3(...face.point).applyMatrix4(toScene).toArray(),
+  normal: new THREE.Vector3(...face.normal)
+    .transformDirection(toScene)
+    .toArray(),
+});
 
 // adsk.fusion.FeatureOperations
 const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
@@ -104,11 +117,98 @@ function extrudeDepth(f, sketchTransform, start) {
   return { reason: `it extends to a ${k}, not a distance or a face` };
 }
 
+// An extrude of flat faces of bodies, as the Extrude tool extrudes a picked
+// face: the face's own outline, read from the body PurpleCAD built, is the
+// profile, and the extrude goes along the face's outward normal -- Fusion's
+// positive direction for a face too (in the sample dumps every face a join
+// used up ran outward, every face a cut used up ran inward).  The faces are
+// found again where Fusion says they are, on whichever body has them.  The
+// steps around a profile (start, extent, bodies) read as a sketch extrude's
+// do, about the plane of the first face.
+function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  const [n, p] = [faces[0].normal, faces[0].point];
+  if (
+    faces.some(
+      (x) =>
+        x.surface !== "Plane" ||
+        !x.normal ||
+        !x.point ||
+        Math.abs(dot(x.normal, n) - 1) > 1e-9,
+    )
+  )
+    return skip("its faces aren't all flat and facing one way");
+  // The first face's plane, laid out as a sketch transform (its normal and
+  // origin where startOffset and extrudeDepth read them).
+  const plane = [0, 0, n[0], p[0], 0, 0, n[1], p[1], 0, 0, n[2], p[2]];
+  const start = startOffset(f, plane);
+  if (start.reason) return skip(start.reason);
+  const depth = extrudeDepth(f, plane, start.value);
+  if (depth.reason) return skip(depth.reason);
+  // Measured from each face's own plane, a start or an end at another face
+  // is only one distance when the faces are level.
+  const level = faces.every(
+    (x) =>
+      Math.abs(
+        dot(
+          x.point.map((v, i) => v - p[i]),
+          n,
+        ),
+      ) <= OFF_PLANE,
+  );
+  const startsAtFace =
+    kind(f.startExtent?.type) === "FromEntityStartDefinition";
+  const endsAtFace = kind(f.extentOne?.type) === "ToEntityExtentDefinition";
+  if (!level && (startsAtFace || endsAtFace))
+    return skip("its faces are at different heights and it runs to a face");
+  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
+  const participants = Array.isArray(f.participantBodies)
+    ? f.participantBodies.map((b) => b.name).filter(Boolean)
+    : [];
+  const targets = participants.length ? participants : bodyNames;
+  if (op !== "new") {
+    const missing = targets.filter((b) => !bodies.has(b));
+    if (!targets.length || missing.length)
+      return skip(`its body ${missing.join(", ")} was not imported`);
+  }
+  if (
+    op === "new" &&
+    bodyNames.length !== 1 &&
+    bodyNames.length !== faces.length
+  )
+    return skip(
+      `it makes ${bodyNames.length} bodies from ${faces.length} faces`,
+    );
+  if (depth.note) report.push(`${name}: ${depth.note}`);
+  for (const b of bodyNames) bodies.add(b);
+  if (op === "join")
+    for (const t of targets) if (!bodyNames.includes(t)) bodies.delete(t);
+  return {
+    kind: "extrude",
+    name,
+    op,
+    bodyNames,
+    targets,
+    // Areas in cm2, as a sketch profile's, for naming new bodies.
+    profiles: faces.map((x) => ({ area: x.area })),
+    faces: faces.map((x) => facePick(x, toScene)),
+    texts: [],
+    depth: depth.formula,
+    startOffset: start.value,
+  };
+}
+
 export function extrudeStep(
   entry,
   bodies,
   sketchTransforms,
   sketchTexts,
+  toScene,
   report,
 ) {
   const f = { ...entry.entity, ...entry.inputs };
@@ -127,6 +227,8 @@ export function extrudeStep(
     shortOf(f.profile, "profiles") ?? shortOf(entry.entity.bodies, "bodies");
   if (cut) return skip(cut);
   const all = items(f.profile);
+  if (all.length && all.every((p) => kind(p.type) === "BRepFace"))
+    return faceExtrudeStep(entry, f, all, op, bodies, toScene, report);
   // Fusion can also extrude a sketch text object itself.  Its items name no
   // sketch; they're found by their characters and place among the sketches'
   // texts.  (Unchecked, a text's missing sketch passed the one-sketch check
@@ -153,6 +255,9 @@ export function extrudeStep(
   if (!all.length || sketches.size !== 1)
     return skip("its profiles are not all from one sketch");
   const [sketch] = sketches;
+  // In a Base Feature, or a timeline group an older probe didn't list.
+  if (!sketchTransforms.has(sketch))
+    return skip(`its sketch ${sketch} wasn't imported`);
   const start = startOffset(f, sketchTransforms.get(sketch));
   if (start.reason) return skip(start.reason);
   const depth = extrudeDepth(f, sketchTransforms.get(sketch), start.value);
@@ -291,8 +396,6 @@ export function loftStep(entry, bodies, report) {
 // a point on it with its normal.  World frame, scene units.
 function selection(edgeSet, toScene) {
   const point = (p) => new THREE.Vector3(...p).applyMatrix4(toScene).toArray();
-  const dir = (d) =>
-    new THREE.Vector3(...d).transformDirection(toScene).toArray();
   const edges = [];
   const faces = [];
   for (const e of items(edgeSet.edges)) {
@@ -309,10 +412,53 @@ function selection(edgeSet, toScene) {
         curve: e.curve,
         mm: (e.length ?? 0) * 10,
       });
-    } else if (kind(e.type) === "BRepFace")
-      faces.push({ point: point(e.point), normal: dir(e.normal) });
+    } else if (kind(e.type) === "BRepFace") faces.push(facePick(e, toScene));
   }
   return { edges, faces };
+}
+
+// Fusion's Offset Faces as the push/pull tool's Offset mode, on the same
+// faces by the same distance: outward grows the body and inward shrinks it in
+// both, and the faces around them are extended or trimmed to meet them.
+export function offsetFacesStep(entry, bodies, toScene, report) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const cut = shortOf(f.inputFaces, "faces");
+  if (cut) return skip(cut);
+  const faces = items(f.inputFaces);
+  if (
+    !faces.length ||
+    faces.some((x) => kind(x.type) !== "BRepFace" || !x.point || !x.normal)
+  )
+    return skip("the dump doesn't say where its faces are");
+  const after = items(entry.entity.bodies).map((b) => b.name);
+  if (after.length !== 1)
+    return skip(`it offsets faces of ${after.length} bodies at once`);
+  const [bodyName] = after;
+  if (!bodies.has(bodyName))
+    return skip(`its body ${bodyName} was not imported`);
+  const param = f.distance;
+  if (typeof param?.value !== "number")
+    return skip("the dump doesn't give its distance");
+  const mm = Number((param.value * 10).toPrecision(12));
+  const formula = lengthFormula(param.expression);
+  // Push/pull's distance is a number, so a formula stops driving it.
+  if (formula == null || !Number.isFinite(Number(formula)))
+    report.push(
+      `${name}: its distance "${param.expression}" is fixed at ${Number(mm.toPrecision(6))} mm`,
+    );
+  return {
+    kind: "pushpull",
+    name,
+    bodyName,
+    faces: faces.map((x) => facePick(x, toScene)),
+    distanceMm: mm,
+    offset: true,
+  };
 }
 
 // A Move of whole bodies, as the rigid motion it applies in the scene frame

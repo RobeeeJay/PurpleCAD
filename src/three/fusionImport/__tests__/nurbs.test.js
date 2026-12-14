@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { nurbsPoint, nurbsToCubics } from "../nurbs.js";
+import { clampedNurbs, nurbsPoint, nurbsToCubics } from "../nurbs.js";
 
 // A clamped cubic with one segment IS a bezier: the evaluator must give the
 // bezier's own points, or every spline the import builds starts from a wrong
@@ -87,5 +87,70 @@ describe("nurbsToCubics", () => {
     expect(cubics.length).toBeGreaterThan(1);
     for (let i = 1; i < cubics.length; i++)
       expect(cubics[i][0]).toBe(cubics[i - 1][3]);
+  });
+});
+
+// A whole unit circle as a rational quadratic, written the way Fusion writes
+// a closed spline: as many knots as control points, the start knot repeated
+// `degree` times and the end knot once, the first control point again last.
+// The clamped circle's knots are [0, 0, 0, .25, .25, ... .75, 1, 1, 1].
+const s = Math.SQRT1_2;
+const fusionClosedCircle = {
+  degree: 2,
+  controlPoints: [
+    [1, 0, 0],
+    [1, 1, 0],
+    [0, 1, 0],
+    [-1, 1, 0],
+    [-1, 0, 0],
+    [-1, -1, 0],
+    [0, -1, 0],
+    [1, -1, 0],
+    [1, 0, 0],
+  ],
+  knots: [0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1],
+  weights: [1, s, 1, s, 1, s, 1, s, 1],
+  rational: true,
+  periodic: true,
+};
+
+describe("clampedNurbs", () => {
+  // Read as it stands, the periodic form has no end knot where a clamped
+  // curve's would be, and the fit came back with no cubics at all, which
+  // threw while planning seven of the sample designs.
+  it("reads a closed spline in Fusion's form all the way round its loop", () => {
+    const tol = 1e-5;
+    const { cubics } = nurbsToCubics(clampedNurbs(fusionClosedCircle), tol);
+    expect(cubics.length).toBeGreaterThan(0);
+    let worst = 0;
+    let turned = 0;
+    let prev = null;
+    for (const q of cubics)
+      for (let t = 0; t <= 1; t += 1 / 64) {
+        const [x, y] = bezier(q, t);
+        worst = Math.max(worst, Math.abs(Math.hypot(x, y) - 1));
+        const a = Math.atan2(y, x);
+        if (prev !== null)
+          turned += ((a - prev + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+        prev = a;
+      }
+    expect(worst, `worst radial error ${worst}`).toBeLessThanOrEqual(tol);
+    expect(turned, `turned ${turned} rad`).toBeCloseTo(2 * Math.PI, 9);
+    expect(cubics.at(-1)[3][0]).toBeCloseTo(cubics[0][0][0], 12);
+    expect(cubics.at(-1)[3][1]).toBeCloseTo(cubics[0][0][1], 12);
+  });
+
+  it("leaves an open spline as it is", () => {
+    expect(clampedNurbs(quarterCircle)).toBe(quarterCircle);
+  });
+
+  // Only one periodic form has been seen.  Another would be read as this one
+  // and come out as some other curve, without a word.
+  it("refuses a closed spline in any other form", () => {
+    const longer = {
+      ...fusionClosedCircle,
+      knots: [0, ...fusionClosedCircle.knots, 1],
+    };
+    expect(clampedNurbs(longer)).toBe(null);
   });
 });

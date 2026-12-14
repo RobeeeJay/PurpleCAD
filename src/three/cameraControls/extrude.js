@@ -18,7 +18,7 @@ import { resolveItemDepth, formatAsFormula } from "../geometryParams.js";
 import { polyArea, polyContainsPoint } from "../sceneObjects.js";
 import {
   makeExtrudePreviewMesh,
-  extractFaceProfile,
+  sameFace,
   bestProfileMatchIndex,
 } from "./extrudeGeometry.js";
 import {
@@ -26,14 +26,17 @@ import {
   runCutExtrudes,
   runUnionExtrudes,
   runExtrudeUnion,
-  liveHostId,
+  hostSolidIdFor,
   withTouchingBodies,
   buildExtrudeDef,
 } from "./extrudeBoolean.js";
 // Re-exported: the agent API builds its extrudes with it.
 export { buildExtrudeDef };
 import { EXTRUDE_FACE_HIGHLIGHT } from "../theme.js";
-import { createExtrudeFacePick } from "./extrudeFacePick.js";
+import {
+  createExtrudeFacePick,
+  readPickedFaceProfile,
+} from "./extrudeFacePick.js";
 
 export function createExtrudeHelpers(
   { scene, renderer, objectsRef, itemsRef, extrudeSelectGroupRef },
@@ -97,23 +100,6 @@ export function createExtrudeHelpers(
   const currentDepthValue = () =>
     useStore.getState().extrudeDepthInput?.currentDepth ?? DEFAULT_DEPTH;
 
-  // The solid a non-cut extrude should union into: a face profile's source
-  // solid, or the solid the sketch was placed on (its hostSolidId).  Null when
-  // the sketch sits on a bare axis plane with nothing to merge into.
-  const hostSolidIdFor = (profile, items) => {
-    if (profile?.type === "face" && profile.sourceItemId != null)
-      return profile.sourceItemId;
-    const sketch =
-      profile?.sketchId != null
-        ? items.find((i) => i.id === profile.sketchId)
-        : null;
-    // The solid it was placed on may since have been consumed by a cut or
-    // union; join the body that took its place.
-    return sketch?.hostSolidId != null
-      ? liveHostId(items, sketch.hostSolidId)
-      : null;
-  };
-
   // Collect the existing solids a fresh batch of prisms should fuse with: the
   // start-from solid plus each profile's host.  A HIDDEN solid is never a union
   // target — the user hid it deliberately, so a boss must not silently fuse it
@@ -155,22 +141,6 @@ export function createExtrudeHelpers(
       (point.y - first.position.y) * na.y +
       (point.z - first.position.z) * na.z;
     return Math.abs(d) < 1e-2;
-  };
-
-  // Two captured face profiles are the same face (for toggle de-dup): aligned
-  // normals and near-coincident anchor points.
-  const sameFace = (a, b) => {
-    if (a.type !== "face" || b.type !== "face") return false;
-    const na = a.normalWorld,
-      nb = b.normalWorld;
-    if (na.x * nb.x + na.y * nb.y + na.z * nb.z < 0.999) return false;
-    return (
-      Math.hypot(
-        a.position.x - b.position.x,
-        a.position.y - b.position.y,
-        a.position.z - b.position.z,
-      ) < 1e-2
-    );
   };
 
   const handleExtrudeHover = (screenX, screenY, shift = false) => {
@@ -312,32 +282,31 @@ export function createExtrudeHelpers(
 
   // Extrude the currently-selected solid face along its normal — the
   // shortcut the React extrude button takes when a face is selected, so the
-  // user doesn't have to re-click the face in profile-select mode.  Builds a
-  // synthetic hit from the stored face normal + centroid so extractFaceProfile
-  // can capture the face outline.  Returns true if it started a face extrude.
+  // user doesn't have to re-click the face in profile-select mode.  Returns
+  // true when a face was selected; its outline is read from the body, and the
+  // extrude opens on it (or on profile picking, when it isn't flat).
   const startFaceExtrudeFromSelection = () => {
     const sub = useStore.getState().selectedSubGeometry;
     const face = sub?.faces?.[0];
     if (!face || face.cx == null) return false;
-    const mesh = objectsRef.current[sub.itemId];
-    if (!mesh) return false;
-    mesh.updateMatrixWorld(true);
-    const hit = {
-      object: mesh,
-      face: { normal: new THREE.Vector3(face.nx, face.ny, face.nz) },
-      point: mesh.localToWorld(new THREE.Vector3(face.cx, face.cy, face.cz)),
-    };
-    const profile = extractFaceProfile(hit);
-    if (!profile) return false;
-    useStore.getState().clearSelectedSubGeometry();
-    beginFaceDepthExtrude(profile);
+    if (!objectsRef.current[sub.itemId]) return false;
+    void readPickedFaceProfile(
+      itemsRef.current,
+      sub.itemId,
+      { x: face.nx, y: face.ny, z: face.nz },
+      { x: face.cx, y: face.cy, z: face.cz },
+    ).then((profile) => {
+      useStore.getState().clearSelectedSubGeometry();
+      if (profile) beginFaceDepthExtrude(profile);
+      else useStore.getState().setExtrudeSelectMode("profile");
+    });
     return true;
   };
 
   // Find the extrude profile under the cursor: the most specific (smallest-area)
-  // sketch region first, then a solid face.  Returns { profile, fill } or null.
-  // `fill` is the region's fill mesh (for persistent highlight) or null for a
-  // face pick.
+  // sketch region first, then a solid face.  Returns { profile, fill } for a
+  // region (`fill` its fill mesh, for the persistent highlight), { hit } for
+  // a face -- its outline is read from the body, asynchronously -- or null.
   const findProfileAt = (screenX, screenY) => {
     const fills = extrudeSelectGroupRef?.current?.children ?? [];
     if (fills.length > 0) {
@@ -385,10 +354,7 @@ export function createExtrudeHelpers(
       return it && it.type !== "sketch" && it.type !== "extrude";
     });
     const solidHits = ray.intersectObjects(solids, false);
-    if (solidHits.length > 0) {
-      const profile = extractFaceProfile(solidHits[0]);
-      if (profile) return { profile, fill: null };
-    }
+    if (solidHits.length > 0) return { hit: solidHits[0], fill: null };
     return null;
   };
 
@@ -419,10 +385,30 @@ export function createExtrudeHelpers(
     }
   };
 
+  // Face clicks still reading their outline, a round trip to the OCC worker:
+  // Confirm waits for them, or it finds nothing to extrude and does nothing.
+  const pendingPicks = new Set();
   const handleExtrudeProfileClick = (screenX, screenY, shift = false) => {
+    const pick = pickExtrudeProfile(screenX, screenY, shift);
+    pendingPicks.add(pick);
+    return pick.finally(() => pendingPicks.delete(pick));
+  };
+  const pickExtrudeProfile = async (screenX, screenY, shift) => {
     const found = findProfileAt(screenX, screenY);
     if (!found) return;
     const kind = extrudeProfileList[0]?.type;
+    if (found.hit) {
+      if (kind && kind !== "face") return;
+      const { object, face, point } = found.hit;
+      found.profile = await readPickedFaceProfile(
+        itemsRef.current,
+        object.userData.itemId,
+        face.normal,
+        object.worldToLocal(point.clone()),
+      );
+      // Nothing to add, or the tool was closed while the outline was read.
+      if (!found.profile || !useStore.getState().extrudeSelectMode) return;
+    }
     if (kind && found.profile.type !== kind) return;
     if (
       found.profile.type === "face" &&
@@ -539,9 +525,6 @@ export function createExtrudeHelpers(
     if (changed) rebuildPreviews(currentDepthValue());
   };
 
-  // The extrude item definition for a profile.  Used both for items added to the
-  // store and as the EMBEDDED prism recipes inside a multi-area union (so the
-  // whole multi-area extrude is one timeline entry, not N prisms + a union).
   // Create one extrude item from a profile and, for a cut, run its per-target
   // difference.  (Multi-area non-cut prisms are created together via addItems
   // and fused by a separate union; this path handles cuts and lone extrudes.)
@@ -578,6 +561,10 @@ export function createExtrudeHelpers(
   };
 
   const finalizeExtrude = (depthOverride = null, formulaOverride = null) => {
+    if (pendingPicks.size)
+      return void Promise.allSettled(pendingPicks).then(() =>
+        finalizeExtrude(depthOverride, formulaOverride),
+      );
     if (!extrudeProfileList.length) return;
     // Allow negative depths so the user can extrude backwards from the
     // sketch plane.  Only the *magnitude* is clamped to the 0.05 minimum

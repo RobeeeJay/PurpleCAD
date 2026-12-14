@@ -28,6 +28,34 @@ const homogeneous = ({ controlPoints, weights }) =>
     return [c[0] * w, c[1] * w, (c[2] ?? 0) * w, w];
   });
 
+// A closed spline as the clamped curve it is.  Fusion writes a periodic one
+// with as many knots as control points: its start knot repeated `degree`
+// times, its end knot once, and its first control point again at the end.
+// Restoring the one knot missing at the start and the `degree` at the end
+// gives a clamped curve, and read that way all 13 closed fitted splines in
+// the sample designs pass through every fit point within 3e-13 mm.  A
+// periodic curve in any other form gives null: nothing says how to read it.
+export function clampedNurbs(curve) {
+  if (!curve.periodic) return curve;
+  const { degree: p, knots, controlPoints } = curve;
+  const repeated = knots.slice(0, p).every((k) => k === knots[0]);
+  if (
+    knots.length !== controlPoints.length ||
+    !repeated ||
+    knots[p] === knots[0]
+  )
+    return null;
+  return {
+    ...curve,
+    periodic: false,
+    knots: [
+      knots[0],
+      ...knots.slice(0, -1),
+      ...Array(p + 1).fill(knots.at(-1)),
+    ],
+  };
+}
+
 // Point on a clamped NURBS curve at parameter t.  Control points are
 // [x, y, z]; weights may be null.
 export function nurbsPoint(curve, t) {

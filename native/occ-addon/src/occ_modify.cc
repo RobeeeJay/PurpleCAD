@@ -136,7 +136,7 @@ Val BooleanOp(Js& js) {
   return js.makeNumber(StoreShape(result));
 }
 
-// pushPullFaces(id, subGeo, distance) → newShapeId
+// pushPullFaces(id, subGeo, distance[, offset]) → newShapeId
 // Moves each selected planar face along its OUTWARD normal by `distance`
 // (signed: +pull grows the solid, -push shrinks it).  Each face is swept into
 // a feature prism that is fused (pull) or cut (push) from the solid; a final
@@ -145,11 +145,15 @@ Val BooleanOp(Js& js) {
 // union path uses to keep abutting geometry valid.
 //
 // subGeo: { faces?: [{nx,ny,nz,cx?,cy?,cz?}] }.  Edges are ignored — push/pull
-// operates on faces only.
+// operates on faces only.  `offset` (4th argument) offsets the faces however
+// they lie, as Offset Faces does: the faces around them are extended or
+// trimmed to meet them, where a prism would stand square off the face.
 Val PushPullFaces(Js& js) {
   int id          = js.int32(js[0]);
   Val sg = js[1];
   double distance = js.num(js[2], 0.0);
+  const bool asOffset =
+      js.argc() > 3 && js.isBoolean(js[3]) && js.boolean(js[3]);
 
   ShapeRecord rec = FetchRecord(id);
   const TopoDS_Shape& shape = rec.shape;
@@ -169,8 +173,8 @@ Val PushPullFaces(Js& js) {
   // between them; pulled, they overlap at every seam.  Offset them together
   // instead, so neighbouring faces are extended or trimmed to meet
   // (GeomAbs_Intersection), as a single face's prism does for its sides.
-  bool oneWay = true;
-  {
+  bool oneWay = !asOffset;
+  if (oneWay) {
     FaceNormal n0 = ComputeFaceNormal(faces[0]);
     for (const auto& face : faces) {
       BRepAdaptor_Surface s(face, false);

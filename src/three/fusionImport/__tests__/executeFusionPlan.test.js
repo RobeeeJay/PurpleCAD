@@ -156,6 +156,81 @@ function ringsProbe(joinOnto = ["Spindle"]) {
   };
 }
 
+// One sketch on XY and one 5 mm extrude of one profile of it into a body
+// named Plate, in the probe's shape.
+const line = (a, b) => ({
+  type: "adsk::fusion::SketchLine",
+  token: `l${a}-${b}`,
+  construction: false,
+  start: { token: `p${a}`, xyz: [...a.split(",").map(Number), 0] },
+  end: { token: `p${b}`, xyz: [...b.split(",").map(Number), 0] },
+});
+
+function plateProbe(curves, area, centroid) {
+  return {
+    format: "purplecad-fusion-probe",
+    version: 5,
+    userParameters: [],
+    timeline: [
+      {
+        name: "Plate",
+        entityType: "adsk::fusion::Sketch",
+        entity: {
+          name: "Plate",
+          transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+          curves,
+          constraints: [],
+          dimensions: [],
+        },
+      },
+      {
+        name: "Extrude1",
+        entityType: "adsk::fusion::ExtrudeFeature",
+        entity: {
+          operation: 3,
+          hasTwoExtents: false,
+          isThinExtrude: false,
+          extentOne: {
+            type: "adsk::fusion::DistanceExtentDefinition",
+            distance: { expression: "5 mm", value: 0.5 },
+          },
+          taperAngleOne: { value: 0 },
+          profile: {
+            items: [
+              {
+                type: "adsk::fusion::Profile",
+                sketch: "Plate",
+                area,
+                centroid,
+              },
+            ],
+          },
+          bodies: {
+            items: [{ type: "adsk::fusion::BRepBody", name: "Plate" }],
+          },
+          startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+        },
+      },
+    ],
+    bodies: [{ name: "Plate", volume: area * 0.5 }],
+  };
+}
+
+// The exact volume of the body Plate, off its rebuilt solid, in cm3.
+function plateVolume() {
+  const items = useStore.getState().items;
+  // A join or cut hides the body it took in and makes one of the same name.
+  const plate = items.find(
+    (i) => i.name === "Plate" && i.type !== "sketch" && i.visible !== false,
+  );
+  return Math.abs(
+    occAddon.shapeVolume(
+      buildItemShapeLocal(plate, items, activePrecision()),
+      1e-6,
+    ),
+  );
+}
+
 describe("executeFusionPlan", () => {
   it("rebuilds a filleted block at Fusion's size and volume", async () => {
     useStore.getState().newDocument();
@@ -307,8 +382,10 @@ describe("executeFusionPlan", () => {
   // The medal's hook band had no region, and the hole inside it was within
   // 2% of its area, so the hole was extruded as a disc and the import only
   // failed two steps later.  Moving the plate's hole profile 1 mm sideways
-  // in the dump must stop the import at that extrude, saying why.
-  it("stops at an extrude whose profile matches no region in place", async () => {
+  // in the dump must fail that extrude, saying why.  (This used to expect the
+  // import to stop there; a failed step now taints only what it writes, so
+  // the boss joined onto the cut plate after it is skipped, not built.)
+  it("fails an extrude whose profile matches no region in place, and what is built on it", async () => {
     useStore.getState().newDocument();
     const plan = planFromProbe(
       JSON.parse(fs.readFileSync("test-files/fusion-plate-probe.json", "utf8")),
@@ -320,10 +397,303 @@ describe("executeFusionPlan", () => {
     ];
     const result = await executeFusionPlan(plan);
     expect(result.ok).toBe(false);
-    expect(result.notes.at(-1)).toMatch(
-      /^Stopped: Extrude2: no sketch region matches Fusion's profile of 12\.6 mm2; the nearest in area is 12\.6 mm2 with its centre 1\.00 mm away$/,
+    expect(result.failed).toEqual(["Extrude2"]);
+    expect(result.notes.slice(-3)).toEqual([
+      "Failed: Extrude2: no sketch region matches Fusion's profile of 12.6 mm2; the nearest in area is 12.6 mm2 with its centre 1.00 mm away",
+      "Extrude3: not built, because Plate failed at Extrude2",
+      "Not finished, left as they were before the step that failed: Plate (Extrude2)",
+    ]);
+    const steps = result.built.map((b) => b.step);
+    expect(steps).not.toContain("Extrude2");
+    expect(steps).not.toContain("Extrude3");
+  }, 60000);
+
+  // Fusion's profile centroid is the centre of the area that is there, so a
+  // bore off to one side pulls it the other way.  Measured on the outline
+  // alone, a 20 x 10 mm plate with an 8 mm bore 5 mm right of centre has its
+  // centroid 1.68 mm from Fusion's, three times the 0.61 mm a match allows,
+  // and the import stopped at the extrude.
+  it("matches a profile with a hole by the centroid of what is left", async () => {
+    useStore.getState().newDocument();
+    const bore = { r: 0.4, x: 1.5, y: 0.5 };
+    const boreArea = Math.PI * bore.r ** 2;
+    const area = 2 - boreArea;
+    const centroid = [(2 * 1 - boreArea * bore.x) / area, 0.5, 0];
+    const probe = plateProbe(
+      [
+        line("0,0", "2,0"),
+        line("2,0", "2,1"),
+        line("2,1", "0,1"),
+        line("0,1", "0,0"),
+        {
+          type: "adsk::fusion::SketchCircle",
+          token: "bore",
+          construction: false,
+          center: { token: "pc", xyz: [bore.x, bore.y, 0] },
+          radius: bore.r,
+        },
+      ],
+      area,
+      centroid,
     );
-    expect(result.built.map((b) => b.step)).not.toContain("Extrude2");
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    // Exact, off the solid: the bore must be a hole, not filled or extruded
+    // on its own.
+    const volume = plateVolume();
+    expect(volume, `volume ${volume} cm3, Fusion's ${area * 0.5}`).toBeCloseTo(
+      area * 0.5,
+      6,
+    );
+  }, 60000);
+
+  // Fusion writes a closed spline in a periodic form whose knots, read as a
+  // clamped curve's, ran off the end, and planning threw on seven of the
+  // sample designs.  Its fit points don't repeat the start at the end either,
+  // so ending the chain on the last fit point would tear the loop open.  A
+  // whole 10 mm circle written that way must extrude as a disc.
+  it("extrudes a closed spline all the way round", async () => {
+    useStore.getState().newDocument();
+    const w = Math.SQRT1_2;
+    const spline = {
+      type: "adsk::fusion::SketchFittedSpline",
+      token: "loop",
+      construction: false,
+      fitPoints: [
+        [1, 0],
+        [0, 1],
+        [-1, 0],
+        [0, -1],
+      ].map(([x, y]) => ({ token: `f${x},${y}`, xyz: [x, y, 0] })),
+      nurbs: {
+        degree: 2,
+        controlPoints: [
+          [1, 0, 0],
+          [1, 1, 0],
+          [0, 1, 0],
+          [-1, 1, 0],
+          [-1, 0, 0],
+          [-1, -1, 0],
+          [0, -1, 0],
+          [1, -1, 0],
+          [1, 0, 0],
+        ],
+        knots: [0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1],
+        weights: [1, w, 1, w, 1, w, 1, w, 1],
+        rational: true,
+        periodic: true,
+      },
+    };
+    const plan = planFromProbe(plateProbe([spline], Math.PI, [0, 0, 0]));
+    const result = await executeFusionPlan(plan);
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    // The spline is fitted to 1 um, which moves the area by at most its
+    // length times that: 6.3e-4 cm2 of 3.14.
+    const volume = plateVolume();
+    expect(
+      Math.abs(volume - Math.PI * 0.5),
+      `volume ${volume} cm3, a disc's ${Math.PI * 0.5}`,
+    ).toBeLessThan(2 * Math.PI * 1e-4 * 0.5);
+  }, 60000);
+
+  // Fusion extrudes a body's flat face as the Extrude tool does a clicked
+  // face -- the face's own outline, along its outward normal, joined, cut or
+  // a new body -- and Offset Faces is push/pull's Offset mode.  They were all
+  // skipped before ("it extrudes a BRepFace rather than profiles"), and with
+  // them every later step on the body.  The plate is 2 by 1 cm and 5 mm
+  // thick: its top joined 2 mm up, its bottom cut 1 mm in and its end offset
+  // 0.5 mm in leave 19.5 by 10 by 6 mm; its front, 19.5 by 6 mm, extruded 3
+  // mm out is a new body.  A face that isn't on any body (Fusion's on one the
+  // import didn't build) must fail its step, not extrude some other face.
+  it("extrudes bodies' faces and offsets them as the Extrude and Push/Pull tools do", async () => {
+    useStore.getState().newDocument();
+    const probe = plateProbe(
+      [
+        line("0,0", "2,0"),
+        line("2,0", "2,1"),
+        line("2,1", "0,1"),
+        line("0,1", "0,0"),
+      ],
+      2,
+      [1, 0.5, 0],
+    );
+    const body = (name) => ({ type: "adsk::fusion::BRepBody", name });
+    const faceExtrude = (
+      name,
+      operation,
+      point,
+      normal,
+      value,
+      made = "Plate",
+    ) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne: {
+          type: "adsk::fusion::DistanceExtentDefinition",
+          distance: { expression: `${value * 10} mm`, value },
+        },
+        taperAngleOne: { value: 0 },
+        startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+        bodies: { items: [body(made)] },
+        participantBodies: operation === 3 ? [] : [body("Plate")],
+      },
+      // Read with the timeline rolled back: afterwards the face is gone.
+      inputs: {
+        profile: {
+          items: [
+            {
+              type: "adsk::fusion::BRepFace",
+              surface: "Plane",
+              area: 2,
+              point,
+              normal,
+            },
+          ],
+        },
+      },
+    });
+    probe.timeline.push(
+      faceExtrude("Extrude2", 0, [1, 0.5, 0.5], [0, 0, 1], 0.2),
+      faceExtrude("Extrude3", 1, [1, 0.5, 0], [0, 0, -1], -0.1),
+      {
+        name: "OffsetFaces1",
+        entityType: "adsk::fusion::OffsetFacesFeature",
+        entity: {
+          distance: { expression: "-0.5 mm", value: -0.05 },
+          bodies: { items: [body("Plate")] },
+        },
+        inputs: {
+          inputFaces: [
+            {
+              type: "adsk::fusion::BRepFace",
+              surface: "Plane",
+              point: [2, 0.5, 0.3],
+              normal: [1, 0, 0],
+            },
+          ],
+        },
+      },
+      faceExtrude("Extrude5", 3, [1, 0, 0.4], [0, -1, 0], 0.3, "Tab"),
+      faceExtrude("Extrude4", 0, [1, 0.5, 0.9], [0, 0, 1], 0.1),
+    );
+    const plan = planFromProbe(probe);
+    expect(
+      plan.steps
+        .filter((s) => s.faces)
+        .map(({ name, kind, op, depth }) => ({ name, kind, op, depth })),
+    ).toEqual([
+      { name: "Extrude2", kind: "extrude", op: "join", depth: "2" },
+      { name: "Extrude3", kind: "extrude", op: "cut", depth: "-1" },
+      {
+        name: "OffsetFaces1",
+        kind: "pushpull",
+        op: undefined,
+        depth: undefined,
+      },
+      { name: "Extrude5", kind: "extrude", op: "new", depth: "3" },
+      { name: "Extrude4", kind: "extrude", op: "join", depth: "1" },
+    ]);
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual(["Extrude4"]);
+    expect(result.notes).toContainEqual(
+      "Failed: Extrude4: no body here has a flat face where Fusion's face 1 of 1 is",
+    );
+    const volume = plateVolume();
+    expect(volume, `volume ${volume} cm3, 1.95 x 1 x 0.6`).toBeCloseTo(1.17, 6);
+    const items = useStore.getState().items;
+    const tab = items.find((i) => i.name === "Tab");
+    const tabVolume = Math.abs(
+      occAddon.shapeVolume(
+        buildItemShapeLocal(tab, items, activePrecision()),
+        1e-6,
+      ),
+    );
+    expect(tabVolume, `Tab ${tabVolume} cm3, 1.95 x 0.6 x 0.3`).toBeCloseTo(
+      0.351,
+      6,
+    );
+    // Offset Faces is saved as an offset, so an Edit reopens it as one.
+    const offset = useStore
+      .getState()
+      .history.find((h) => h.label === "Offset");
+    expect(offset?.instruction.patches.regenerator.offset).toBe(true);
+  }, 60000);
+
+  // A step that fails used to stop the whole import, so a fillet OCC refused
+  // on one body lost every later step on every other body.  Now only what
+  // the failed step writes is tainted: a later step reading it is skipped
+  // and says why, and the rest are built.  Ring's fillet names an edge Ring
+  // doesn't have; Ring's move is skipped, Spindle's is built.
+  it("goes on past a failed step, skipping only the steps built on it", async () => {
+    useStore.getState().newDocument();
+    const probe = ringsProbe();
+    const body = (name) => ({
+      items: [{ type: "adsk::fusion::BRepBody", name }],
+    });
+    const lift = (name, bodyName) => ({
+      name,
+      entityType: "adsk::fusion::MoveFeature",
+      entity: { bodies: body(bodyName) },
+      inputs: {
+        inputEntities: body(bodyName),
+        definition: {
+          type: "adsk::fusion::MoveFeatureFreeMoveDefinition",
+          transform: {
+            array: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.1, 0, 0, 0, 1],
+          },
+        },
+      },
+    });
+    probe.timeline.push(
+      {
+        name: "Fillet1",
+        entityType: "adsk::fusion::FilletFeature",
+        entity: { bodies: body("Ring") },
+        inputs: {
+          edgeSets: {
+            items: [
+              {
+                type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+                radius: { expression: "0.5 mm", value: 0.05 },
+                edges: {
+                  items: [
+                    {
+                      type: "adsk::fusion::BRepEdge",
+                      curve: "Line3D",
+                      start: [5, 5, 0],
+                      end: [5, 5, 0.36],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+      lift("Lift ring", "Ring"),
+      lift("Lift spindle", "Spindle"),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    const notes = result.notes.join("\n");
+    expect(result.ok, notes).toBe(false);
+    expect(result.failed, notes).toEqual(["Fillet1"]);
+    expect(notes).toMatch(/^Failed: Fillet1: /m);
+    expect(notes).toContain(
+      "Lift ring: not built, because Ring failed at Fillet1",
+    );
+    expect(notes).toContain(
+      "Not finished, left as they were before the step that failed: Ring (Fillet1)",
+    );
+    // Only Spindle was moved.
+    const { items, history } = useStore.getState();
+    const moved = history
+      .filter((h) => h.instruction.type === "transform")
+      .map((h) => items.find((i) => i.id === h.instruction.itemId)?.name);
+    expect(moved, notes).toEqual(["Spindle"]);
   }, 60000);
 
   // A join can work on several bodies at once (participantBodies), and they

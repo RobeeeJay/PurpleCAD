@@ -725,7 +725,12 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
       const subGeo = r.subGeo || { faces: [] };
       let resultId;
       try {
-        resultId = occ.pushPullFaces(sourceId, subGeo, r.distance ?? 0);
+        resultId = occ.pushPullFaces(
+          sourceId,
+          subGeo,
+          r.distance ?? 0,
+          !!r.offset,
+        );
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -1315,6 +1320,7 @@ async function pushPullFaces({
   retainResult,
   subGeo,
   distance,
+  offset = false,
   allItems,
   printPrecision,
 }) {
@@ -1332,7 +1338,7 @@ async function pushPullFaces({
 
   let resultId;
   try {
-    resultId = occ.pushPullFaces(sourceId, subGeo, distance);
+    resultId = occ.pushPullFaces(sourceId, subGeo, distance, !!offset);
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }
@@ -1347,6 +1353,45 @@ async function pushPullFaces({
   return finishSolidResult(resultId, printPrecision, retainResult, {
     resolvedSubGeo: subGeo,
   });
+}
+
+// The outline of one flat face of an item, in the item's local frame, for
+// extruding the face itself (extrudeGeometry.js#faceProfileFromOutline makes
+// it a profile).  Null when the pick finds no flat face.
+async function faceOutline({
+  source,
+  sourceShapeId,
+  subGeo,
+  allItems,
+  printPrecision,
+}) {
+  const { id: sourceId, owns } = resolveSourceSolid(
+    sourceShapeId,
+    source,
+    allItems,
+    printPrecision,
+  );
+  if (sourceId == null) {
+    throw new Error(
+      "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs.",
+    );
+  }
+  let out;
+  try {
+    // The Resolution in mm, as scene units (tessellate's own rule).
+    out = occ.faceOutline(sourceId, subGeo, (printPrecision ?? 0.1) / 10);
+  } finally {
+    if (owns) occ.releaseShape(sourceId);
+  }
+  if (!out) return null;
+  return {
+    normal: out.normal,
+    centre: out.centre,
+    loops: out.loops.map((l) => ({
+      pts: Array.from(l.pts),
+      runs: Array.from(l.runs),
+    })),
+  };
 }
 
 // Hollow a solid into a shell of `thickness` (scene units).  Mirrors
@@ -2909,6 +2954,7 @@ export const ops = {
   touchingItems,
   chamferOrFilletItem,
   pushPullFaces,
+  faceOutline,
   shellItem,
   holeItem,
   embossItem,

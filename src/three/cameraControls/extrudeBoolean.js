@@ -80,6 +80,23 @@ export function liveHostId(items, id) {
   return null;
 }
 
+// The solid a non-cut extrude should union into: a face profile's source
+// solid, or the solid the sketch was placed on (its hostSolidId).  Null when
+// the sketch sits on a bare axis plane with nothing to merge into.
+export function hostSolidIdFor(profile, items) {
+  if (profile?.type === "face" && profile.sourceItemId != null)
+    return profile.sourceItemId;
+  const sketch =
+    profile?.sketchId != null
+      ? items.find((i) => i.id === profile.sketchId)
+      : null;
+  // The solid it was placed on may since have been consumed by a cut or
+  // union; join the body that took its place.
+  return sketch?.hostSolidId != null
+    ? liveHostId(items, sketch.hostSolidId)
+    : null;
+}
+
 function resolveCutTargets(items, profile, sourceItemId, excludeIds = []) {
   const cuttable = (i) => i && i.type !== "sketch" && i.visible !== false;
   if (sourceItemId != null) {

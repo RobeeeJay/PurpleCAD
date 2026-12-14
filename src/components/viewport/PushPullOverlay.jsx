@@ -8,6 +8,11 @@
 // The distance is how far the faces move along their own normals: out (a
 // pull, growing the body) unless Flip pushes them in.  A negative distance
 // pushes too.  A preview or commit that fails says why on the tool error line.
+//
+// Offset Faces is the other way to move them: a planar face is otherwise
+// swept straight off itself, so a pulled top grows square sides whatever its
+// neighbours' slope; offset, the faces around it are extended or trimmed to
+// meet it where it now lies.
 
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "../../store";
@@ -56,23 +61,31 @@ export default function PushPullOverlay() {
 
   const [distanceMm, setDistanceMm] = useState("1");
   const [flip, setFlip] = useState(false);
+  const [offsetMode, setOffsetMode] = useState(false);
 
-  // Edit and Retarget start from the step's own distance, so Confirm with no
-  // change reproduces it; a fresh push/pull starts at 1 mm out.
-  const seed = (distance) => {
-    const mm = (distance ?? 0.1) * MM_PER_UNIT;
+  // Edit and Retarget start from the step's own distance and mode, so Confirm
+  // with no change reproduces it; a fresh push/pull starts at 1 mm out.
+  const seed = (regen) => {
+    const mm = (regen?.distance ?? 0.1) * MM_PER_UNIT;
     setDistanceMm(String(Math.abs(mm)));
     setFlip(mm < 0);
+    setOffsetMode(!!regen?.offset);
   };
   useEffect(() => {
-    if (editing) seed(editRegen.distance);
+    if (editing) seed(editRegen);
   }, [editTarget?.entryId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The bar stays mounted while closed, so a fresh push/pull has to reset
+  // what the last one left: a Flip carried over pushed where it should pull,
+  // and an Offset left on would make the next push/pull an offset unasked.
+  useEffect(() => {
+    if (open && !editing && !retargetTarget) seed(null);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!retargetTarget) return;
     const prior = items.find(
       (i) => i.id === retargetTarget.itemId,
     )?.regenerator;
-    if (prior?.kind === "pushpull") seed(prior.distance);
+    if (prior?.kind === "pushpull") seed(prior);
   }, [retargetTarget]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const nFaces = editing
@@ -88,11 +101,16 @@ export default function PushPullOverlay() {
     () => {
       const cc = useStore.getState()._cameraControls;
       if (editing)
-        cc?.updatePushPullEditPreview?.(editRegen, distance, editEntry.itemId);
-      else cc?.updatePushPullPreview?.(distance);
+        cc?.updatePushPullEditPreview?.(
+          editRegen,
+          distance,
+          editEntry.itemId,
+          offsetMode,
+        );
+      else cc?.updatePushPullPreview?.(distance, offsetMode);
     },
     () => useStore.getState()._cameraControls?.clearPushPullPreview?.(),
-    [distance, selectedSubGeometry, editing, editRegen],
+    [distance, offsetMode, selectedSubGeometry, editing, editRegen],
   );
 
   // The distance, focused with its text selected as the bar opens, so typing
@@ -130,7 +148,10 @@ export default function PushPullOverlay() {
   const confirm = async () => {
     if (!ready) return;
     if (editing) {
-      updatePushPullParams(editEntry.id, { distance: distance / MM_PER_UNIT });
+      updatePushPullParams(editEntry.id, {
+        distance: distance / MM_PER_UNIT,
+        offset: offsetMode || undefined,
+      });
       close();
       return;
     }
@@ -142,6 +163,7 @@ export default function PushPullOverlay() {
         items,
         selectedSubGeometry,
         distanceMm: distance,
+        offset: offsetMode,
         printPrecision,
       });
       if (!ok) {
@@ -210,6 +232,15 @@ export default function PushPullOverlay() {
           data-tooltip="Flip: push the faces in instead of pulling them out"
         >
           Flip
+        </button>
+        <button
+          type="button"
+          style={{ ...toggleBtn(offsetMode), marginLeft: 4 }}
+          aria-pressed={offsetMode}
+          onClick={() => setOffsetMode(!offsetMode)}
+          data-tooltip="Offset faces: the faces around them are extended or trimmed to meet them, instead of the faces being extruded straight out"
+        >
+          Offset
         </button>
         <button
           type="button"

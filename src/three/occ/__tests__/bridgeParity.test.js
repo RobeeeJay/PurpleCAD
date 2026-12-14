@@ -69,6 +69,20 @@ async function parity(op, args) {
   return a;
 }
 
+// Width along X of the vertices at the body's highest Y.
+function topWidth(p) {
+  let top = -Infinity;
+  for (let i = 1; i < p.length; i += 3) top = Math.max(top, p[i]);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 0; i < p.length; i += 3)
+    if (Math.abs(p[i + 1] - top) < 1e-6) {
+      lo = Math.min(lo, p[i]);
+      hi = Math.max(hi, p[i]);
+    }
+  return hi - lo;
+}
+
 const edgeYZ = {
   edges: [{ ax: -1, ay: 1, az: 1, bx: 1, by: 1, bz: 1 }],
   faces: [],
@@ -197,6 +211,64 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
       allItems: [c],
       printPrecision: 0.1,
     });
+  }, 30000);
+
+  // Offset Faces on a trapezoid prism, where it differs from the prism a
+  // plain pull makes; then the result as the SOURCE of a later push/pull,
+  // which rebuilds it through each implementation's own recipe path.
+  it("push/pull as Offset Faces, and rebuilt as a later step's source", async () => {
+    const trapezoid = cube(7, {
+      type: "extrude",
+      depth: 1,
+      profile: {
+        type: "face",
+        polygon2D: [
+          { x: -1, y: 0 },
+          { x: 1, y: 0 },
+          { x: 0.5, y: 1 },
+          { x: -0.5, y: 1 },
+        ],
+        holes: [],
+      },
+    });
+    const up = { faces: [{ nx: 0, ny: 1, nz: 0 }] };
+    const made = await parity("pushPullFaces", {
+      source: trapezoid,
+      subGeo: up,
+      distance: 0.5,
+      offset: true,
+      allItems: [trapezoid],
+      printPrecision: 0.1,
+    });
+    const offsetBody = {
+      ...trapezoid,
+      type: "csg",
+      geometryData: made.geometryData,
+      regenerator: {
+        kind: "pushpull",
+        distance: 0.5,
+        offset: true,
+        source: trapezoid,
+        subGeo: up,
+        centerOffset: made.centerOffset,
+      },
+    };
+    const againArgs = {
+      source: offsetBody,
+      subGeo: up,
+      distance: 0.25,
+      offset: true,
+      allItems: [offsetBody],
+      printPrecision: 0.1,
+    };
+    await parity("pushPullFaces", againArgs);
+    // Rebuilt without its offset, the source would be 1 wide at the top and
+    // the next offset would leave it 0.75 wide, not 0.25.
+    for (const impl of [ops, bridge]) {
+      const r = await impl.pushPullFaces(JSON.parse(JSON.stringify(againArgs)));
+      const w = topWidth(r.geometryData.positions);
+      expect(w, `top width ${w}`).toBeCloseTo(0.25, 5);
+    }
   }, 30000);
 
   it("shell", async () => {
