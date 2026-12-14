@@ -35,6 +35,7 @@ import {
   copyStep,
   patternStep,
   extrudeStep,
+  offsetFacesStep,
   kind,
   loftStep,
   moveStep,
@@ -617,7 +618,11 @@ export function stepIO(step) {
       return { reads: [], writes: sketches([step.name]) };
     case "extrude":
       return {
-        reads: [...sketches([step.sketch]), ...bodies(targets)],
+        // A face extrude reads its faces off bodies, found when it is built.
+        reads: [
+          ...(step.sketch ? sketches([step.sketch]) : []),
+          ...bodies(targets),
+        ],
         // A join merges its targets into the body Fusion reports after it.
         writes: bodies([...step.bodyNames, ...targets]),
       };
@@ -640,6 +645,7 @@ export function stepIO(step) {
       return { reads: bodies(step.bodyNames), writes: bodies(step.bodyNames) };
     case "pattern":
       return { reads: bodies([step.source]), writes: bodies(step.copies) };
+    case "pushpull":
     case "fillet":
     case "chamfer":
       return {
@@ -762,7 +768,14 @@ export function planFromProbe(probe, { up } = {}) {
       steps.push(step);
     } else if (k === "ExtrudeFeature")
       planned = [
-        extrudeStep(entry, bodies, sketchTransforms, sketchTexts, report),
+        extrudeStep(
+          entry,
+          bodies,
+          sketchTransforms,
+          sketchTexts,
+          toScene,
+          report,
+        ),
       ];
     else if (k === "LoftFeature") planned = [loftStep(entry, bodies, report)];
     else if (k === "FilletFeature")
@@ -772,6 +785,8 @@ export function planFromProbe(probe, { up } = {}) {
     else if (k === "CombineFeature")
       planned = [combineStep(entry, bodies, report)];
     else if (k === "CopyPasteBody") planned = [copyStep(entry, bodies, report)];
+    else if (k === "OffsetFacesFeature")
+      planned = [offsetFacesStep(entry, bodies, toScene, report)];
     else if (k === "MoveFeature")
       planned = [moveStep(entry, bodies, toScene, report)];
     else if (k === "CircularPatternFeature")

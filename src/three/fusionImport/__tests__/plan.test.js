@@ -122,6 +122,101 @@ describe("planFromProbe", () => {
     );
   });
 
+  // Fusion extrudes a body's flat faces as it extrudes a sketch's profiles,
+  // and so does PurpleCAD's Extrude tool: the step names the faces, which the
+  // import finds again on the bodies it built.  Offset Faces is push/pull's
+  // Offset mode.  What can't be said that way says why.
+  it("plans face extrudes as extrudes of the faces, and Offset Faces as offsets", () => {
+    const probe = read("fusion-block-probe.json");
+    const block = planFromProbe(probe).steps.at(-1).bodyName;
+    const face = (normal, z = 1) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      area: 4,
+      point: [0, 0, z],
+      normal,
+    });
+    const extrude = (
+      name,
+      operation,
+      value,
+      faces,
+      participants = [block],
+      extentOne = {
+        type: "adsk::fusion::DistanceExtentDefinition",
+        distance: { expression: "2 mm", value },
+      },
+    ) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation,
+        extentOne,
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: block }] },
+        participantBodies: participants.map((name) => ({
+          type: "adsk::fusion::BRepBody",
+          name,
+        })),
+      },
+      inputs: { profile: { items: faces } },
+    });
+    const offsetFaces = (name, bodies) => ({
+      name,
+      entityType: "adsk::fusion::OffsetFacesFeature",
+      entity: {
+        distance: { expression: "-0.2 mm", value: -0.02 },
+        bodies: {
+          items: bodies.map((n) => ({
+            type: "adsk::fusion::BRepBody",
+            name: n,
+          })),
+        },
+      },
+      inputs: { inputFaces: [up] },
+    });
+    const up = face([0, 0, 1]);
+    probe.timeline.push(
+      extrude("Pull", 0, 0.2, [up]),
+      extrude("Apart", 0, 0.2, [up, face([1, 0, 0])]),
+      extrude("Both", 1, -0.2, [up], [block, "Other"]),
+      extrude("Steps", 0, 0, [up, face([0, 0, 1], 2)], [block], {
+        type: "adsk::fusion::ToEntityExtentDefinition",
+        entity: face([0, 0, -1], 3),
+      }),
+      offsetFaces("Thin", [block]),
+      offsetFaces("Thinner", [block, "Other"]),
+    );
+    const plan = planFromProbe(probe);
+    const named = (n) => plan.steps.find((s) => s.name === n);
+    // Fusion's Z-up face, in PurpleCAD's Y-up scene.
+    expect(named("Pull")).toMatchObject({
+      kind: "extrude",
+      op: "join",
+      targets: [block],
+      depth: "2",
+      startOffset: 0,
+      profiles: [{ area: 4 }],
+    });
+    const [pick] = named("Pull").faces;
+    expect(pick.normal.map((v) => Math.round(v * 1e9) / 1e9)).toEqual([
+      0, 1, 0,
+    ]);
+    expect(named("Pull").sketch).toBeUndefined();
+    expect(named("Thin")).toMatchObject({
+      kind: "pushpull",
+      offset: true,
+      bodyName: block,
+      distanceMm: -0.2,
+    });
+    for (const line of [
+      "Apart: not imported yet, because its faces aren't all flat and facing one way",
+      "Both: not imported yet, because its body Other was not imported",
+      "Steps: not imported yet, because its faces are at different heights and it runs to a face",
+      "Thinner: not imported yet, because it offsets faces of 2 bodies at once",
+    ])
+      expect(plan.report).toContain(line);
+  });
+
   // Combine's target and tools are read with the timeline rolled back, so
   // they are in `inputs`.  A tool that isn't kept is gone in Fusion, so a
   // later step that names it must not find it.
@@ -1327,6 +1422,7 @@ describe("offsets and points on circles", () => {
         new Set(),
         new Map(),
         new Map(),
+        new THREE.Matrix4(),
         report,
       ),
     ).toBeNull();

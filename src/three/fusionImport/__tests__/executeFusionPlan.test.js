@@ -219,7 +219,10 @@ function plateProbe(curves, area, centroid) {
 // The exact volume of the body Plate, off its rebuilt solid, in cm3.
 function plateVolume() {
   const items = useStore.getState().items;
-  const plate = items.find((i) => i.name === "Plate" && i.type !== "sketch");
+  // A join or cut hides the body it took in and makes one of the same name.
+  const plate = items.find(
+    (i) => i.name === "Plate" && i.type !== "sketch" && i.visible !== false,
+  );
   return Math.abs(
     occAddon.shapeVolume(
       buildItemShapeLocal(plate, items, activePrecision()),
@@ -491,6 +494,133 @@ describe("executeFusionPlan", () => {
       Math.abs(volume - Math.PI * 0.5),
       `volume ${volume} cm3, a disc's ${Math.PI * 0.5}`,
     ).toBeLessThan(2 * Math.PI * 1e-4 * 0.5);
+  }, 60000);
+
+  // Fusion extrudes a body's flat face as the Extrude tool does a clicked
+  // face -- the face's own outline, along its outward normal, joined, cut or
+  // a new body -- and Offset Faces is push/pull's Offset mode.  They were all
+  // skipped before ("it extrudes a BRepFace rather than profiles"), and with
+  // them every later step on the body.  The plate is 2 by 1 cm and 5 mm
+  // thick: its top joined 2 mm up, its bottom cut 1 mm in and its end offset
+  // 0.5 mm in leave 19.5 by 10 by 6 mm; its front, 19.5 by 6 mm, extruded 3
+  // mm out is a new body.  A face that isn't on any body (Fusion's on one the
+  // import didn't build) must fail its step, not extrude some other face.
+  it("extrudes bodies' faces and offsets them as the Extrude and Push/Pull tools do", async () => {
+    useStore.getState().newDocument();
+    const probe = plateProbe(
+      [
+        line("0,0", "2,0"),
+        line("2,0", "2,1"),
+        line("2,1", "0,1"),
+        line("0,1", "0,0"),
+      ],
+      2,
+      [1, 0.5, 0],
+    );
+    const body = (name) => ({ type: "adsk::fusion::BRepBody", name });
+    const faceExtrude = (
+      name,
+      operation,
+      point,
+      normal,
+      value,
+      made = "Plate",
+    ) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne: {
+          type: "adsk::fusion::DistanceExtentDefinition",
+          distance: { expression: `${value * 10} mm`, value },
+        },
+        taperAngleOne: { value: 0 },
+        startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+        bodies: { items: [body(made)] },
+        participantBodies: operation === 3 ? [] : [body("Plate")],
+      },
+      // Read with the timeline rolled back: afterwards the face is gone.
+      inputs: {
+        profile: {
+          items: [
+            {
+              type: "adsk::fusion::BRepFace",
+              surface: "Plane",
+              area: 2,
+              point,
+              normal,
+            },
+          ],
+        },
+      },
+    });
+    probe.timeline.push(
+      faceExtrude("Extrude2", 0, [1, 0.5, 0.5], [0, 0, 1], 0.2),
+      faceExtrude("Extrude3", 1, [1, 0.5, 0], [0, 0, -1], -0.1),
+      {
+        name: "OffsetFaces1",
+        entityType: "adsk::fusion::OffsetFacesFeature",
+        entity: {
+          distance: { expression: "-0.5 mm", value: -0.05 },
+          bodies: { items: [body("Plate")] },
+        },
+        inputs: {
+          inputFaces: [
+            {
+              type: "adsk::fusion::BRepFace",
+              surface: "Plane",
+              point: [2, 0.5, 0.3],
+              normal: [1, 0, 0],
+            },
+          ],
+        },
+      },
+      faceExtrude("Extrude5", 3, [1, 0, 0.4], [0, -1, 0], 0.3, "Tab"),
+      faceExtrude("Extrude4", 0, [1, 0.5, 0.9], [0, 0, 1], 0.1),
+    );
+    const plan = planFromProbe(probe);
+    expect(
+      plan.steps
+        .filter((s) => s.faces)
+        .map(({ name, kind, op, depth }) => ({ name, kind, op, depth })),
+    ).toEqual([
+      { name: "Extrude2", kind: "extrude", op: "join", depth: "2" },
+      { name: "Extrude3", kind: "extrude", op: "cut", depth: "-1" },
+      {
+        name: "OffsetFaces1",
+        kind: "pushpull",
+        op: undefined,
+        depth: undefined,
+      },
+      { name: "Extrude5", kind: "extrude", op: "new", depth: "3" },
+      { name: "Extrude4", kind: "extrude", op: "join", depth: "1" },
+    ]);
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual(["Extrude4"]);
+    expect(result.notes).toContainEqual(
+      "Failed: Extrude4: no body here has a flat face where Fusion's face 1 of 1 is",
+    );
+    const volume = plateVolume();
+    expect(volume, `volume ${volume} cm3, 1.95 x 1 x 0.6`).toBeCloseTo(1.17, 6);
+    const items = useStore.getState().items;
+    const tab = items.find((i) => i.name === "Tab");
+    const tabVolume = Math.abs(
+      occAddon.shapeVolume(
+        buildItemShapeLocal(tab, items, activePrecision()),
+        1e-6,
+      ),
+    );
+    expect(tabVolume, `Tab ${tabVolume} cm3, 1.95 x 0.6 x 0.3`).toBeCloseTo(
+      0.351,
+      6,
+    );
+    // Offset Faces is saved as an offset, so an Edit reopens it as one.
+    const offset = useStore
+      .getState()
+      .history.find((h) => h.label === "Offset");
+    expect(offset?.instruction.patches.regenerator.offset).toBe(true);
   }, 60000);
 
   // A step that fails used to stop the whole import, so a fillet OCC refused

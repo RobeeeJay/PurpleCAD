@@ -18,12 +18,19 @@ import {
   buildChamferSourceAndSubGeo,
   commitChamferResult,
 } from "../cameraControls/chamferCommit.js";
+import { commitPushPull } from "../cameraControls/pushPull.js";
 import {
   chamferOrFilletItem,
   loftItem,
   withCommitGuard,
 } from "../occClient.js";
-import { buildBrushTransform, regionsAmong } from "../csgUtils.js";
+import {
+  buildBrushTransform,
+  regionsAmong,
+  withLiveDepth,
+  withLivePolygons,
+} from "../csgUtils.js";
+import { readFaceProfile } from "../cameraControls/extrudeGeometry.js";
 import { activePrecision } from "../resolution.js";
 import { polyArea, polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
 import { extrudeProfile } from "../../api/profiles.js";
@@ -152,32 +159,74 @@ function matchRegion(sketch, profile, stepName, within = null) {
 const itemExists = (id) => useStore.getState().items.some((i) => i.id === id);
 
 // Where a prism's middle sits in the world: its profile's centroid, half its
-// depth along the sketch normal.
-function prismCentre(sketch, def) {
+// depth along the profile's normal (a sketch's, or a face's).
+function prismCentre(def) {
   const depth = resolveItemDepth(
     def,
     variablesToMap(useStore.getState().variables),
   );
   const c = polyAreaCentroid(def.profile.polygon2D);
+  const { position: at, rotation: r } = def;
   return new THREE.Vector3(c.x, c.y, (def.startOffset ?? 0) + depth / 2)
-    .applyEuler(
-      new THREE.Euler(sketch.rotation.x, sketch.rotation.y, sketch.rotation.z),
-    )
-    .add(
-      new THREE.Vector3(
-        sketch.position.x,
-        sketch.position.y,
-        sketch.position.z,
-      ),
-    );
+    .applyEuler(new THREE.Euler(r.x, r.y, r.z))
+    .add(new THREE.Vector3(at.x, at.y, at.z));
+}
+
+// A face extrude's profiles, as the Extrude tool takes a clicked face's:
+// each face's own outline, read off the body that has it where Fusion has it
+// (onFace), the bodies it works on tried first.  A body whose building
+// failed is not searched: its faces may not be where Fusion's are.
+async function faceProfiles(step, bodies, tainted) {
+  const names = [...step.targets, ...bodies.keys()].filter(
+    (n) => !tainted.has(`body:${n}`),
+  );
+  const ids = [...new Set(names.map((n) => bodies.get(n)))].filter(
+    (id) => id != null,
+  );
+  const printPrecision = activePrecision();
+  const profiles = [];
+  for (const [k, face] of step.faces.entries()) {
+    let profile = null;
+    for (const id of ids) {
+      const items = useStore.getState().items;
+      const item = items.find((i) => i.id === id);
+      if (!item) continue;
+      const source = withLivePolygons(
+        withLiveDepth({ ...item }, item.depth),
+        items,
+        printPrecision,
+      );
+      const [pick] = localSelection(source, { edges: [], faces: [face] }).faces;
+      profile = await readFaceProfile(
+        source,
+        items,
+        { ...pick, onFace: true },
+        printPrecision,
+      ).catch(() => null);
+      if (profile) break;
+    }
+    if (!profile)
+      throw new Error(
+        `${step.name}: no body here has a flat face where Fusion's face ${k + 1} of ${step.faces.length} is`,
+      );
+    profiles.push(profile);
+  }
+  return profiles;
 }
 
 // An extrude the way the Extrude tool commits it: a lone prism is an item, a
 // join or a multi-area body is one extrudeUnion step with the prisms embedded,
 // a cut is one extrudeCut step per body it cuts.
-async function addExtrude(step, sketchId, texts, bodies, finished, notes) {
-  const store = useStore.getState();
-  const sketch = store.items.find((i) => i.id === sketchId);
+async function addExtrude(
+  step,
+  sketchId,
+  texts,
+  bodies,
+  finished,
+  notes,
+  tainted,
+) {
+  const sketch = useStore.getState().items.find((i) => i.id === sketchId);
   // A text Fusion extruded whole is every letter of it.  One that couldn't be
   // placed (its font isn't installed) leaves the extrude out, with the note
   // placeTexts already wrote, rather than building it without the letters.
@@ -189,14 +238,18 @@ async function addExtrude(step, sketchId, texts, bodies, finished, notes) {
   const textSketch = useStore
     .getState()
     .items.find((i) => i.id === texts?.sketchId);
-  const profiles = [
-    ...step.profiles.map((p) =>
-      extrudeProfile(sketch, matchRegion(sketch, p, step.name)),
-    ),
-    ...textIdx.flatMap((i) =>
-      textRegions(textSketch, i).map((r) => extrudeProfile(textSketch, r)),
-    ),
-  ];
+  const profiles = step.faces
+    ? await faceProfiles(step, bodies, tainted)
+    : [
+        ...step.profiles.map((p) =>
+          extrudeProfile(sketch, matchRegion(sketch, p, step.name)),
+        ),
+        ...textIdx.flatMap((i) =>
+          textRegions(textSketch, i).map((r) => extrudeProfile(textSketch, r)),
+        ),
+      ];
+  // Read after any face outlines: the store moves on while they're read.
+  const store = useStore.getState();
   const isCut = step.op === "cut";
   const defsFrom = (firstId) =>
     profiles.map((profile, i) =>
@@ -247,7 +300,7 @@ async function addExtrude(step, sketchId, texts, bodies, finished, notes) {
       new THREE.Vector3(...(finished.centres[n] ?? [0, 0, 0]));
     defs.forEach((def, i) => {
       if (names[i]) return;
-      const at = prismCentre(sketch, def);
+      const at = prismCentre(def);
       const [near] = [...free].sort(
         (a, b) => at.distanceTo(centre(a)) - at.distanceTo(centre(b)),
       );
@@ -650,6 +703,29 @@ async function addBevel(step, itemId) {
   return note;
 }
 
+// Offset Faces, the way the push/pull tool commits it in its Offset mode.
+// Fusion's points lie on its faces, so they are matched onFace: only a face
+// the point is on will do, and a face that isn't there (it is on another
+// body, or this body came out different) fails the step instead of moving
+// the nearest face that faces the same way.
+async function addPushPull(step, itemId) {
+  const state = useStore.getState();
+  const item = state.items.find((i) => i.id === itemId);
+  const picks = localSelection(item, { edges: [], faces: step.faces });
+  const done = await commitPushPull({
+    item,
+    items: state.items,
+    selectedSubGeometry: {
+      faces: picks.faces.map((x) => ({ ...x, onFace: true })),
+    },
+    distanceMm: step.distanceMm,
+    offset: !!step.offset,
+    printPrecision: activePrecision(),
+  });
+  if (!done) throw new Error(`${step.name}: the push/pull was refused`);
+  await waitForSettled();
+}
+
 // Returns what was built, every note on the way, and the steps that failed.
 // A step that throws taints what it writes (plan.js#stepIO): a later step
 // that reads any of it is skipped, saying why, and every other step is built.
@@ -722,6 +798,7 @@ export async function executeFusionPlan(plan) {
             volumes: plan.bodyVolumes ?? {},
           },
           notes,
+          tainted,
         );
         if (done !== false)
           for (const id of new Set(step.bodyNames.map((n) => bodies.get(n))))
@@ -777,6 +854,10 @@ export async function executeFusionPlan(plan) {
           `${step.name}: Fusion's ${step.copies.length} copies (${step.copies[0]} to ${step.copies.at(-1)}) are one body here, "${step.name}"`,
         );
         await waitForSettled();
+      } else if (step.kind === "pushpull") {
+        const id = bodies.get(step.bodyName);
+        await addPushPull(step, id);
+        built.push({ step: step.name, id });
       } else if (step.kind === "fillet" || step.kind === "chamfer") {
         const id = bodies.get(step.bodyName);
         const note = await addBevel(step, id);
