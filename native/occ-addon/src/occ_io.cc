@@ -6,6 +6,9 @@
 #include <Geom_BezierCurve.hxx>
 #include <GeomConvert.hxx>
 #include <GeomConvert_BSplineCurveToBezierCurve.hxx>
+#include <GeomConvert_CurveToAnaCurve.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <GeomLib_IsPlanarSurface.hxx>
 
 namespace occ {
 
@@ -96,7 +99,28 @@ constexpr int kOutlineRunWidth = 15;
 static void AppendOutlineEdge(const TopoDS_Edge& edge, double defl,
                               std::vector<double>& pts,
                               std::vector<double>& runs) {
-  BRepAdaptor_Curve c(edge);
+  BRepAdaptor_Curve edgeCurve(edge);
+  // A non-uniform scale (GTransform) hands back a body's lines and circles
+  // as B-splines, and a boolean between such bodies approximates where they
+  // meet, so a spline edge that IS a line, circle or ellipse to within the
+  // edge's own tolerance is read as one: the extrude then builds it exactly
+  // rather than as samples.
+  GeomAdaptor_Curve analytic;
+  const Adaptor3d_Curve* cp = &edgeCurve;
+  if (edgeCurve.GetType() == GeomAbs_BSplineCurve ||
+      edgeCurve.GetType() == GeomAbs_BezierCurve) {
+    double cf, cl, nf, nl;
+    Handle(Geom_Curve) g = BRep_Tool::Curve(edge, cf, cl);
+    Handle(Geom_Curve) ana;
+    if (!g.IsNull() &&
+        GeomConvert_CurveToAnaCurve(g).ConvertToAnalytical(
+            std::max(1e-7, BRep_Tool::Tolerance(edge)), ana, cf, cl, nf, nl) &&
+        !ana.IsNull() && nf < nl) {
+      analytic.Load(ana, nf, nl);
+      cp = &analytic;
+    }
+  }
+  const Adaptor3d_Curve& c = *cp;
   const bool rev = edge.Orientation() == TopAbs_REVERSED;
   const double f = c.FirstParameter(), l = c.LastParameter();
   auto at = [&](double s) { return rev ? l - s * (l - f) : f + s * (l - f); };
@@ -211,7 +235,10 @@ Val FaceOutline(Js& js) {
   auto faces = SelectSubGeoFaces(rec.shape, spec, &rec.faces);
   if (faces.size() != 1) return js.makeNull();
   const TopoDS_Face& face = faces[0];
-  if (BRepAdaptor_Surface(face, false).GetType() != GeomAbs_Plane)
+  // A stretched body's flat faces are planar B-splines (see
+  // AppendOutlineEdge), still flat enough to extrude.
+  if (BRepAdaptor_Surface(face, false).GetType() != GeomAbs_Plane &&
+      !GeomLib_IsPlanarSurface(BRep_Tool::Surface(face)).IsPlanar())
     return js.makeNull();
   FaceNormal n = ComputeFaceNormal(face);
   if (!n.valid) return js.makeNull();

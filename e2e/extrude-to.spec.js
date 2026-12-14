@@ -351,6 +351,17 @@ test("a clicked face extrudes as itself, bore and all", async () => {
   await page.evaluate(() =>
     window.__store.getState().setExtrudeSelectMode("profile"),
   );
+  // A face whose outline can't be read is refused with a notification and
+  // adds no profile, and Confirm then makes nothing: record what the tool
+  // says, so that failure names itself instead of timing out on a missing
+  // body.  (The plate's stretch once made its flat top read as not flat.)
+  await page.evaluate(() => {
+    window.__faceNotes = [];
+    window.__store.subscribe((s, prev) => {
+      if (s.notification && s.notification !== prev.notification)
+        window.__faceNotes.push(s.notification);
+    });
+  });
   await clickView(
     await screen(1.5, 0.5, 1.5),
     "the plate's top, beside the bore",
@@ -369,7 +380,8 @@ test("a clicked face extrudes as itself, bore and all", async () => {
       const it = window.__store
         .getState()
         .items.find((i) => i.regenerator?.kind === "extrudeUnion");
-      if (!it?.geometryData) return null;
+      if (!it?.geometryData)
+        return window.__faceNotes.length ? { notes: window.__faceNotes } : null;
       const p = it.regenerator.extrudeDefs[0].profile;
       const Q = it.geometryData.positions;
       const I = it.geometryData.indices;
@@ -390,7 +402,8 @@ test("a clicked face extrudes as itself, bore and all", async () => {
     });
   await expect.poll(body, { timeout: 30000 }).not.toBeNull();
   const got = await body();
-  expect({ holes: got.holes, bore: got.bore }).toEqual({
+  expect({ notes: got.notes, holes: got.holes, bore: got.bore }).toEqual({
+    notes: undefined,
     holes: 1,
     bore: "arc",
   });
