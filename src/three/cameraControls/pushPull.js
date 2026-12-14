@@ -61,12 +61,14 @@ function buildPushPullSourceAndSubGeo(
 }
 
 // Run the pushPullFaces recipe and commit the result as a "Pushed"/"Pulled"
-// history entry.  Returns true on success, false if OCC produced nothing.
+// history entry ("Offset" for Offset Faces).  Returns true on success, false
+// if OCC produced nothing.
 export async function commitPushPull({
   item,
   items,
   selectedSubGeometry,
   distanceMm,
+  offset = false,
   printPrecision,
 }) {
   const { pushPullFaces, withCommitGuard } = await import("../occClient.js");
@@ -107,6 +109,7 @@ export async function commitPushPull({
       source,
       subGeo,
       distance,
+      offset,
       allItems: items,
       printPrecision,
     }),
@@ -122,6 +125,9 @@ export async function commitPushPull({
     regenerator: {
       kind: "pushpull",
       distance,
+      // Absent rather than false, so a push/pull saved before the option
+      // existed is unchanged by it.
+      ...(offset ? { offset: true } : null),
       source,
       subGeo: result.resolvedSubGeo || subGeo,
       centerOffset,
@@ -135,7 +141,11 @@ export async function commitPushPull({
     // Fresh committed geometry stays (no recompute) — drop the stale cached solid.
     releaseSolid(retargetEntryId);
   } else
-    store.modifyItem(item.id, patches, distance >= 0 ? "Pulled" : "Pushed");
+    store.modifyItem(
+      item.id,
+      patches,
+      offset ? "Offset" : distance >= 0 ? "Pulled" : "Pushed",
+    );
   store.clearSelectedSubGeometry();
   if (retargetEntryId) store.setPushPullRetargetTarget(null);
   return true;
@@ -172,6 +182,7 @@ export function createPushPullPreviewHelpers({ scene, itemsRef, objectsRef }) {
     source,
     subGeo,
     distance,
+    offset,
     items,
     printPrecision,
     ghostItemId,
@@ -184,6 +195,7 @@ export function createPushPullPreviewHelpers({ scene, itemsRef, objectsRef }) {
         source,
         subGeo,
         distance,
+        offset,
         allItems: items,
         printPrecision,
       });
@@ -254,7 +266,7 @@ export function createPushPullPreviewHelpers({ scene, itemsRef, objectsRef }) {
   // Recompute and swap in the preview for the current selection + distance.
   // Safe to call on every keystroke / selection toggle — stale async results
   // (superseded by a newer call) are discarded.
-  const updatePushPullPreview = async (distanceMm) => {
+  const updatePushPullPreview = async (distanceMm, offset = false) => {
     const myRequest = ++requestId;
     const { pushPullSelectMode, selectedSubGeometry } = useStore.getState();
     if (!pushPullSelectMode || !selectedSubGeometry) {
@@ -288,6 +300,7 @@ export function createPushPullPreviewHelpers({ scene, itemsRef, objectsRef }) {
       source,
       subGeo,
       distance: distanceMm / MM_PER_UNIT,
+      offset,
       items,
       printPrecision,
       ghostItemId: item.id,
@@ -297,7 +310,12 @@ export function createPushPullPreviewHelpers({ scene, itemsRef, objectsRef }) {
   // Live preview for a timeline Edit (PushPullOverlay): replays a committed push/pull's stored
   // recipe (source + subGeo) with the new distance the user is typing, ghosting
   // the existing result mesh so the change is visible before Save.
-  const updatePushPullEditPreview = async (regenerator, distanceMm, itemId) => {
+  const updatePushPullEditPreview = async (
+    regenerator,
+    distanceMm,
+    itemId,
+    offset = !!regenerator?.offset,
+  ) => {
     const myRequest = ++requestId;
     if (regenerator?.kind !== "pushpull" || !regenerator.source) {
       clearPushPullPreview();
@@ -309,6 +327,7 @@ export function createPushPullPreviewHelpers({ scene, itemsRef, objectsRef }) {
       source: regenerator.source,
       subGeo: regenerator.subGeo || { faces: [] },
       distance: distanceMm / MM_PER_UNIT,
+      offset,
       items: itemsRef.current,
       printPrecision,
       ghostItemId: itemId,

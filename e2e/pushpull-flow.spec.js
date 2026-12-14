@@ -176,4 +176,46 @@ test.describe.serial("push/pull lifecycle", () => {
     expect(step.label).toMatch(/Pushed/);
     expect(step.d).toBeCloseTo(-0.3, 5);
   });
+
+  // Offset Faces is a mode of the same bar: it is saved on the step, and the
+  // Edit reopens with it on, so Confirm keeps the step an offset.
+  test("Offset saves an Offset Faces step that its Edit reopens as one", async () => {
+    await page.evaluate((id) => {
+      const s = window.__store.getState();
+      s.setSelectedSubGeometry({
+        itemId: id,
+        edges: [],
+        faces: [{ nx: 0, ny: 1, nz: 0 }],
+      });
+      s.setPushPullSelectMode("pushpull");
+    }, CUBE_ID);
+    const overlay = page.locator(".sketch-distance-input-overlay");
+    await expect(overlay).toBeVisible();
+    await overlay.locator("input").first().fill("2");
+    const offsetBtn = overlay.getByRole("button", { name: "Offset" });
+    await offsetBtn.click();
+    await expect(offsetBtn).toHaveAttribute("aria-pressed", "true");
+    await page.locator(tip("Confirm — apply the push/pull")).click();
+    await expect(overlay).toBeHidden();
+    const lastStep = () =>
+      page.evaluate(() => {
+        const h = window.__store.getState().history;
+        const e = h[h.length - 1];
+        const r = e.instruction.patches.regenerator;
+        return { label: e.label, offset: r.offset ?? null, d: r.distance };
+      });
+    await expect.poll(async () => (await lastStep()).label).toBe("Offset");
+    expect(await lastStep()).toEqual({ label: "Offset", offset: true, d: 0.2 });
+
+    await page.locator(tip("Edit push/pull distance")).last().click();
+    await expect(overlay).toBeVisible();
+    await expect(
+      overlay.getByRole("button", { name: "Offset" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await overlay.locator("input").first().fill("4");
+    await page.locator(tip("Confirm — apply the push/pull")).click();
+    await expect(overlay).toBeHidden();
+    await expect.poll(async () => (await lastStep()).d).toBe(0.4);
+    expect((await lastStep()).offset).toBe(true);
+  });
 });

@@ -71,6 +71,14 @@ Move faces along their normal to add or remove material.
 
 A quick way to thicken a wall, deepen a pocket, or extend a boss.
 
+A flat face is swept straight out of itself, so a pulled top grows square
+sides whatever slope the faces around it have. Turn on **Offset** in the bar
+to offset the faces instead: the faces around them are extended or trimmed to
+meet them where they now lie, so the top of a tapered block rises with its
+sides still tapering. Curved faces, and faces that don't all face one way,
+are always offset. The step remembers which it was, and its **Edit** opens
+with Offset as you left it.
+
 ## Shell
 
 Hollow a body to a wall thickness — turning a solid block into an open box.

@@ -239,6 +239,7 @@ export async function regeneratePushPull(
       source,
       subGeo,
       distance: regenerator.distance ?? 0,
+      offset: !!regenerator.offset,
       allItems: liveItems,
       printPrecision,
       ...(solidOpts || {}),

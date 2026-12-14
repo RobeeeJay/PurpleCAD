@@ -725,7 +725,12 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
       const subGeo = r.subGeo || { faces: [] };
       let resultId;
       try {
-        resultId = occ.pushPullFaces(sourceId, subGeo, r.distance ?? 0);
+        resultId = occ.pushPullFaces(
+          sourceId,
+          subGeo,
+          r.distance ?? 0,
+          !!r.offset,
+        );
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -1315,6 +1320,7 @@ async function pushPullFaces({
   retainResult,
   subGeo,
   distance,
+  offset = false,
   allItems,
   printPrecision,
 }) {
@@ -1332,7 +1338,7 @@ async function pushPullFaces({
 
   let resultId;
   try {
-    resultId = occ.pushPullFaces(sourceId, subGeo, distance);
+    resultId = occ.pushPullFaces(sourceId, subGeo, distance, !!offset);
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }

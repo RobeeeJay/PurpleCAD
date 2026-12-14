@@ -777,7 +777,7 @@ function buildItemShapeLocal(item, allItems, precision) {
       const subGeo = regen.subGeo || { faces: [] };
       let resultId;
       try {
-        resultId = occ.pushPullFaces(sourceId, subGeo, regen.distance ?? 0);
+        resultId = occ.pushPullFaces(sourceId, subGeo, regen.distance ?? 0, !!regen.offset);
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -1181,7 +1181,7 @@ function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amou
 
 // Mirrors occOps.js#pushPullFaces — move the selected faces along their
 // normals by `distance` (signed: +pull / -push), then bbox-centre the result.
-function pushPullFaces({ source, sourceShapeId, retainResult, subGeo, distance, allItems, printPrecision }) {
+function pushPullFaces({ source, sourceShapeId, retainResult, subGeo, distance, offset = false, allItems, printPrecision }) {
   const { id: sourceId, owns } = resolveSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
@@ -1191,7 +1191,7 @@ function pushPullFaces({ source, sourceShapeId, retainResult, subGeo, distance, 
 
   let resultId;
   try {
-    resultId = occ.pushPullFaces(sourceId, subGeo, distance);
+    resultId = occ.pushPullFaces(sourceId, subGeo, distance, !!offset);
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }

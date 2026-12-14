@@ -146,4 +146,80 @@ describe("push/pull faces", () => {
     expect(ez, `depth ${ez}`).toBeCloseTo(3, 2);
     expect(ey, `height ${ey}`).toBeCloseTo(2, 5);
   });
+
+  // A pulled flat face is swept straight off itself, so the top of a
+  // trapezoid prism grows square sides above its sloping ones.  Offset Faces
+  // extends the sloping sides to meet the moved top instead: the top narrows
+  // from 1 to 0.5 as it rises 0.5, and adds 0.375 of volume, not 0.5.
+  it("offset mode extends the sloping sides to meet a pulled top", async () => {
+    const trapezoid = {
+      id: 3,
+      type: "extrude",
+      position: { x: 0, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0 },
+      scale: { x: 1, y: 1, z: 1 },
+      depth: 1,
+      profile: {
+        type: "face",
+        polygon2D: [
+          { x: -1, y: 0 },
+          { x: 1, y: 0 },
+          { x: 0.5, y: 1 },
+          { x: -0.5, y: 1 },
+        ],
+        holes: [],
+      },
+    };
+    const pull = (offset) =>
+      pushPullFaces({
+        source: trapezoid,
+        subGeo: { faces: [{ nx: 0, ny: 1, nz: 0 }] },
+        distance: 0.5,
+        offset,
+        allItems: [trapezoid],
+        printPrecision: 0.01,
+      });
+    const prism = await pull(false);
+    const offset = await pull(true);
+    const prismVol = meshVolume(prism.geometryData);
+    const offsetVol = meshVolume(offset.geometryData);
+    expect(prismVol, `prism volume ${prismVol}`).toBeCloseTo(2.0, 4);
+    expect(offsetVol, `offset volume ${offsetVol}`).toBeCloseTo(1.875, 4);
+    expect(topWidth(prism.geometryData.positions)).toBeCloseTo(1, 4);
+    expect(topWidth(offset.geometryData.positions)).toBeCloseTo(0.5, 4);
+  });
 });
+
+// Enclosed volume of a closed triangle mesh (divergence theorem).
+function meshVolume({ positions, indices }) {
+  let v = 0;
+  const p = (i) => [
+    positions[3 * i],
+    positions[3 * i + 1],
+    positions[3 * i + 2],
+  ];
+  for (let t = 0; t < indices.length; t += 3) {
+    const [a, b, c] = [p(indices[t]), p(indices[t + 1]), p(indices[t + 2])];
+    v +=
+      (a[0] * (b[1] * c[2] - b[2] * c[1]) +
+        a[1] * (b[2] * c[0] - b[0] * c[2]) +
+        a[2] * (b[0] * c[1] - b[1] * c[0])) /
+      6;
+  }
+  return Math.abs(v);
+}
+
+// Width along X of the vertices at the body's highest Y.
+function topWidth(positions) {
+  let top = -Infinity;
+  for (let i = 1; i < positions.length; i += 3)
+    top = Math.max(top, positions[i]);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 0; i < positions.length; i += 3)
+    if (Math.abs(positions[i + 1] - top) < 1e-6) {
+      lo = Math.min(lo, positions[i]);
+      hi = Math.max(hi, positions[i]);
+    }
+  return hi - lo;
+}
