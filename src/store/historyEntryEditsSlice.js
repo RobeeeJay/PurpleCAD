@@ -259,9 +259,12 @@ export const createHistoryEntryEditsSlice = (set) => ({
             patches: {
               ...inst.patches,
               position: patch.position,
+              // Rebuilt on the body as drawn (commitHole), so drawn at 1.
+              scale: patch.scale,
               geometryData: patch.geometryData,
               regenerator: {
                 ...r,
+                drawnScale: true,
                 hole: patch.hole,
                 centerOffset: patch.centerOffset,
                 basePosition: patch.basePosition,
@@ -393,6 +396,8 @@ export const createHistoryEntryEditsSlice = (set) => ({
             patches: {
               ...inst.patches,
               position: patch.position,
+              // Rebuilt on the body as drawn (commitDraft), so drawn at 1.
+              scale: patch.scale,
               geometryData: patch.geometryData,
               regenerator: patch.regenerator,
             },

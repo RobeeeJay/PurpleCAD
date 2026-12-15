@@ -14,6 +14,10 @@ import {
   buildBrushTransform,
   chamferCenterOffset,
   extrudeWithLivePolygon,
+  stretchOf,
+  stretchSelection,
+  stretchFace,
+  stretchHole,
 } from "./csgUtils.js";
 import { polyCentroid, polyAreaCentroid } from "./sceneObjects.js";
 import { MM_PER_UNIT } from "./sceneObjects.js";
@@ -23,6 +27,7 @@ import {
   packWorldCurveRuns,
 } from "./sceneObjects/closedLoops.js";
 import { resolveItemDepth } from "./geometryParams.js";
+import { stretchCurveRun } from "./sceneObjects/polygonUtil.js";
 
 const EXPORTABLE_TYPES = new Set([
   "cube",
@@ -65,6 +70,28 @@ function resolveSourceSolid(sourceShapeId, source, allItems, precision) {
     ? buildItemShapeLocal(source, allItems, precision)
     : sourceShapeId;
   return { id, owns };
+}
+
+// An op's input as drawn: its local shape with its own scale built in, so a
+// bevel, an offset or a wall measures what the user sees instead of being
+// stretched with the body afterwards (csgUtils.js#DRAWN_SCALE_KINDS).  `s` is
+// the scale built in, for carrying the selection over (stretchSelection).  A
+// cached input is copied first: it belongs to its entry.
+function drawnSourceSolid(sourceShapeId, source, allItems, precision) {
+  const got = resolveSourceSolid(sourceShapeId, source, allItems, precision);
+  const s = stretchOf(source);
+  if (got.id == null || !s) return { ...got, s: null };
+  const own = got.owns ? got.id : occ.transformShape(got.id, 0, 0, 0, 0, 0, 0);
+  return { id: scaleLocal(own, s, source, allItems, precision), owns: true, s };
+}
+
+// The source a committed op is rebuilt on: as drawn when it was built so; an
+// op from before then was built on the unscaled shape, and its item is still
+// drawn stretched.
+function recipeSource(r, allItems, precision) {
+  if (r.drawnScale)
+    return drawnSourceSolid(null, r.source, allItems, precision);
+  return { id: buildItemShapeLocal(r.source, allItems, precision), s: null };
 }
 
 // Tessellate + bbox-centre an op's result solid, releasing it unless the caller
@@ -449,13 +476,12 @@ function loftLoop(profile) {
   };
 }
 
-// A box, or a cylinder or cone whose two cross-section scales are equal,
-// built at its stretched size.  Stretched by scaleShapeXYZ's general
-// transform instead, its planes and circles came back as B-splines, which
-// OCC's offset can't extend to meet a moved face (push/pull's Offset failed
-// on a stretched bore) and which mesh about four times as densely.  Null
-// when the stretch can't be built so: other shapes, an oval section, or a
-// negative scale, which mirrors.
+// A box, cylinder or cone built at its stretched size.  Stretched by
+// scaleShapeXYZ's general transform instead, its planes and circles came back
+// as B-splines, which OCC's offset can't extend to meet a moved face
+// (push/pull's Offset failed on a stretched bore) and which mesh about four
+// times as densely.  Null when the stretch can't be built so: other shapes,
+// or a negative scale, which mirrors.
 function primitiveAtScale(item, sx, sy, sz) {
   if (!item || !(sx > 0 && sy > 0 && sz > 0)) return null;
   const d = item.dimensions || {};
@@ -465,18 +491,75 @@ function primitiveAtScale(item, sx, sy, sz) {
     const dp = ((d.depth || 2) / 2) * sz;
     return occ.makeBox(-w, -h, -dp, w, h, dp);
   }
-  if (Math.abs(sx - sz) >= 1e-9) return null;
+  if (item.type !== "cylinder" && item.type !== "cone") return null;
   const height = (d.height ?? 2) * sy;
-  if (item.type === "cylinder")
-    return occ.makeCylinder(-height / 2, (d.radius ?? 1) * sx, height);
-  if (item.type === "cone")
-    return occ.makeCone(
+  const rb = item.type === "cylinder" ? (d.radius ?? 1) : (d.radiusBottom ?? 1);
+  const rt = item.type === "cylinder" ? rb : (d.radiusTop ?? 0);
+  // An oval section is an elliptic prism or a ruled loft: still exact.
+  if (Math.abs(sx - sz) >= 1e-9)
+    return occ.makeEllipticCone(
       -height / 2,
-      (d.radiusBottom ?? 1) * sx,
-      (d.radiusTop ?? 0) * sx,
+      rb * sx,
+      rb * sz,
+      rt * sx,
+      rt * sz,
       height,
     );
-  return null;
+  if (item.type === "cylinder")
+    return occ.makeCylinder(-height / 2, rb * sx, height);
+  return occ.makeCone(-height / 2, rb * sx, rt * sx, height);
+}
+
+// An extrude in its local frame: its profile about the area centroid it is
+// placed by, its depth along +Z.  Given a stretch `s` (all positive), it is
+// built at that size: the profile stretched about that centroid (an area
+// centroid stays put under a stretch), the depth and start offset along Z.
+function extrudeLocal(item, allItems, precision, s = null) {
+  const live = extrudeWithLivePolygon(item, allItems, precision);
+  const poly = live.profile?.polygon2D;
+  if (!poly || poly.length < 3) return null;
+  const holes = live.profile?.holes || [];
+  const depth = resolveItemDepth(live);
+  // Area centroid (density-invariant) so the prism's pivot — and thus the
+  // brush position it cancels against in buildBrushTransform — doesn't drift
+  // when the profile's curves re-tessellate at a different resolution.
+  const c = polyAreaCentroid(poly);
+  const pts = (loop) =>
+    s
+      ? loop.map((p) => ({
+          x: c.x + (p.x - c.x) * s.x,
+          y: c.y + (p.y - c.y) * s.y,
+        }))
+      : loop;
+  const runs = (r) =>
+    s && r ? r.map((run) => stretchCurveRun(run, c, s.x, s.y)) : r;
+  // Exact curves only for a profile made with them: an older document's
+  // features were picked on its faceted faces.
+  const curves = live.profile.curves2D;
+  const outer = windLoopForOcc(pts(poly), runs(curves?.outer), true);
+  const holeLoops = holes
+    .filter((h) => h && h.length >= 3)
+    .map((h, i) => windLoopForOcc(pts(h), runs(curves?.holes?.[i]), false));
+  const sz = s ? s.z : 1;
+  const prismId = occ.makeExtrude(
+    outer.flat,
+    holeLoops.map((h) => h.flat),
+    c.x,
+    c.y,
+    depth * sz,
+    outer.curves,
+    holeLoops.map((h) => h.curves),
+  );
+  // startOffset slides the prism base along the extrude normal (local +Z),
+  // matching the rendered mesh's translate, so the OCC shape used for CSG
+  // lands where the user sees the preview.
+  const startOffset = (live.startOffset || 0) * sz;
+  if (prismId != null && startOffset) {
+    const shifted = occ.transformShape(prismId, 0, 0, startOffset, 0, 0, 0);
+    occ.releaseShape(prismId);
+    return shifted;
+  }
+  return prismId;
 }
 
 // Apply an item's local-frame scale to a freshly built shape, BEFORE it is
@@ -484,7 +567,13 @@ function primitiveAtScale(item, sx, sy, sz) {
 // uniform scale uses the analytic scaleShape; a per-axis stretch needs the
 // affine scaleShapeXYZ.  Returns the scaled shape id (a NEW shape when it
 // scales, with the input released) or `localId` unchanged when scale ≈ 1.
-function scaleLocal(localId, scale, item = null) {
+function scaleLocal(
+  localId,
+  scale,
+  item = null,
+  allItems = [],
+  precision = null,
+) {
   const sx = scale?.x ?? 1;
   const sy = scale?.y ?? 1;
   const sz = scale?.z ?? 1;
@@ -495,7 +584,13 @@ function scaleLocal(localId, scale, item = null) {
     occ.releaseShape(localId);
     return id;
   }
-  const exact = primitiveAtScale(item, sx, sy, sz);
+  // Built at its size where it can be: stretched as a solid, its planes,
+  // arcs and circles become B-splines (see primitiveAtScale).
+  const exact =
+    primitiveAtScale(item, sx, sy, sz) ??
+    (item?.type === "extrude" && sx > 0 && sy > 0 && sz > 0
+      ? extrudeLocal(item, allItems, precision, { x: sx, y: sy, z: sz })
+      : null);
   if (exact != null) {
     occ.releaseShape(localId);
     return exact;
@@ -553,43 +648,7 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
     return occ.makeCone(-height / 2, rb, rt, height);
   }
 
-  if (item.type === "extrude") {
-    const live = extrudeWithLivePolygon(item, allItems, precision);
-    const poly = live.profile?.polygon2D;
-    if (!poly || poly.length < 3) return null;
-    const holes = live.profile?.holes || [];
-    const depth = resolveItemDepth(live);
-    // Area centroid (density-invariant) so the prism's pivot — and thus the
-    // brush position it cancels against in buildBrushTransform — doesn't drift
-    // when the profile's curves re-tessellate at a different resolution.
-    const c = polyAreaCentroid(poly);
-    // Exact curves only for a profile made with them: an older document's
-    // features were picked on its faceted faces.
-    const curves = live.profile.curves2D;
-    const outer = windLoopForOcc(poly, curves?.outer, true);
-    const holeLoops = holes
-      .filter((h) => h && h.length >= 3)
-      .map((h, i) => windLoopForOcc(h, curves?.holes?.[i], false));
-    const prismId = occ.makeExtrude(
-      outer.flat,
-      holeLoops.map((h) => h.flat),
-      c.x,
-      c.y,
-      depth,
-      outer.curves,
-      holeLoops.map((h) => h.curves),
-    );
-    // startOffset slides the prism base along the extrude normal (local +Z),
-    // matching the rendered mesh's translate, so the OCC shape used for CSG
-    // lands where the user sees the preview.
-    const startOffset = live.startOffset || 0;
-    if (prismId != null && startOffset) {
-      const shifted = occ.transformShape(prismId, 0, 0, startOffset, 0, 0, 0);
-      occ.releaseShape(prismId);
-      return shifted;
-    }
-    return prismId;
-  }
+  if (item.type === "extrude") return extrudeLocal(item, allItems, precision);
 
   // An imported solid is a csg item carrying only its mesh (no recipe).  Sew a
   // solid from that mesh so it can take part in booleans/chamfers.
@@ -716,9 +775,9 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
     }
 
     if (r.kind === "chamfer") {
-      const sourceId = buildItemShapeLocal(r.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(r, allItems, precision);
       if (sourceId == null) return null;
-      const subGeo = r.subGeo || { edges: [], faces: [] };
+      const subGeo = stretchSelection(r.subGeo || { edges: [], faces: [] }, s);
       const amount = r.amount ?? 0.05;
       let resultId;
       try {
@@ -755,9 +814,9 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
     }
 
     if (r.kind === "pushpull") {
-      const sourceId = buildItemShapeLocal(r.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(r, allItems, precision);
       if (sourceId == null) return null;
-      const subGeo = r.subGeo || { faces: [] };
+      const subGeo = stretchSelection(r.subGeo || { faces: [] }, s);
       let resultId;
       try {
         resultId = occ.pushPullFaces(
@@ -793,13 +852,15 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
     }
 
     if (r.kind === "shell") {
-      const sourceId = buildItemShapeLocal(r.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(r, allItems, precision);
       if (sourceId == null) return null;
       let resultId;
       try {
-        resultId = occ.makeShell(sourceId, r.thickness ?? 0, {
-          faces: r.openFaces || [],
-        });
+        resultId = occ.makeShell(
+          sourceId,
+          r.thickness ?? 0,
+          stretchSelection({ faces: r.openFaces || [] }, s),
+        );
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -827,7 +888,7 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
     }
 
     if (r.kind === "draft") {
-      const sourceId = buildItemShapeLocal(r.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(r, allItems, precision);
       if (sourceId == null) return null;
       let resultId;
       try {
@@ -835,8 +896,8 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
           (((r.angleDeg || 0) * Math.PI) / 180) * (r.flip ? -1 : 1);
         resultId = occ.draftFaces(
           sourceId,
-          r.neutral,
-          { faces: r.faces || [] },
+          stretchFace(r.neutral, s),
+          stretchSelection({ faces: r.faces || [] }, s),
           angleRad,
         );
       } finally {
@@ -866,11 +927,11 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
     }
 
     if (r.kind === "hole") {
-      const sourceId = buildItemShapeLocal(r.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(r, allItems, precision);
       if (sourceId == null) return null;
       let resultId;
       try {
-        resultId = buildHoleShape(sourceId, r.hole);
+        resultId = buildHoleShape(sourceId, stretchHole(r.hole, s));
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -1065,7 +1126,7 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
           const localId = buildItemShapeLocal(inp, pool, precision);
           if (localId == null) return null;
           const t = buildBrushTransform(inp);
-          const scaledId = scaleLocal(localId, t.scale, inp);
+          const scaledId = scaleLocal(localId, t.scale, inp, pool, precision);
           const worldId = occ.transformShape(
             scaledId,
             t.position.x,
@@ -1122,7 +1183,7 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
         const localId = buildItemShapeLocal(inp, pool, precision);
         if (localId == null) return null;
         const t = buildBrushTransform(inp);
-        const scaledId = scaleLocal(localId, t.scale, inp);
+        const scaledId = scaleLocal(localId, t.scale, inp, pool, precision);
         const worldId = occ.transformShape(
           scaledId,
           t.position.x,
@@ -1258,10 +1319,11 @@ async function chamferOrFilletItem({
   // solid (sourceShapeId) so we chamfer that directly instead of rebuilding the
   // frozen `source` recipe.  We only own (and release) the source id when we
   // built it ourselves; a cached id stays alive for its owning entry.
-  const ownsSource = sourceShapeId == null;
-  const sourceId = ownsSource
-    ? buildItemShapeLocal(source, allItems, printPrecision)
-    : sourceShapeId;
+  const {
+    id: sourceId,
+    owns: ownsSource,
+    s,
+  } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe (boolean / chamfer) is missing or references deleted inputs.",
@@ -1275,19 +1337,23 @@ async function chamferOrFilletItem({
   // endpoint coordinates.  The caller persists resolvedSubGeo on the
   // regenerator; on later regens it already carries normals and enrichSubGeo
   // is a no-op.
+  // The op runs on the source as drawn; the stored selection stays in the
+  // frame it was picked in.
+  let drawnSubGeo = stretchSelection(subGeo, s);
   let resolvedSubGeo = subGeo;
   try {
     try {
-      resolvedSubGeo = occ.enrichSubGeo(sourceId, subGeo) || subGeo;
+      drawnSubGeo = occ.enrichSubGeo(sourceId, drawnSubGeo) || drawnSubGeo;
+      resolvedSubGeo = stretchSelection(drawnSubGeo, s, true);
     } catch {
       resolvedSubGeo = subGeo;
     }
     resultId =
       segments === 1
-        ? occ.chamferShape(sourceId, resolvedSubGeo, amount, angleRad ?? null)
+        ? occ.chamferShape(sourceId, drawnSubGeo, amount, angleRad ?? null)
         : fullRound
-          ? occ.fullRoundFaces(sourceId, resolvedSubGeo, amount)
-          : occ.filletShape(sourceId, resolvedSubGeo, amount);
+          ? occ.fullRoundFaces(sourceId, drawnSubGeo, amount)
+          : occ.filletShape(sourceId, drawnSubGeo, amount);
   } finally {
     if (ownsSource) occ.releaseShape(sourceId);
   }
@@ -1359,12 +1425,11 @@ async function pushPullFaces({
   allItems,
   printPrecision,
 }) {
-  const { id: sourceId, owns } = resolveSourceSolid(
-    sourceShapeId,
-    source,
-    allItems,
-    printPrecision,
-  );
+  const {
+    id: sourceId,
+    owns,
+    s,
+  } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe (boolean / chamfer / push-pull) is missing or references deleted inputs.",
@@ -1373,7 +1438,12 @@ async function pushPullFaces({
 
   let resultId;
   try {
-    resultId = occ.pushPullFaces(sourceId, subGeo, distance, !!offset);
+    resultId = occ.pushPullFaces(
+      sourceId,
+      stretchSelection(subGeo, s),
+      distance,
+      !!offset,
+    );
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }
@@ -1441,12 +1511,11 @@ async function shellItem({
   allItems,
   printPrecision,
 }) {
-  const { id: sourceId, owns } = resolveSourceSolid(
-    sourceShapeId,
-    source,
-    allItems,
-    printPrecision,
-  );
+  const {
+    id: sourceId,
+    owns,
+    s,
+  } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs.",
@@ -1455,9 +1524,11 @@ async function shellItem({
 
   let resultId;
   try {
-    resultId = occ.makeShell(sourceId, thickness, {
-      faces: openFaces || [],
-    });
+    resultId = occ.makeShell(
+      sourceId,
+      thickness,
+      stretchSelection({ faces: openFaces || [] }, s),
+    );
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }
@@ -1486,12 +1557,11 @@ async function draftItem({
   allItems,
   printPrecision,
 }) {
-  const { id: sourceId, owns } = resolveSourceSolid(
-    sourceShapeId,
-    source,
-    allItems,
-    printPrecision,
-  );
+  const {
+    id: sourceId,
+    owns,
+    s,
+  } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs.",
@@ -1502,8 +1572,8 @@ async function draftItem({
     const angleRad = (((angleDeg || 0) * Math.PI) / 180) * (flip ? -1 : 1);
     resultId = occ.draftFaces(
       sourceId,
-      neutral,
-      { faces: faces || [] },
+      stretchFace(neutral, s),
+      stretchSelection({ faces: faces || [] }, s),
       angleRad,
     );
   } finally {
@@ -1845,12 +1915,11 @@ async function holeItem({
   allItems,
   printPrecision,
 }) {
-  const { id: sourceId, owns } = resolveSourceSolid(
-    sourceShapeId,
-    source,
-    allItems,
-    printPrecision,
-  );
+  const {
+    id: sourceId,
+    owns,
+    s,
+  } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs.",
@@ -1859,7 +1928,7 @@ async function holeItem({
 
   let resultId;
   try {
-    resultId = buildHoleShape(sourceId, hole);
+    resultId = buildHoleShape(sourceId, stretchHole(hole, s));
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }
@@ -2097,7 +2166,13 @@ async function performCsg({
     const localId = booleanInputLocal(item, sources, printPrecision);
     if (localId == null) continue;
     const t = buildBrushTransform(item);
-    const scaledId = scaleLocal(localId, t.scale, item);
+    const scaledId = scaleLocal(
+      localId,
+      t.scale,
+      item,
+      sources,
+      printPrecision,
+    );
     const worldId = occ.transformShape(
       scaledId,
       t.position.x,
@@ -2172,7 +2247,13 @@ function splitHalvesWorld(target, plane, allItems, printPrecision) {
   const localId = buildItemShapeLocal(target, allItems, printPrecision);
   if (localId == null) throw new Error("Couldn't build the object to split.");
   const t = buildBrushTransform(target);
-  const scaledId = scaleLocal(localId, t.scale, target);
+  const scaledId = scaleLocal(
+    localId,
+    t.scale,
+    target,
+    allItems,
+    printPrecision,
+  );
   const solidId = occ.transformShape(
     scaledId,
     t.position.x,
@@ -2316,7 +2397,7 @@ function buildWorldSolid(item, allItems, precision) {
   const localId = buildItemShapeLocal(item, allItems, precision);
   if (localId == null) return null;
   const t = buildBrushTransform(item);
-  const id = scaleLocal(localId, t.scale, item);
+  const id = scaleLocal(localId, t.scale, item, allItems, precision);
   const w = occ.transformShape(
     id,
     t.position.x,

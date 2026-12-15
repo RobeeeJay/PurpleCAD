@@ -221,6 +221,44 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     }
   }, 60000);
 
+  // A stretched extrusion is built at its size: its profile stretched about
+  // its centroid, a circle made an ellipse where the stretch is uneven.  Off
+  // centre, so a stretch about the wrong point shows.
+  it("boolean with a stretched extrusion built at its size", async () => {
+    const box = cube(32, { scale: { x: 2, y: 0.5, z: 2 } });
+    const N = 24;
+    for (const scale of [
+      { x: 0.5, y: 0.5, z: 2 },
+      { x: 0.5, y: 0.25, z: 2 },
+    ]) {
+      const bore = cube(33, {
+        type: "extrude",
+        depth: 1,
+        position: { x: 0.4, y: -1, z: 0.2 },
+        rotation: { x: -Math.PI / 2, y: 0, z: 0 },
+        scale,
+        profile: {
+          type: "face",
+          polygon2D: Array.from({ length: N }, (_, k) => ({
+            x: 1 + Math.cos((2 * Math.PI * k) / N),
+            y: 2 + Math.sin((2 * Math.PI * k) / N),
+          })),
+          holes: [],
+          curves2D: {
+            outer: [{ start: 0, count: N, type: "arc", cx: 1, cy: 2, r: 1 }],
+            holes: [],
+          },
+        },
+      });
+      await parity("performCsg", {
+        selectedItems: [box, bore],
+        allItems: [box, bore],
+        operation: "difference",
+        printPrecision: 0.1,
+      });
+    }
+  }, 60000);
+
   it("push/pull", async () => {
     const c = cube(5);
     await parity("pushPullFaces", {
@@ -675,6 +713,125 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
       printPrecision: 0.1,
     });
   }, 30000);
+
+  // Each op builds a scaled body as it is drawn and carries its picks onto
+  // it; both implementations must stretch the same picks the same way, and a
+  // drawn op's body, used as a later op's input, must rebuild through the
+  // drawn source in both.  Off centre, so a stretch about the wrong point shows.
+  it("ops on a stretched body build on it as drawn", async () => {
+    const at = { x: 0.7, y: -0.3, z: 0.4 };
+    const wide = cube(40, { position: at, scale: { x: 2, y: 1, z: 1 } });
+    const tall = cube(41, { position: at, scale: { x: 1, y: 2, z: 1 } });
+    const plusX = { nx: 1, ny: 0, nz: 0, cx: 1, cy: 0, cz: 0 };
+    const chamfer = await parity("chamferOrFilletItem", {
+      source: wide,
+      subGeo: edgeYZ,
+      amount: 0.25,
+      segments: 1,
+      allItems: [wide],
+      printPrecision: 0.1,
+    });
+    const viaBridge = await bridge.chamferOrFilletItem({
+      source: wide,
+      subGeo: edgeYZ,
+      amount: 0.25,
+      segments: 1,
+      allItems: [wide],
+      printPrecision: 0.1,
+    });
+    expect(viaBridge.resolvedSubGeo).toEqual(chamfer.resolvedSubGeo);
+    const pulled = await parity("pushPullFaces", {
+      source: wide,
+      subGeo: { faces: [plusX] },
+      distance: 0.5,
+      allItems: [wide],
+      printPrecision: 0.1,
+    });
+    await parity("shellItem", {
+      source: wide,
+      thickness: 0.1,
+      openFaces: topFaceSel.faces,
+      allItems: [wide],
+      printPrecision: 0.1,
+    });
+    await parity("draftItem", {
+      source: tall,
+      neutral: topFaceSel.faces[0],
+      faces: [plusX],
+      angleDeg: 12,
+      flip: false,
+      allItems: [tall],
+      printPrecision: 0.1,
+    });
+    await parity("holeItem", {
+      source: wide,
+      hole: {
+        point: { x: 0.5, y: 1, z: 0 },
+        dir: { x: 0, y: -1, z: 0 },
+        length: 12,
+        diameter: 5,
+        pitch: 1,
+        tolerance: 0,
+        threaded: false,
+      },
+      allItems: [wide],
+      printPrecision: 0.1,
+    });
+    // A stretched extrusion goes through extrudeLocal, not primitiveAtScale.
+    const prism = cube(42, {
+      type: "extrude",
+      depth: 1,
+      position: at,
+      scale: { x: 2, y: 1, z: 0.5 },
+      profile: {
+        type: "face",
+        polygon2D: [
+          { x: -1, y: 0 },
+          { x: 1, y: 0 },
+          { x: 0.5, y: 1 },
+          { x: -0.5, y: 1 },
+        ],
+        holes: [],
+      },
+    });
+    await parity("pushPullFaces", {
+      source: prism,
+      subGeo: { faces: [{ nx: 0, ny: 0, nz: 1 }] },
+      distance: 0.25,
+      allItems: [prism],
+      printPrecision: 0.1,
+    });
+    const { cx, cy, cz } = pulled.centerOffset;
+    const drawn = {
+      ...wide,
+      type: "csg",
+      position: { x: at.x + cx, y: at.y + cy, z: at.z + cz },
+      scale: S,
+      geometryData: pulled.geometryData,
+      regenerator: {
+        kind: "pushpull",
+        drawnScale: true,
+        source: wide,
+        subGeo: { faces: [plusX] },
+        distance: 0.5,
+        centerOffset: pulled.centerOffset,
+      },
+    };
+    const far = cube(43, { position: { x: 50, y: 50, z: 50 } });
+    await parity("performCsg", {
+      selectedItems: [drawn, far],
+      allItems: [drawn, far],
+      operation: "difference",
+      printPrecision: 0.1,
+    });
+    await parity("pushPullFaces", {
+      source: drawn,
+      subGeo: topFaceSel,
+      distance: 0.25,
+      allItems: [drawn],
+      printPrecision: 0.1,
+    });
+  }, 60000);
 
   // An op's body is drawn centred on its own bounds, and its regenerator's
   // centerOffset says how far that is from the op's result.  Bodies made

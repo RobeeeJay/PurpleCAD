@@ -1474,6 +1474,64 @@ describe("OCC boolean operations", () => {
     expect(topR, `top radius ${topR}`).toBeCloseTo(1, 4);
   });
 
+  it("an oval cylinder and cone are built at their size where they are drawn", async () => {
+    const { ops } = await import("../../occOps.js");
+    const far = {
+      id: 9,
+      type: "cube",
+      position: { x: 50, y: 50, z: 50 },
+      scale: { x: 1, y: 1, z: 1 },
+    };
+    const worldOf = async (body) => {
+      const r = await ops.performCsg({
+        selectedItems: [body, far],
+        allItems: [body, far],
+        operation: "difference",
+        printPrecision: 0.01,
+      });
+      const p = r.geometryData.positions;
+      const pts = [];
+      for (let i = 0; i < p.length; i += 3)
+        pts.push([
+          r.position.x + p[i],
+          r.position.y + p[i + 1],
+          r.position.z + p[i + 2],
+        ]);
+      const lo = [0, 1, 2].map((k) => Math.min(...pts.map((q) => q[k])));
+      const hi = [0, 1, 2].map((k) => Math.max(...pts.map((q) => q[k])));
+      return { pts, box: [...lo, ...hi] };
+    };
+    const near = (box, want) =>
+      expect(
+        box.every((v, i) => Math.abs(v - want[i]) < 1e-3),
+        `world box ${box.map((v) => v.toFixed(4))}`,
+      ).toBe(true);
+    // Radius 1, height 2, stretched to half-widths 0.5 along X and 0.25
+    // along Z, and moved to (1, 2, 3).
+    const cyl = await worldOf({
+      id: 1,
+      type: "cylinder",
+      position: { x: 1, y: 2, z: 3 },
+      scale: { x: 0.5, y: 1, z: 0.25 },
+    });
+    near(cyl.box, [0.5, 1, 2.75, 1.5, 3, 3.25]);
+    // Radii 1 below and 0.5 above, stretched 2, 0.5, 1: an ellipse 2 by 1 at
+    // y = -0.5 and 1 by 0.5 at y = 0.5.
+    const cone = await worldOf({
+      id: 2,
+      type: "cone",
+      dimensions: { radiusBottom: 1, radiusTop: 0.5, height: 2 },
+      position: { x: 0, y: 0, z: 0 },
+      scale: { x: 2, y: 0.5, z: 1 },
+    });
+    near(cone.box, [-2, -0.5, -1, 2, 0.5, 1]);
+    // Every point of the top rim on the ellipse x^2 + (z / 0.5)^2 = 1.
+    const rim = cone.pts
+      .filter((q) => q[1] > 0.4999)
+      .map((q) => Math.hypot(q[0], q[2] / 0.5));
+    expect(Math.max(...rim), `top rim ${Math.max(...rim)}`).toBeCloseTo(1, 4);
+  });
+
   it("boolean respects a scaled extrude with an off-centre profile (offset stays put)", async () => {
     // Regression for: a scaled (and rotated) extrude reverted / shifted during a
     // boolean.  The extrude's centroid offset must NOT be scaled — the renderer

@@ -114,6 +114,94 @@ export function chamferCenterOffset(regenerator, item) {
   return applyInverseEulerXYZ(dx, dy, dz, rot.x || 0, rot.y || 0, rot.z || 0);
 }
 
+// The ops that work on their body as drawn (`regenerator.drawnScale`): its
+// scale built into the shape they bevel, offset or drill, so a 1 mm chamfer
+// is 1 mm on screen rather than stretched with the body afterwards.  Their
+// result is drawn at scale 1.
+export const DRAWN_SCALE_KINDS = new Set([
+  "chamfer",
+  "pushpull",
+  "shell",
+  "draft",
+  "hole",
+]);
+export const UNIT_SCALE = Object.freeze({ x: 1, y: 1, z: 1 });
+
+// A body's scale, or null when it is 1 on every axis.
+export function stretchOf(item) {
+  const s = item?.scale;
+  if (!s) return null;
+  const x = s.x ?? 1;
+  const y = s.y ?? 1;
+  const z = s.z ?? 1;
+  return Math.abs(x - 1) < 1e-9 &&
+    Math.abs(y - 1) < 1e-9 &&
+    Math.abs(z - 1) < 1e-9
+    ? null
+    : { x, y, z };
+}
+
+// A selection picked on a body's mesh (its unscaled local frame) carried onto
+// the body as drawn, stretched by `s`: points stretch with it, normals by the
+// inverse so a face's normal stays square to the stretched face.  `back`
+// carries one the other way.
+export function stretchSelection(sel, s, back = false) {
+  if (!sel || !s) return sel;
+  const k = back ? [1 / s.x, 1 / s.y, 1 / s.z] : [s.x, s.y, s.z];
+  const pt = (x, y, z) => [x * k[0], y * k[1], z * k[2]];
+  const dir = (x, y, z) => {
+    const v = [x / k[0], y / k[1], z / k[2]];
+    const len = Math.hypot(v[0], v[1], v[2]) || 1;
+    return v.map((c) => c / len);
+  };
+  const face = (f) => {
+    const out = { ...f };
+    if (f.nx != null) [out.nx, out.ny, out.nz] = dir(f.nx, f.ny, f.nz);
+    if (f.cx != null) [out.cx, out.cy, out.cz] = pt(f.cx, f.cy, f.cz);
+    return out;
+  };
+  const edge = (e) => {
+    const out = { ...e };
+    [out.ax, out.ay, out.az] = pt(e.ax, e.ay, e.az);
+    [out.bx, out.by, out.bz] = pt(e.bx, e.by, e.bz);
+    if (Array.isArray(e.n1)) out.n1 = dir(...e.n1);
+    if (Array.isArray(e.n2)) out.n2 = dir(...e.n2);
+    return out;
+  };
+  return {
+    ...sel,
+    ...(sel.edges ? { edges: sel.edges.map(edge) } : null),
+    ...(sel.faces ? { faces: sel.faces.map(face) } : null),
+  };
+}
+
+// A face pick on its own (a draft's neutral face), carried the same way.
+export function stretchFace(f, s, back = false) {
+  return f && s ? stretchSelection({ faces: [f] }, s, back).faces[0] : f;
+}
+
+// A hole carried onto the body as drawn: its entry point stretches, and it is
+// still drilled square to the face it was picked on.
+export function stretchHole(hole, s) {
+  if (!hole || !s) return hole;
+  const f = stretchFace(
+    {
+      cx: hole.point.x,
+      cy: hole.point.y,
+      cz: hole.point.z,
+      nx: hole.dir.x,
+      ny: hole.dir.y,
+      nz: hole.dir.z,
+    },
+    s,
+  );
+  return {
+    ...hole,
+    point: { x: f.cx, y: f.cy, z: f.cz },
+    dir: { x: f.nx, y: f.ny, z: f.nz },
+  };
+}
+
 // The regions among some of a sketch's shapes alone, numbered as in the whole
 // sketch.  A sketch dense enough that the region finder stops enumerating
 // cycles (closedLoops.js#MAX_ENUMERATED_CYCLES) offers only its smallest

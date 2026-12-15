@@ -86,6 +86,30 @@ function windLoopForOcc(poly, runs, wantCcw) {
     curves: wound.runs ? packCurveRuns(wound.runs) : null,
   };
 }
+// Mirrors polygonUtil.js#stretchCurveRun: a curve run once its loop is
+// stretched by (sx, sy) about c -- a circle stretched unevenly becomes an
+// ellipse, an ellipse's new axes are the eigenvectors of M M^T.
+function stretchCurveRun(run, c, sx, sy) {
+  const at = (p) => ({ x: c.x + (p.x - c.x) * sx, y: c.y + (p.y - c.y) * sy });
+  if (run.type === "bezier")
+    return { ...run, p0: at(run.p0), p1: at(run.p1), p2: at(run.p2), p3: at(run.p3) };
+  if (run.type !== "arc" && run.type !== "ellipse") return run;
+  const m = at({ x: run.cx, y: run.cy });
+  if (run.type === "arc" && Math.abs(sx - sy) < 1e-12)
+    return { ...run, cx: m.x, cy: m.y, r: run.r * sx };
+  const rx = run.type === "arc" ? run.r : run.rx;
+  const ry = run.type === "arc" ? run.r : run.ry;
+  const t = run.type === "arc" ? 0 : (run.rotation ?? 0);
+  const ux = sx * Math.cos(t) * rx, uy = sy * Math.sin(t) * rx;
+  const vx = -sx * Math.sin(t) * ry, vy = sy * Math.cos(t) * ry;
+  const a = ux * ux + vx * vx, b = ux * uy + vx * vy, d = uy * uy + vy * vy;
+  const mid = (a + d) / 2, half = Math.hypot((a - d) / 2, b);
+  return {
+    start: run.start, count: run.count, type: "ellipse", cx: m.x, cy: m.y,
+    rx: Math.sqrt(mid + half), ry: Math.sqrt(Math.max(mid - half, 0)),
+    rotation: 0.5 * Math.atan2(2 * b, a - d),
+  };
+}
 // World-space packing for BuildWorldCurveWire (mirrors polygonUtil.js).
 const WORLD_RUN_WIDTH = 15;
 function packWorldCurveRuns(runs, toWorld) {
@@ -451,13 +475,12 @@ function resultCenterOffset(regen, item) {
   return { cx: v.x, cy: v.y, cz: v.z };
 }
 
-// Mirrors occOps.js#primitiveAtScale.  A box, or a cylinder or cone whose two cross-section scales are equal,
-// built at its stretched size.  Stretched by scaleShapeXYZ's general
-// transform instead, its planes and circles came back as B-splines, which
-// OCC's offset can't extend to meet a moved face (push/pull's Offset failed
-// on a stretched bore) and which mesh about four times as densely.  Null
-// when the stretch can't be built so: other shapes, an oval section, or a
-// negative scale, which mirrors.
+// Mirrors occOps.js#primitiveAtScale.  A box, cylinder or cone built at its
+// stretched size.  Stretched by scaleShapeXYZ's general transform instead,
+// its planes and circles came back as B-splines, which OCC's offset can't
+// extend to meet a moved face (push/pull's Offset failed on a stretched bore)
+// and which mesh about four times as densely.  Null when the stretch can't be
+// built so: other shapes, or a negative scale, which mirrors.
 function primitiveAtScale(item, sx, sy, sz) {
   if (!item || !(sx > 0 && sy > 0 && sz > 0)) return null;
   const d = item.dimensions || {};
@@ -467,18 +490,58 @@ function primitiveAtScale(item, sx, sy, sz) {
     const dp = ((d.depth || 2) / 2) * sz;
     return occ.makeBox(-w, -h, -dp, w, h, dp);
   }
-  if (Math.abs(sx - sz) >= 1e-9) return null;
+  if (item.type !== "cylinder" && item.type !== "cone") return null;
   const height = (d.height ?? 2) * sy;
+  const rb = item.type === "cylinder" ? (d.radius ?? 1) : (d.radiusBottom ?? 1);
+  const rt = item.type === "cylinder" ? rb : (d.radiusTop ?? 0);
+  // An oval section is an elliptic prism or a ruled loft: still exact.
+  if (Math.abs(sx - sz) >= 1e-9)
+    return occ.makeEllipticCone(-height / 2, rb * sx, rb * sz, rt * sx, rt * sz, height);
   if (item.type === "cylinder")
-    return occ.makeCylinder(-height / 2, (d.radius ?? 1) * sx, height);
-  if (item.type === "cone")
-    return occ.makeCone(
-      -height / 2,
-      (d.radiusBottom ?? 1) * sx,
-      (d.radiusTop ?? 0) * sx,
-      height,
-    );
-  return null;
+    return occ.makeCylinder(-height / 2, rb * sx, height);
+  return occ.makeCone(-height / 2, rb * sx, rt * sx, height);
+}
+
+// Mirrors occOps.js#extrudeLocal: an extrude in its local frame, built at a
+// stretch `s` (all positive) when given -- the profile stretched about its
+// area centroid, the depth and start offset along Z.
+function extrudeLocal(item, s = null) {
+  const poly = item.profile?.polygon2D;
+  if (!poly || poly.length < 3) return null;
+  const holes = item.profile?.holes || [];
+  // Depth is stored on the item (a mm formula string), NOT on the profile —
+  // reading item.profile?.depth always fell through to the 1-unit fallback,
+  // so the OCC prism was built 10 mm tall regardless of the real depth. That
+  // put its top face at the wrong Z, and a chamfer/fillet face selection on
+  // the top then matched nothing.  Mirror occOps.js, which uses item.depth.
+  const depth = resolveDepth(item.depth);
+  // Area centroid (density-invariant) so the prism pivot matches
+  // buildBrushTransform and the solid doesn't drift when a curved profile
+  // re-tessellates at a different resolution (mirrors occOps.js).
+  const c = polyAreaCentroid(poly);
+  const pts = (loop) =>
+    s ? loop.map(p => ({ x: c.x + (p.x - c.x) * s.x, y: c.y + (p.y - c.y) * s.y })) : loop;
+  const runs = (r) => (s && r ? r.map(run => stretchCurveRun(run, c, s.x, s.y)) : r);
+  // Exact curves only for a profile made with them (mirrors occOps.js).
+  const curves = item.profile.curves2D;
+  const outer = windLoopForOcc(pts(poly), runs(curves?.outer), true);
+  const holeLoops = holes
+    .filter(h => h && h.length >= 3)
+    .map((h, i) => windLoopForOcc(pts(h), runs(curves?.holes?.[i]), false));
+  const sz = s ? s.z : 1;
+  const prismId = occ.makeExtrude(
+    outer.flat, holeLoops.map(h => h.flat), c.x, c.y, depth * sz,
+    outer.curves, holeLoops.map(h => h.curves),
+  );
+  // startOffset slides the prism base along the extrude normal (local +Z) so
+  // the OCC shape matches the rendered mesh (mirrors occOps.js).
+  const startOffset = (item.startOffset || 0) * sz;
+  if (prismId != null && startOffset) {
+    const shifted = occ.transformShape(prismId, 0, 0, startOffset, 0, 0, 0);
+    occ.releaseShape(prismId);
+    return shifted;
+  }
+  return prismId;
 }
 
 // Mirrors occOps.js#scaleLocal — apply an item's local-frame scale to a shape
@@ -495,7 +558,12 @@ function scaleLocal(localId, scale, item = null) {
     occ.releaseShape(localId);
     return id;
   }
-  const exact = primitiveAtScale(item, sx, sy, sz);
+  // Built at its size where it can be (mirrors occOps.js).
+  const exact =
+    primitiveAtScale(item, sx, sy, sz) ??
+    (item?.type === "extrude" && sx > 0 && sy > 0 && sz > 0
+      ? extrudeLocal(item, { x: sx, y: sy, z: sz })
+      : null);
   if (exact != null) {
     occ.releaseShape(localId);
     return exact;
@@ -545,6 +613,75 @@ function resolveSourceSolid(sourceShapeId, source, allItems, precision) {
   const owns = sourceShapeId == null;
   const id = owns ? buildItemShapeLocal(source, allItems, precision) : sourceShapeId;
   return { id, owns };
+}
+
+// Mirrors csgUtils.js#stretchOf / stretchSelection / stretchFace / stretchHole:
+// a body's scale (null when 1), and a selection picked on its mesh carried onto
+// it as drawn -- points stretched, normals by the inverse -- or back.
+function stretchOf(item) {
+  const s = item && item.scale;
+  if (!s) return null;
+  const x = s.x ?? 1, y = s.y ?? 1, z = s.z ?? 1;
+  return Math.abs(x - 1) < 1e-9 && Math.abs(y - 1) < 1e-9 && Math.abs(z - 1) < 1e-9
+    ? null
+    : { x, y, z };
+}
+function stretchSelection(sel, s, back = false) {
+  if (!sel || !s) return sel;
+  const k = back ? [1 / s.x, 1 / s.y, 1 / s.z] : [s.x, s.y, s.z];
+  const pt = (x, y, z) => [x * k[0], y * k[1], z * k[2]];
+  const dir = (x, y, z) => {
+    const v = [x / k[0], y / k[1], z / k[2]];
+    const len = Math.hypot(v[0], v[1], v[2]) || 1;
+    return v.map(c => c / len);
+  };
+  const face = (f) => {
+    const out = { ...f };
+    if (f.nx != null) [out.nx, out.ny, out.nz] = dir(f.nx, f.ny, f.nz);
+    if (f.cx != null) [out.cx, out.cy, out.cz] = pt(f.cx, f.cy, f.cz);
+    return out;
+  };
+  const edge = (e) => {
+    const out = { ...e };
+    [out.ax, out.ay, out.az] = pt(e.ax, e.ay, e.az);
+    [out.bx, out.by, out.bz] = pt(e.bx, e.by, e.bz);
+    if (Array.isArray(e.n1)) out.n1 = dir(...e.n1);
+    if (Array.isArray(e.n2)) out.n2 = dir(...e.n2);
+    return out;
+  };
+  return {
+    ...sel,
+    ...(sel.edges ? { edges: sel.edges.map(edge) } : null),
+    ...(sel.faces ? { faces: sel.faces.map(face) } : null),
+  };
+}
+function stretchFace(f, s, back = false) {
+  return f && s ? stretchSelection({ faces: [f] }, s, back).faces[0] : f;
+}
+function stretchHole(hole, s) {
+  if (!hole || !s) return hole;
+  const f = stretchFace({
+    cx: hole.point.x, cy: hole.point.y, cz: hole.point.z,
+    nx: hole.dir.x, ny: hole.dir.y, nz: hole.dir.z,
+  }, s);
+  return { ...hole, point: { x: f.cx, y: f.cy, z: f.cz }, dir: { x: f.nx, y: f.ny, z: f.nz } };
+}
+
+// Mirrors occOps.js#drawnSourceSolid: an op's input with its own scale built
+// in, so a bevel or offset measures what the user sees.  A cached input is
+// copied first: it belongs to its entry.
+function drawnSourceSolid(sourceShapeId, source, allItems, precision) {
+  const got = resolveSourceSolid(sourceShapeId, source, allItems, precision);
+  const s = stretchOf(source);
+  if (got.id == null || !s) return { ...got, s: null };
+  const own = got.owns ? got.id : occ.transformShape(got.id, 0, 0, 0, 0, 0, 0);
+  return { id: scaleLocal(own, s, source), owns: true, s };
+}
+
+// Mirrors occOps.js#recipeSource: as drawn when the op was built so.
+function recipeSource(r, allItems, precision) {
+  if (r.drawnScale) return drawnSourceSolid(null, r.source, allItems, precision);
+  return { id: buildItemShapeLocal(r.source, allItems, precision), s: null };
 }
 
 // Tessellate + bbox-centre an op result, releasing it unless the caller wants
@@ -621,40 +758,7 @@ function buildItemShapeLocal(item, allItems, precision) {
     return occ.makeCone(-height / 2, rb, rt, height);
   }
 
-  if (item.type === "extrude") {
-    const poly = item.profile?.polygon2D;
-    if (!poly || poly.length < 3) return null;
-    const holes = item.profile?.holes || [];
-    // Depth is stored on the item (a mm formula string), NOT on the profile —
-    // reading item.profile?.depth always fell through to the 1-unit fallback,
-    // so the OCC prism was built 10 mm tall regardless of the real depth. That
-    // put its top face at the wrong Z, and a chamfer/fillet face selection on
-    // the top then matched nothing.  Mirror occOps.js, which uses item.depth.
-    const depth = resolveDepth(item.depth);
-    // Area centroid (density-invariant) so the prism pivot matches
-    // buildBrushTransform and the solid doesn't drift when a curved profile
-    // re-tessellates at a different resolution (mirrors occOps.js).
-    const c = polyAreaCentroid(poly);
-    // Exact curves only for a profile made with them (mirrors occOps.js).
-    const curves = item.profile.curves2D;
-    const outer = windLoopForOcc(poly, curves?.outer, true);
-    const holeLoops = holes
-      .filter(h => h && h.length >= 3)
-      .map((h, i) => windLoopForOcc(h, curves?.holes?.[i], false));
-    const prismId = occ.makeExtrude(
-      outer.flat, holeLoops.map(h => h.flat), c.x, c.y, depth,
-      outer.curves, holeLoops.map(h => h.curves),
-    );
-    // startOffset slides the prism base along the extrude normal (local +Z) so
-    // the OCC shape matches the rendered mesh (mirrors occOps.js).
-    const startOffset = item.startOffset || 0;
-    if (prismId != null && startOffset) {
-      const shifted = occ.transformShape(prismId, 0, 0, startOffset, 0, 0, 0);
-      occ.releaseShape(prismId);
-      return shifted;
-    }
-    return prismId;
-  }
+  if (item.type === "extrude") return extrudeLocal(item);
 
   // Imported solid (mesh only, no recipe) — sew a solid for booleans/chamfers.
   // An imported STEP body: its exact shape, already in its local frame.
@@ -779,9 +883,9 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "chamfer") {
-      const sourceId = buildItemShapeLocal(regen.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(regen, allItems, precision);
       if (sourceId == null) return null;
-      const subGeo = regen.subGeo || { edges: [], faces: [] };
+      const subGeo = stretchSelection(regen.subGeo || { edges: [], faces: [] }, s);
       const amount = regen.amount ?? 0.05;
       let resultId;
       try {
@@ -807,9 +911,9 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "pushpull") {
-      const sourceId = buildItemShapeLocal(regen.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(regen, allItems, precision);
       if (sourceId == null) return null;
-      const subGeo = regen.subGeo || { faces: [] };
+      const subGeo = stretchSelection(regen.subGeo || { faces: [] }, s);
       let resultId;
       try {
         resultId = occ.pushPullFaces(sourceId, subGeo, regen.distance ?? 0, !!regen.offset);
@@ -829,11 +933,11 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "shell") {
-      const sourceId = buildItemShapeLocal(regen.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(regen, allItems, precision);
       if (sourceId == null) return null;
       let resultId;
       try {
-        resultId = occ.makeShell(sourceId, regen.thickness ?? 0, { faces: regen.openFaces || [] });
+        resultId = occ.makeShell(sourceId, regen.thickness ?? 0, stretchSelection({ faces: regen.openFaces || [] }, s));
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -848,7 +952,7 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "draft") {
-      const sourceId = buildItemShapeLocal(regen.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(regen, allItems, precision);
       if (sourceId == null) return null;
       let resultId;
       try {
@@ -856,8 +960,8 @@ function buildItemShapeLocal(item, allItems, precision) {
           (((regen.angleDeg || 0) * Math.PI) / 180) * (regen.flip ? -1 : 1);
         resultId = occ.draftFaces(
           sourceId,
-          regen.neutral,
-          { faces: regen.faces || [] },
+          stretchFace(regen.neutral, s),
+          stretchSelection({ faces: regen.faces || [] }, s),
           angleRad,
         );
       } finally {
@@ -874,11 +978,11 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "hole") {
-      const sourceId = buildItemShapeLocal(regen.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(regen, allItems, precision);
       if (sourceId == null) return null;
       let resultId;
       try {
-        resultId = buildHoleShape(sourceId, regen.hole);
+        resultId = buildHoleShape(sourceId, stretchHole(regen.hole, s));
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -1144,8 +1248,7 @@ function performCsg({ selectedItems, allItems, operation, printPrecision }) {
 function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amount, angleRad, segments, fullRound, allItems, printPrecision }) {
   // JIT-timeline model (mirrors occOps.js): chamfer a CACHED input solid when
   // one is handed in, and retain the result solid for the next op to chain off.
-  const ownsSource = sourceShapeId == null;
-  const sourceId = ownsSource ? buildItemShapeLocal(source, allItems, printPrecision) : sourceShapeId;
+  const { id: sourceId, owns: ownsSource, s } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe (boolean / chamfer) is missing or references deleted inputs."
@@ -1156,18 +1259,21 @@ function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amou
   let resultId;
   // Resolve each selected edge's adjacent-face normals on the current source
   // so the selection survives a parametric resize (see occOps.js).
+  // On the source as drawn; the stored selection stays in its picked frame.
+  let drawnSubGeo = stretchSelection(subGeo, s);
   let resolvedSubGeo = subGeo;
   try {
     try {
-      resolvedSubGeo = occ.enrichSubGeo(sourceId, subGeo) || subGeo;
+      drawnSubGeo = occ.enrichSubGeo(sourceId, drawnSubGeo) || drawnSubGeo;
+      resolvedSubGeo = stretchSelection(drawnSubGeo, s, true);
     } catch {
       resolvedSubGeo = subGeo;
     }
     resultId = segments === 1
-      ? occ.chamferShape(sourceId, resolvedSubGeo, amount, angleRad ?? null)
+      ? occ.chamferShape(sourceId, drawnSubGeo, amount, angleRad ?? null)
       : fullRound
-        ? occ.fullRoundFaces(sourceId, resolvedSubGeo, amount)
-        : occ.filletShape(sourceId, resolvedSubGeo, amount);
+        ? occ.fullRoundFaces(sourceId, drawnSubGeo, amount)
+        : occ.filletShape(sourceId, drawnSubGeo, amount);
   } finally {
     if (ownsSource) occ.releaseShape(sourceId);
   }
@@ -1217,7 +1323,7 @@ function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amou
 // Mirrors occOps.js#pushPullFaces — move the selected faces along their
 // normals by `distance` (signed: +pull / -push), then bbox-centre the result.
 function pushPullFaces({ source, sourceShapeId, retainResult, subGeo, distance, offset = false, allItems, printPrecision }) {
-  const { id: sourceId, owns } = resolveSourceSolid(sourceShapeId, source, allItems, printPrecision);
+  const { id: sourceId, owns, s } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe (boolean / chamfer / push-pull) is missing or references deleted inputs."
@@ -1226,7 +1332,7 @@ function pushPullFaces({ source, sourceShapeId, retainResult, subGeo, distance, 
 
   let resultId;
   try {
-    resultId = occ.pushPullFaces(sourceId, subGeo, distance, !!offset);
+    resultId = occ.pushPullFaces(sourceId, stretchSelection(subGeo, s), distance, !!offset);
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }
@@ -1267,7 +1373,7 @@ function faceOutline({ source, sourceShapeId, subGeo, allItems, printPrecision }
 // Mirrors occOps.js#shellItem — hollow the source solid into a shell of
 // `thickness` (scene units), then bbox-centre the result.
 function shellItem({ source, sourceShapeId, retainResult, thickness, openFaces, allItems, printPrecision }) {
-  const { id: sourceId, owns } = resolveSourceSolid(sourceShapeId, source, allItems, printPrecision);
+  const { id: sourceId, owns, s } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs."
@@ -1276,7 +1382,7 @@ function shellItem({ source, sourceShapeId, retainResult, thickness, openFaces, 
 
   let resultId;
   try {
-    resultId = occ.makeShell(sourceId, thickness, { faces: openFaces || [] });
+    resultId = occ.makeShell(sourceId, thickness, stretchSelection({ faces: openFaces || [] }, s));
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }
@@ -1295,7 +1401,7 @@ function shellItem({ source, sourceShapeId, retainResult, thickness, openFaces, 
 // Mirrors occOps.js#draftItem — taper selected faces about the neutral (main)
 // face's plane, then bbox-centre.
 function draftItem({ source, sourceShapeId, retainResult, neutral, faces, angleDeg, flip, allItems, printPrecision }) {
-  const { id: sourceId, owns } = resolveSourceSolid(sourceShapeId, source, allItems, printPrecision);
+  const { id: sourceId, owns, s } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs."
@@ -1304,7 +1410,7 @@ function draftItem({ source, sourceShapeId, retainResult, neutral, faces, angleD
   let resultId;
   try {
     const angleRad = (((angleDeg || 0) * Math.PI) / 180) * (flip ? -1 : 1);
-    resultId = occ.draftFaces(sourceId, neutral, { faces: faces || [] }, angleRad);
+    resultId = occ.draftFaces(sourceId, stretchFace(neutral, s), stretchSelection({ faces: faces || [] }, s), angleRad);
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }
@@ -1364,7 +1470,7 @@ function buildHoleShape(partId, h) {
 
 // Mirrors occOps.js#holeItem — drill a hole into the source body, bbox-centred.
 function holeItem({ source, sourceShapeId, retainResult, hole, allItems, printPrecision }) {
-  const { id: sourceId, owns } = resolveSourceSolid(sourceShapeId, source, allItems, printPrecision);
+  const { id: sourceId, owns, s } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs."
@@ -1372,7 +1478,7 @@ function holeItem({ source, sourceShapeId, retainResult, hole, allItems, printPr
   }
   let resultId;
   try {
-    resultId = buildHoleShape(sourceId, hole);
+    resultId = buildHoleShape(sourceId, stretchHole(hole, s));
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }

@@ -6,7 +6,7 @@
 import * as THREE from "three";
 import { useStore } from "../../store";
 import { activePrecision } from "../resolution.js";
-import { withLivePolygons } from "../csgUtils.js";
+import { withLivePolygons, UNIT_SCALE } from "../csgUtils.js";
 import { chamferResultTransform } from "./chamferCommit.js";
 import { DEFAULT_MESH_COLOR, WIREFRAME_EDGE_COLOR } from "../theme.js";
 import { releaseSolid } from "../solidCache.js";
@@ -75,6 +75,7 @@ export async function commitHole({ items, printPrecision }) {
     store.updateHoleEntry(editEntryId, {
       hole,
       position,
+      scale: { ...UNIT_SCALE },
       centerOffset,
       basePosition: basePos,
       geometryData,
@@ -88,8 +89,11 @@ export async function commitHole({ items, printPrecision }) {
       {
         type: "csg",
         position,
+        // Built on the body as drawn, so its own scale is in the result.
+        scale: { ...UNIT_SCALE },
         regenerator: {
           kind: "hole",
+          drawnScale: true,
           hole,
           source,
           centerOffset,

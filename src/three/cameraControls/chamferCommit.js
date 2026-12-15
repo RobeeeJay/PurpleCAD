@@ -9,6 +9,9 @@ import {
   extrudeWithLivePolygon,
   withLivePolygons,
   withLiveDepth,
+  stretchOf,
+  stretchSelection,
+  UNIT_SCALE,
 } from "../csgUtils.js";
 import { releaseSolid } from "../solidCache.js";
 
@@ -149,9 +152,12 @@ export const buildChamferSourceAndSubGeo = ({
     // the wrong place and matches no face (the second chamfer silently does
     // nothing).  The centring is a pure translation, so normals are
     // unchanged.
-    const shifted = shiftSelectionToSource(
-      selectedSubGeometry,
-      prior.centerOffset,
+    // A chamfer built on its body as drawn left a result in the stretched
+    // frame; prior.subGeo is in the frame it was picked in, unstretched.
+    const shifted = stretchSelection(
+      shiftSelectionToSource(selectedSubGeometry, prior.centerOffset),
+      prior.drawnScale ? stretchOf(prior.source) : null,
+      true,
     );
     const subGeo = {
       edges: [...(prior.subGeo?.edges || []), ...shifted.edges],
@@ -223,8 +229,11 @@ export const commitChamferResult = (
   const patches = {
     type: "csg",
     position,
+    // Built on the body as drawn, so its own scale is in the result.
+    scale: { ...UNIT_SCALE },
     regenerator: {
       ...regenBase,
+      drawnScale: true,
       source,
       subGeo: storedSubGeo,
       // The frame subGeo is in: its source's centring.  A relink can later

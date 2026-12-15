@@ -115,6 +115,49 @@ export function reverseEdgeCurves(runs, n) {
   }));
 }
 
+// A curve run once its loop is stretched by (sx, sy) about c.  A circle
+// stretched unevenly is an ellipse, and an ellipse stays one: its new axes
+// are the eigenvectors of M M^T, M taking its unit circle to it.  A bezier
+// stretches with its poles; an interp is built through its own vertices.
+export function stretchCurveRun(run, c, sx, sy) {
+  const at = (p) => ({ x: c.x + (p.x - c.x) * sx, y: c.y + (p.y - c.y) * sy });
+  if (run.type === "bezier")
+    return {
+      ...run,
+      p0: at(run.p0),
+      p1: at(run.p1),
+      p2: at(run.p2),
+      p3: at(run.p3),
+    };
+  if (run.type !== "arc" && run.type !== "ellipse") return run;
+  const m = at({ x: run.cx, y: run.cy });
+  if (run.type === "arc" && Math.abs(sx - sy) < 1e-12)
+    return { ...run, cx: m.x, cy: m.y, r: run.r * sx };
+  const rx = run.type === "arc" ? run.r : run.rx;
+  const ry = run.type === "arc" ? run.r : run.ry;
+  const t = run.type === "arc" ? 0 : (run.rotation ?? 0);
+  // M's columns: the two axes, stretched.
+  const ux = sx * Math.cos(t) * rx;
+  const uy = sy * Math.sin(t) * rx;
+  const vx = -sx * Math.sin(t) * ry;
+  const vy = sy * Math.cos(t) * ry;
+  const a = ux * ux + vx * vx;
+  const b = ux * uy + vx * vy;
+  const d = uy * uy + vy * vy;
+  const mid = (a + d) / 2;
+  const half = Math.hypot((a - d) / 2, b);
+  return {
+    start: run.start,
+    count: run.count,
+    type: "ellipse",
+    cx: m.x,
+    cy: m.y,
+    rx: Math.sqrt(mid + half),
+    ry: Math.sqrt(Math.max(mid - half, 0)),
+    rotation: 0.5 * Math.atan2(2 * b, a - d),
+  };
+}
+
 // The addon's packing of a loop's curve runs (BuildCurveWire): 11 numbers a
 // run -- start, count, kind, then the curve's own numbers.
 const CURVE_RUN_WIDTH = 11;

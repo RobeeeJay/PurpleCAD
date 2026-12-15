@@ -5,7 +5,7 @@
 import * as THREE from "three";
 import { useStore } from "../../store";
 import { activePrecision } from "../resolution.js";
-import { withLivePolygons } from "../csgUtils.js";
+import { withLivePolygons, UNIT_SCALE } from "../csgUtils.js";
 import { chamferResultTransform } from "./chamferCommit.js";
 import { DEFAULT_MESH_COLOR, WIREFRAME_EDGE_COLOR } from "../theme.js";
 import { releaseSolid } from "../solidCache.js";
@@ -61,6 +61,7 @@ export async function commitDraft({ items, printPrecision }) {
   store._cameraControls?.clearDraftPreview?.();
   const regenerator = {
     kind: "draft",
+    drawnScale: true,
     source,
     neutral,
     faces,
@@ -74,6 +75,7 @@ export async function commitDraft({ items, printPrecision }) {
     store.updateDraftEntry(editEntryId, {
       regenerator,
       position,
+      scale: { ...UNIT_SCALE },
       geometryData,
     });
     // Fresh committed geometry stays (no recompute) — drop the stale cached solid.
@@ -81,7 +83,14 @@ export async function commitDraft({ items, printPrecision }) {
   } else {
     store.modifyItem(
       item.id,
-      { type: "csg", position, regenerator, geometryData },
+      // Built on the body as drawn, so its own scale is in the result.
+      {
+        type: "csg",
+        position,
+        scale: { ...UNIT_SCALE },
+        regenerator,
+        geometryData,
+      },
       "Draft",
     );
   }
@@ -180,8 +189,6 @@ export function createDraftPreviewHelpers({ scene, itemsRef, objectsRef }) {
     group.add(lines);
     group.position.set(position.x, position.y, position.z);
     group.rotation.set(rotation.x || 0, rotation.y || 0, rotation.z || 0);
-    const s = recipe.source?.scale?.x ?? 1;
-    group.scale.setScalar(s);
     scene.add(group);
     previewGroup = group;
   };

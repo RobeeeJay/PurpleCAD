@@ -591,6 +591,9 @@ async function runRecalcPass(force = false) {
       position: bodyAnchored ? lastPositionForItem.get(targetId) : reg.position,
       regenerator: reg.regenerator,
       geometryData: reg.geometryData,
+      // An op rebuilt on its body as drawn is drawn at scale 1 from its step
+      // on; one saved before then had no scale in its patch.
+      ...(reg.regenerator?.drawnScale ? { scale: reg.scale } : null),
     };
     lastPositionForItem.set(targetId, geom.position);
     // Freshly recomputed → this step's cache is clean again.
