@@ -21,6 +21,7 @@
 import { useStore } from "../store";
 import { resolveChainedPosition } from "./regenerators/shared.js";
 import { tessellateItem } from "./occClient.js";
+import { DRAWN_SCALE_KINDS, UNIT_SCALE } from "./csgUtils.js";
 import {
   regenerateChamfer,
   regeneratePushPull,
@@ -311,8 +312,13 @@ export async function regenerateItemsForResolution(
       nextRegen.stats = result.stats;
       nextRegen.brep = result.brep;
     }
+    // Rebuilt on its body as drawn, so its result is drawn at scale 1 -- an
+    // op saved before then is moved onto that frame the first time it runs.
+    const drawn = DRAWN_SCALE_KINDS.has(r.kind);
+    if (drawn) nextRegen.drawnScale = true;
     out.push({
       ...item,
+      ...(drawn ? { scale: { ...UNIT_SCALE } } : null),
       position: result.position,
       geometryData: result.geometryData,
       regenerator: nextRegen,

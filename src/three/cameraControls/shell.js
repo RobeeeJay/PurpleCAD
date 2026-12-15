@@ -8,7 +8,7 @@ import * as THREE from "three";
 import { useStore } from "../../store";
 import { MM_PER_UNIT } from "../sceneObjects.js";
 import { activePrecision } from "../resolution.js";
-import { withLivePolygons } from "../csgUtils.js";
+import { withLivePolygons, UNIT_SCALE } from "../csgUtils.js";
 import { chamferResultTransform } from "./chamferCommit.js";
 import { DEFAULT_MESH_COLOR, WIREFRAME_EDGE_COLOR } from "../theme.js";
 import { createGhost } from "./ghostSource.js";
@@ -45,8 +45,11 @@ export async function commitShell({
   const patches = {
     type: "csg",
     position,
+    // Built on the body as drawn, so its own scale is in the result.
+    scale: { ...UNIT_SCALE },
     regenerator: {
       kind: "shell",
+      drawnScale: true,
       thickness,
       openFaces,
       source,

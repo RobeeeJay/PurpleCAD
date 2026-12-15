@@ -1105,6 +1105,25 @@ Established landmines (each was a real bug — extend this list, never shrink it
   imported body, a combined one) must be read as flat or circular by
   tolerance, not by type.  Tests of that tolerance path need a body that
   still stretches: an imported STEP body (`pushPull.test.js`).
+- **A chamfer, push/pull, shell, draft or hole works on a scaled body AS
+  DRAWN, and its result is drawn at scale 1.** They used to build the
+  UNSCALED shape and leave the scale on the item, so the result was stretched
+  afterwards: a 0.2 chamfer on a body stretched 2 along X came out 0.4 by
+  0.2, a uniform scale of 2 doubled it, and a 12 degree draft on a body twice
+  as tall read 6. `drawnSourceSolid` (both OCC implementations) now builds
+  the source with its scale in, and the picks -- still stored in the
+  unscaled frame they were picked in -- are carried onto it
+  (`stretchSelection` / `stretchFace` / `stretchHole`: points times the
+  scale, normals divided by it); the step records `regenerator.drawnScale`
+  and `scale: 1`. A pick on a drawn result's mesh (chamfer append, push/pull
+  retarget) is converted through the stretch too. A step saved before has no
+  `drawnScale`: a recalc that reaches it builds it drawn, writes `scale: 1`
+  into its patches, and places it from scratch (`placeRebuilt`), since its
+  stored position is the centre of the unscaled result. Not covered: emboss
+  and texture still work on the unscaled source, and an old document with a
+  Scale step recorded AFTER such an op keeps that step's absolute scale, so
+  the upgraded body is scaled twice (no document in the repo has an op on a
+  scaled body at all). `stretchedBodyOps.test.js`.
 - **Extrude centroid offset is UNSCALED.** The renderer adds it via
   `mesh.position` (which `mesh.scale` never touches); scaling it shifts a
   scaled extrude. A square profile hides this (centroid `(0,0)`) — test an

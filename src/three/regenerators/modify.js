@@ -8,6 +8,7 @@ import {
   withLivePolygons,
   withLiveDepth,
   remapExtrudeFaceSelections,
+  stretchOf,
 } from "../csgUtils.js";
 import {
   chamferOrFilletItem,
@@ -20,6 +21,20 @@ import {
 } from "../occClient.js";
 import { MM_PER_UNIT } from "../sceneObjects.js";
 import { resolveChainedPosition } from "./shared.js";
+
+// Where a rebuilt op goes.  One saved before ops were built on their body as
+// drawn sits where its unstretched result was centred, and its centre now
+// comes back stretched: placed from scratch the first time, it lands on its
+// body (a gizmo move is a separate step, so nothing is lost).
+function placeRebuilt(regenerator, source, centerOffset, currentPosition) {
+  const fresh = !regenerator.drawnScale && stretchOf(source);
+  return resolveChainedPosition(
+    source,
+    centerOffset,
+    fresh ? null : currentPosition,
+    fresh ? null : regenerator.basePosition,
+  );
+}
 
 // The selection is coordinates in the frame of the source it was picked on:
 // that source's centring (its regenerator's centerOffset; none for an
@@ -191,11 +206,11 @@ export async function regenerateChamfer(
   // source's brush transform moves it: the source rotation no longer matches
   // the item's once the bevelled object has been rotated independently.  Only
   // the mesh density should change on a resolution toggle.
-  const { position, base: basePosition } = resolveChainedPosition(
+  const { position, base: basePosition } = placeRebuilt(
+    regenerator,
     source,
     result.centerOffset,
     currentPosition,
-    regenerator.basePosition,
   );
   return {
     position,
@@ -254,11 +269,11 @@ export async function regeneratePushPull(
   // Keep the item's existing position (same rationale as regenerateChamfer):
   // the re-tessellated geometry is bbox-centred, so the rendered centre is
   // already item.position regardless of precision.
-  const { position, base: basePosition } = resolveChainedPosition(
+  const { position, base: basePosition } = placeRebuilt(
+    regenerator,
     source,
     result.centerOffset,
     currentPosition,
-    regenerator.basePosition,
   );
   return {
     position,
@@ -306,11 +321,11 @@ export async function regenerateShell(
     return null;
   }
   if (!result) return null;
-  const { position, base: basePosition } = resolveChainedPosition(
+  const { position, base: basePosition } = placeRebuilt(
+    regenerator,
     source,
     result.centerOffset,
     currentPosition,
-    regenerator.basePosition,
   );
   return {
     position,
@@ -358,11 +373,11 @@ export async function regenerateDraft(
     return null;
   }
   if (!result) return null;
-  const { position, base: basePosition } = resolveChainedPosition(
+  const { position, base: basePosition } = placeRebuilt(
+    regenerator,
     source,
     result.centerOffset,
     currentPosition,
-    regenerator.basePosition,
   );
   return {
     position,
@@ -405,11 +420,11 @@ export async function regenerateHole(
     return null;
   }
   if (!result) return null;
-  const { position, base: basePosition } = resolveChainedPosition(
+  const { position, base: basePosition } = placeRebuilt(
+    regenerator,
     source,
     result.centerOffset,
     currentPosition,
-    regenerator.basePosition,
   );
   return {
     position,

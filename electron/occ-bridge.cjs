@@ -615,6 +615,75 @@ function resolveSourceSolid(sourceShapeId, source, allItems, precision) {
   return { id, owns };
 }
 
+// Mirrors csgUtils.js#stretchOf / stretchSelection / stretchFace / stretchHole:
+// a body's scale (null when 1), and a selection picked on its mesh carried onto
+// it as drawn -- points stretched, normals by the inverse -- or back.
+function stretchOf(item) {
+  const s = item && item.scale;
+  if (!s) return null;
+  const x = s.x ?? 1, y = s.y ?? 1, z = s.z ?? 1;
+  return Math.abs(x - 1) < 1e-9 && Math.abs(y - 1) < 1e-9 && Math.abs(z - 1) < 1e-9
+    ? null
+    : { x, y, z };
+}
+function stretchSelection(sel, s, back = false) {
+  if (!sel || !s) return sel;
+  const k = back ? [1 / s.x, 1 / s.y, 1 / s.z] : [s.x, s.y, s.z];
+  const pt = (x, y, z) => [x * k[0], y * k[1], z * k[2]];
+  const dir = (x, y, z) => {
+    const v = [x / k[0], y / k[1], z / k[2]];
+    const len = Math.hypot(v[0], v[1], v[2]) || 1;
+    return v.map(c => c / len);
+  };
+  const face = (f) => {
+    const out = { ...f };
+    if (f.nx != null) [out.nx, out.ny, out.nz] = dir(f.nx, f.ny, f.nz);
+    if (f.cx != null) [out.cx, out.cy, out.cz] = pt(f.cx, f.cy, f.cz);
+    return out;
+  };
+  const edge = (e) => {
+    const out = { ...e };
+    [out.ax, out.ay, out.az] = pt(e.ax, e.ay, e.az);
+    [out.bx, out.by, out.bz] = pt(e.bx, e.by, e.bz);
+    if (Array.isArray(e.n1)) out.n1 = dir(...e.n1);
+    if (Array.isArray(e.n2)) out.n2 = dir(...e.n2);
+    return out;
+  };
+  return {
+    ...sel,
+    ...(sel.edges ? { edges: sel.edges.map(edge) } : null),
+    ...(sel.faces ? { faces: sel.faces.map(face) } : null),
+  };
+}
+function stretchFace(f, s, back = false) {
+  return f && s ? stretchSelection({ faces: [f] }, s, back).faces[0] : f;
+}
+function stretchHole(hole, s) {
+  if (!hole || !s) return hole;
+  const f = stretchFace({
+    cx: hole.point.x, cy: hole.point.y, cz: hole.point.z,
+    nx: hole.dir.x, ny: hole.dir.y, nz: hole.dir.z,
+  }, s);
+  return { ...hole, point: { x: f.cx, y: f.cy, z: f.cz }, dir: { x: f.nx, y: f.ny, z: f.nz } };
+}
+
+// Mirrors occOps.js#drawnSourceSolid: an op's input with its own scale built
+// in, so a bevel or offset measures what the user sees.  A cached input is
+// copied first: it belongs to its entry.
+function drawnSourceSolid(sourceShapeId, source, allItems, precision) {
+  const got = resolveSourceSolid(sourceShapeId, source, allItems, precision);
+  const s = stretchOf(source);
+  if (got.id == null || !s) return { ...got, s: null };
+  const own = got.owns ? got.id : occ.transformShape(got.id, 0, 0, 0, 0, 0, 0);
+  return { id: scaleLocal(own, s, source), owns: true, s };
+}
+
+// Mirrors occOps.js#recipeSource: as drawn when the op was built so.
+function recipeSource(r, allItems, precision) {
+  if (r.drawnScale) return drawnSourceSolid(null, r.source, allItems, precision);
+  return { id: buildItemShapeLocal(r.source, allItems, precision), s: null };
+}
+
 // Tessellate + bbox-centre an op result, releasing it unless the caller wants
 // to cache it (retainResult).  `extra` merges op-specific return fields.
 function finishSolidResult(resultId, precision, retainResult, extra) {
@@ -814,9 +883,9 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "chamfer") {
-      const sourceId = buildItemShapeLocal(regen.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(regen, allItems, precision);
       if (sourceId == null) return null;
-      const subGeo = regen.subGeo || { edges: [], faces: [] };
+      const subGeo = stretchSelection(regen.subGeo || { edges: [], faces: [] }, s);
       const amount = regen.amount ?? 0.05;
       let resultId;
       try {
@@ -842,9 +911,9 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "pushpull") {
-      const sourceId = buildItemShapeLocal(regen.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(regen, allItems, precision);
       if (sourceId == null) return null;
-      const subGeo = regen.subGeo || { faces: [] };
+      const subGeo = stretchSelection(regen.subGeo || { faces: [] }, s);
       let resultId;
       try {
         resultId = occ.pushPullFaces(sourceId, subGeo, regen.distance ?? 0, !!regen.offset);
@@ -864,11 +933,11 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "shell") {
-      const sourceId = buildItemShapeLocal(regen.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(regen, allItems, precision);
       if (sourceId == null) return null;
       let resultId;
       try {
-        resultId = occ.makeShell(sourceId, regen.thickness ?? 0, { faces: regen.openFaces || [] });
+        resultId = occ.makeShell(sourceId, regen.thickness ?? 0, stretchSelection({ faces: regen.openFaces || [] }, s));
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -883,7 +952,7 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "draft") {
-      const sourceId = buildItemShapeLocal(regen.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(regen, allItems, precision);
       if (sourceId == null) return null;
       let resultId;
       try {
@@ -891,8 +960,8 @@ function buildItemShapeLocal(item, allItems, precision) {
           (((regen.angleDeg || 0) * Math.PI) / 180) * (regen.flip ? -1 : 1);
         resultId = occ.draftFaces(
           sourceId,
-          regen.neutral,
-          { faces: regen.faces || [] },
+          stretchFace(regen.neutral, s),
+          stretchSelection({ faces: regen.faces || [] }, s),
           angleRad,
         );
       } finally {
@@ -909,11 +978,11 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "hole") {
-      const sourceId = buildItemShapeLocal(regen.source, allItems, precision);
+      const { id: sourceId, s } = recipeSource(regen, allItems, precision);
       if (sourceId == null) return null;
       let resultId;
       try {
-        resultId = buildHoleShape(sourceId, regen.hole);
+        resultId = buildHoleShape(sourceId, stretchHole(regen.hole, s));
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -1179,8 +1248,7 @@ function performCsg({ selectedItems, allItems, operation, printPrecision }) {
 function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amount, angleRad, segments, fullRound, allItems, printPrecision }) {
   // JIT-timeline model (mirrors occOps.js): chamfer a CACHED input solid when
   // one is handed in, and retain the result solid for the next op to chain off.
-  const ownsSource = sourceShapeId == null;
-  const sourceId = ownsSource ? buildItemShapeLocal(source, allItems, printPrecision) : sourceShapeId;
+  const { id: sourceId, owns: ownsSource, s } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe (boolean / chamfer) is missing or references deleted inputs."
@@ -1191,18 +1259,21 @@ function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amou
   let resultId;
   // Resolve each selected edge's adjacent-face normals on the current source
   // so the selection survives a parametric resize (see occOps.js).
+  // On the source as drawn; the stored selection stays in its picked frame.
+  let drawnSubGeo = stretchSelection(subGeo, s);
   let resolvedSubGeo = subGeo;
   try {
     try {
-      resolvedSubGeo = occ.enrichSubGeo(sourceId, subGeo) || subGeo;
+      drawnSubGeo = occ.enrichSubGeo(sourceId, drawnSubGeo) || drawnSubGeo;
+      resolvedSubGeo = stretchSelection(drawnSubGeo, s, true);
     } catch {
       resolvedSubGeo = subGeo;
     }
     resultId = segments === 1
-      ? occ.chamferShape(sourceId, resolvedSubGeo, amount, angleRad ?? null)
+      ? occ.chamferShape(sourceId, drawnSubGeo, amount, angleRad ?? null)
       : fullRound
-        ? occ.fullRoundFaces(sourceId, resolvedSubGeo, amount)
-        : occ.filletShape(sourceId, resolvedSubGeo, amount);
+        ? occ.fullRoundFaces(sourceId, drawnSubGeo, amount)
+        : occ.filletShape(sourceId, drawnSubGeo, amount);
   } finally {
     if (ownsSource) occ.releaseShape(sourceId);
   }
@@ -1252,7 +1323,7 @@ function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amou
 // Mirrors occOps.js#pushPullFaces — move the selected faces along their
 // normals by `distance` (signed: +pull / -push), then bbox-centre the result.
 function pushPullFaces({ source, sourceShapeId, retainResult, subGeo, distance, offset = false, allItems, printPrecision }) {
-  const { id: sourceId, owns } = resolveSourceSolid(sourceShapeId, source, allItems, printPrecision);
+  const { id: sourceId, owns, s } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe (boolean / chamfer / push-pull) is missing or references deleted inputs."
@@ -1261,7 +1332,7 @@ function pushPullFaces({ source, sourceShapeId, retainResult, subGeo, distance, 
 
   let resultId;
   try {
-    resultId = occ.pushPullFaces(sourceId, subGeo, distance, !!offset);
+    resultId = occ.pushPullFaces(sourceId, stretchSelection(subGeo, s), distance, !!offset);
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }
@@ -1302,7 +1373,7 @@ function faceOutline({ source, sourceShapeId, subGeo, allItems, printPrecision }
 // Mirrors occOps.js#shellItem — hollow the source solid into a shell of
 // `thickness` (scene units), then bbox-centre the result.
 function shellItem({ source, sourceShapeId, retainResult, thickness, openFaces, allItems, printPrecision }) {
-  const { id: sourceId, owns } = resolveSourceSolid(sourceShapeId, source, allItems, printPrecision);
+  const { id: sourceId, owns, s } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs."
@@ -1311,7 +1382,7 @@ function shellItem({ source, sourceShapeId, retainResult, thickness, openFaces, 
 
   let resultId;
   try {
-    resultId = occ.makeShell(sourceId, thickness, { faces: openFaces || [] });
+    resultId = occ.makeShell(sourceId, thickness, stretchSelection({ faces: openFaces || [] }, s));
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }
@@ -1330,7 +1401,7 @@ function shellItem({ source, sourceShapeId, retainResult, thickness, openFaces, 
 // Mirrors occOps.js#draftItem — taper selected faces about the neutral (main)
 // face's plane, then bbox-centre.
 function draftItem({ source, sourceShapeId, retainResult, neutral, faces, angleDeg, flip, allItems, printPrecision }) {
-  const { id: sourceId, owns } = resolveSourceSolid(sourceShapeId, source, allItems, printPrecision);
+  const { id: sourceId, owns, s } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs."
@@ -1339,7 +1410,7 @@ function draftItem({ source, sourceShapeId, retainResult, neutral, faces, angleD
   let resultId;
   try {
     const angleRad = (((angleDeg || 0) * Math.PI) / 180) * (flip ? -1 : 1);
-    resultId = occ.draftFaces(sourceId, neutral, { faces: faces || [] }, angleRad);
+    resultId = occ.draftFaces(sourceId, stretchFace(neutral, s), stretchSelection({ faces: faces || [] }, s), angleRad);
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }
@@ -1399,7 +1470,7 @@ function buildHoleShape(partId, h) {
 
 // Mirrors occOps.js#holeItem — drill a hole into the source body, bbox-centred.
 function holeItem({ source, sourceShapeId, retainResult, hole, allItems, printPrecision }) {
-  const { id: sourceId, owns } = resolveSourceSolid(sourceShapeId, source, allItems, printPrecision);
+  const { id: sourceId, owns, s } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
   if (sourceId == null) {
     throw new Error(
       "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs."
@@ -1407,7 +1478,7 @@ function holeItem({ source, sourceShapeId, retainResult, hole, allItems, printPr
   }
   let resultId;
   try {
-    resultId = buildHoleShape(sourceId, hole);
+    resultId = buildHoleShape(sourceId, stretchHole(hole, s));
   } finally {
     if (owns) occ.releaseShape(sourceId);
   }

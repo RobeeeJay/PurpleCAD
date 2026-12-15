@@ -9,7 +9,13 @@ import { useStore } from "../../store";
 import { releaseSolid } from "../solidCache.js";
 import { MM_PER_UNIT } from "../sceneObjects.js";
 import { activePrecision } from "../resolution.js";
-import { withLivePolygons, withLiveDepth } from "../csgUtils.js";
+import {
+  withLivePolygons,
+  withLiveDepth,
+  stretchOf,
+  stretchSelection,
+  UNIT_SCALE,
+} from "../csgUtils.js";
 import {
   chamferResultTransform,
   shiftSelectionToSource,
@@ -27,7 +33,12 @@ export const beginPushPullRetarget = (itemId, entryId) => {
   const prior = item?.regenerator;
   if (!prior || prior.kind !== "pushpull") return;
   const { cx, cy, cz } = prior.centerOffset || { cx: 0, cy: 0, cz: 0 };
-  const rendered = shiftSelectionToSource(prior.subGeo || {}, {
+  // Built on its body as drawn, the result is in the stretched frame.
+  const drawn = stretchSelection(
+    prior.subGeo || {},
+    prior.drawnScale ? stretchOf(prior.source) : null,
+  );
+  const rendered = shiftSelectionToSource(drawn, {
     cx: -cx,
     cy: -cy,
     cz: -cz,
@@ -91,8 +102,11 @@ export async function commitPushPull({
       printPrecision,
     );
     subGeo = {
-      faces: shiftSelectionToSource(selectedSubGeometry, prior.centerOffset)
-        .faces,
+      faces: stretchSelection(
+        shiftSelectionToSource(selectedSubGeometry, prior.centerOffset),
+        prior.drawnScale ? stretchOf(prior.source) : null,
+        true,
+      ).faces,
     };
   } else {
     ({ source, subGeo } = buildPushPullSourceAndSubGeo(
@@ -122,8 +136,11 @@ export async function commitPushPull({
   const patches = {
     type: "csg",
     position,
+    // Built on the body as drawn, so its own scale is in the result.
+    scale: { ...UNIT_SCALE },
     regenerator: {
       kind: "pushpull",
+      drawnScale: true,
       distance,
       // Absent rather than false, so a push/pull saved before the option
       // existed is unchanged by it.
