@@ -67,6 +67,53 @@ Val MakeCone(Js& js) {
   return js.makeNumber(StoreNamedSolid(mk.Shape(), NamePrimitiveFaces(mk.Shape())));
 }
 
+// An ellipse square to +Y at height y, rx along X and rz along Z.  gp_Elips
+// wants its major radius along its own X direction, so a deep one turns.
+static gp_Elips SectionEllipse(double y, double rx, double rz) {
+  const bool wide = rx >= rz;
+  return gp_Elips(gp_Ax2(gp_Pnt(0, y, 0), gp::DY(), wide ? gp::DX() : gp::DZ()),
+                  wide ? rx : rz, wide ? rz : rx);
+}
+
+// makeEllipticCone(originY, bottomX, bottomZ, topX, topZ, height) → shapeId
+// A cylinder or cone stretched across its section, built exactly: an elliptic
+// prism, or a ruled loft between its end ellipses (to a vertex where a radius
+// is 0).  The circular one put through a general transform has B-spline
+// faces, which OCC's offset can't extend to meet a moved face.  Its faces are
+// named as a primitive's, as the stretched copy's were.
+Val MakeEllipticCone(Js& js) {
+  const double y0 = js.num(js[0], -1.0);
+  const double bx = js.num(js[1], 1.0), bz = js.num(js[2], 1.0);
+  const double tx = js.num(js[3], 0.0), tz = js.num(js[4], 0.0);
+  const double h = js.num(js[5], 2.0);
+  auto section = [&](double y, double rx, double rz) -> TopoDS_Shape {
+    if (rx <= 0 || rz <= 0)
+      return BRepBuilderAPI_MakeVertex(gp_Pnt(0, y, 0)).Vertex();
+    return BRepBuilderAPI_MakeWire(
+               BRepBuilderAPI_MakeEdge(SectionEllipse(y, rx, rz)).Edge())
+        .Wire();
+  };
+  TopoDS_Shape shape;
+  if (std::abs(bx - tx) < 1e-12 && std::abs(bz - tz) < 1e-12) {
+    TopoDS_Face base =
+        BRepBuilderAPI_MakeFace(TopoDS::Wire(section(y0, bx, bz))).Face();
+    BRepPrimAPI_MakePrism mk(base, gp_Vec(0, h, 0));
+    if (!mk.IsDone()) throw std::runtime_error("elliptic prism failed");
+    shape = mk.Shape();
+  } else {
+    BRepOffsetAPI_ThruSections loft(Standard_True /*solid*/,
+                                    Standard_True /*ruled*/);
+    for (const TopoDS_Shape& s : {section(y0, bx, bz), section(y0 + h, tx, tz)}) {
+      if (s.ShapeType() == TopAbs_VERTEX) loft.AddVertex(TopoDS::Vertex(s));
+      else loft.AddWire(TopoDS::Wire(s));
+    }
+    loft.Build(CancelRange());
+    if (!loft.IsDone()) throw std::runtime_error("elliptic cone failed");
+    shape = loft.Shape();
+  }
+  return js.makeNumber(StoreNamedSolid(shape, NamePrimitiveFaces(shape)));
+}
+
 // makeTorus(majorR, minorR) → shapeId
 // Axis = +Y (matches primitives.js makeTorus which uses ax2YUp).
 Val MakeTorus(Js& js) {

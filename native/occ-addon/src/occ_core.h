@@ -291,6 +291,7 @@ Val MakeBox(Js& js);
 Val MakeSphere(Js& js);
 Val MakeCylinder(Js& js);
 Val MakeCone(Js& js);
+Val MakeEllipticCone(Js& js);
 Val MakeTorus(Js& js);
 Val MakeExtrude(Js& js);
 Val MakeRevolve(Js& js);

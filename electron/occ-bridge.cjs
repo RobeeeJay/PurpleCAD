@@ -451,13 +451,12 @@ function resultCenterOffset(regen, item) {
   return { cx: v.x, cy: v.y, cz: v.z };
 }
 
-// Mirrors occOps.js#primitiveAtScale.  A box, or a cylinder or cone whose two cross-section scales are equal,
-// built at its stretched size.  Stretched by scaleShapeXYZ's general
-// transform instead, its planes and circles came back as B-splines, which
-// OCC's offset can't extend to meet a moved face (push/pull's Offset failed
-// on a stretched bore) and which mesh about four times as densely.  Null
-// when the stretch can't be built so: other shapes, an oval section, or a
-// negative scale, which mirrors.
+// Mirrors occOps.js#primitiveAtScale.  A box, cylinder or cone built at its
+// stretched size.  Stretched by scaleShapeXYZ's general transform instead,
+// its planes and circles came back as B-splines, which OCC's offset can't
+// extend to meet a moved face (push/pull's Offset failed on a stretched bore)
+// and which mesh about four times as densely.  Null when the stretch can't be
+// built so: other shapes, or a negative scale, which mirrors.
 function primitiveAtScale(item, sx, sy, sz) {
   if (!item || !(sx > 0 && sy > 0 && sz > 0)) return null;
   const d = item.dimensions || {};
@@ -467,18 +466,16 @@ function primitiveAtScale(item, sx, sy, sz) {
     const dp = ((d.depth || 2) / 2) * sz;
     return occ.makeBox(-w, -h, -dp, w, h, dp);
   }
-  if (Math.abs(sx - sz) >= 1e-9) return null;
+  if (item.type !== "cylinder" && item.type !== "cone") return null;
   const height = (d.height ?? 2) * sy;
+  const rb = item.type === "cylinder" ? (d.radius ?? 1) : (d.radiusBottom ?? 1);
+  const rt = item.type === "cylinder" ? rb : (d.radiusTop ?? 0);
+  // An oval section is an elliptic prism or a ruled loft: still exact.
+  if (Math.abs(sx - sz) >= 1e-9)
+    return occ.makeEllipticCone(-height / 2, rb * sx, rb * sz, rt * sx, rt * sz, height);
   if (item.type === "cylinder")
-    return occ.makeCylinder(-height / 2, (d.radius ?? 1) * sx, height);
-  if (item.type === "cone")
-    return occ.makeCone(
-      -height / 2,
-      (d.radiusBottom ?? 1) * sx,
-      (d.radiusTop ?? 0) * sx,
-      height,
-    );
-  return null;
+    return occ.makeCylinder(-height / 2, rb * sx, height);
+  return occ.makeCone(-height / 2, rb * sx, rt * sx, height);
 }
 
 // Mirrors occOps.js#scaleLocal — apply an item's local-frame scale to a shape

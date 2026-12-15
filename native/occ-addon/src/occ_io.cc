@@ -774,6 +774,7 @@ const std::vector<occjs::Op>& occjs::Ops() {
       {"makeSphere", Guarded<MakeSphere>},
       {"makeCylinder", Guarded<MakeCylinder>},
       {"makeCone", Guarded<MakeCone>},
+      {"makeEllipticCone", Guarded<MakeEllipticCone>},
       {"makeTorus", Guarded<MakeTorus>},
       {"makeExtrude", Guarded<MakeExtrude>},
       {"makeRevolve", Guarded<MakeRevolve>},

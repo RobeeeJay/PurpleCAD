@@ -317,6 +317,55 @@ describe("push/pull faces", () => {
       `gained ${after - before}, want ${want}`,
     ).toBeLessThan(5e-4);
   });
+
+  it("offsets the top of a plate with an oval bore", async () => {
+    const at0 = { x: 0, y: 0, z: 0 };
+    const box = {
+      id: 7,
+      type: "cube",
+      position: at0,
+      rotation: at0,
+      scale: { x: 2, y: 0.5, z: 2 },
+    };
+    // Stretched across its section: an ellipse 0.5 by 0.25.  Built by a
+    // general transform its wall was a B-spline the offset couldn't extend.
+    const bore = {
+      id: 8,
+      type: "cylinder",
+      position: at0,
+      rotation: at0,
+      scale: { x: 0.5, y: 1, z: 0.25 },
+    };
+    const plate = {
+      id: 9,
+      type: "csg",
+      position: at0,
+      rotation: at0,
+      scale: { x: 1, y: 1, z: 1 },
+      regenerator: {
+        kind: "boolean",
+        op: "difference",
+        inputIds: [7, 8],
+        originalCenter: at0,
+      },
+    };
+    const pull = (distance) =>
+      pushPullFaces({
+        source: plate,
+        subGeo: { faces: [{ nx: 0, ny: 1, nz: 0 }] },
+        distance,
+        offset: true,
+        allItems: [box, bore, plate],
+        printPrecision: 0.01,
+      });
+    const before = meshVolume((await pull(0)).geometryData);
+    const after = meshVolume((await pull(0.1)).geometryData);
+    const want = (16 - Math.PI * 0.5 * 0.25) * 0.1;
+    expect(
+      Math.abs(after - before - want),
+      `gained ${after - before}, want ${want}`,
+    ).toBeLessThan(5e-4);
+  });
 });
 
 // Enclosed volume of a closed triangle mesh (divergence theorem).
