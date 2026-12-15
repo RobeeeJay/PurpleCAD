@@ -124,29 +124,46 @@ describe("extruding a body's face", () => {
     expect(await outlineOf(bridge, top)).toEqual(await outlineOf(ops, top));
   });
 
-  // A primitive stretched by a per-axis scale is rebuilt through a general
-  // transform, which turns its planes into planar B-spline surfaces and its
-  // circles into B-spline curves; the bore of a boolean between two such
-  // bodies is the approximate curve where they meet.  A 40 x 10 x 40 plate
-  // (a cube scaled 2, 0.5, 2) bored by a cylinder scaled 0.5, 1, 0.5: the
-  // outline was refused as "not flat", so clicking the plate's top made no
-  // profile at all.
+  // A per-axis scale rebuilds a body through a general transform, which turns
+  // its planes into planar B-spline surfaces and its circles into B-spline
+  // curves, and the bore of a boolean between two such bodies is the
+  // approximate curve where they meet.  The outline refused such a face as
+  // "not flat", so clicking it made no profile at all.  (A stretched box or
+  // round cylinder is now built at its size instead, so the plate here is two
+  // stretched extrusions: a 4 x 4 square made 8 x 8 x 0.5, cut by the radius-1
+  // circle made radius 0.5.)
   it("reads a stretched body's flat face, its bore still an exact circle", async () => {
     const at0 = { x: 0, y: 0, z: 0 };
-    const cube = {
-      id: 600,
-      type: "cube",
-      position: at0,
+    const extrude = (id, profile, scale, z) => ({
+      id,
+      type: "extrude",
+      depth: 1,
+      position: { x: 0, y: 0, z },
       rotation: at0,
-      scale: { x: 2, y: 0.5, z: 2 },
-    };
-    const bore = {
-      id: 601,
-      type: "cylinder",
-      position: at0,
-      rotation: at0,
-      scale: { x: 0.5, y: 1, z: 0.5 },
-    };
+      scale,
+      profile: { type: "face", holes: [], ...profile },
+    });
+    const square = extrude(
+      600,
+      {
+        polygon2D: plate.profile.polygon2D,
+        curves2D: { outer: [], holes: [] },
+      },
+      { x: 2, y: 2, z: 0.5 },
+      0,
+    );
+    const bore = extrude(
+      601,
+      {
+        polygon2D: circle,
+        curves2D: {
+          outer: [{ start: 0, count: N, type: "arc", cx: 0, cy: 0, r: 1 }],
+          holes: [],
+        },
+      },
+      { x: 0.5, y: 0.5, z: 2 },
+      -0.5,
+    );
     const stretched = {
       id: 602,
       type: "csg",
@@ -160,12 +177,12 @@ describe("extruding a body's face", () => {
         originalCenter: at0,
       },
     };
-    const pick = { nx: 0, ny: 1, nz: 0, cx: 1.5, cy: 0.5, cz: 1.5 };
+    const pick = { nx: 0, ny: 0, nz: 1, cx: 3, cy: 3, cz: 0.5 };
     const read = (impl) =>
       impl.faceOutline({
         source: stretched,
         subGeo: { faces: [{ ...pick, onFace: true }] },
-        allItems: [cube, bore, stretched],
+        allItems: [square, bore, stretched],
         printPrecision: 0.01,
       });
     const out = await read(ops);
@@ -180,7 +197,7 @@ describe("extruding a body's face", () => {
     expect(
       [cx, cy, cz, r].map((v) => Math.round(v * 1e6) / 1e6 + 0),
       `bore centre and radius ${[cx, cy, cz, r]}`,
-    ).toEqual([0, 0.5, 0, 0.5]);
+    ).toEqual([0, 0, 0.5, 0.5]);
     expect(await read(bridge)).toEqual(out);
   });
 

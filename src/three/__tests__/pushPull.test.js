@@ -188,6 +188,135 @@ describe("push/pull faces", () => {
     expect(topWidth(prism.geometryData.positions)).toBeCloseTo(1, 4);
     expect(topWidth(offset.geometryData.positions)).toBeCloseTo(0.5, 4);
   });
+
+  // A per-axis scale rebuilds a body through a general transform, which hands
+  // back its flat faces as planar B-spline surfaces and its circles as B-spline
+  // curves; a boolean bakes its inputs' scales in.  Push/pull swept a prism
+  // only off a face OCC calls a plane, so such a top went to the offset path
+  // instead, which can't extend a B-spline bore to meet it: "the faces could
+  // not be offset together".  Here a 4 x 4 square stretched to 8 x 8 x 0.5 is
+  // cut by a radius-1 circle stretched to radius 0.5; its top, 64 - pi / 4,
+  // pulled 0.1 gains that times 0.1.
+  it("pulls a stretched body's flat top as a prism", async () => {
+    const N = 48;
+    const at0 = { x: 0, y: 0, z: 0 };
+    const extrude = (id, polygon2D, curves2D, scale, z) => ({
+      id,
+      type: "extrude",
+      position: { x: 0, y: 0, z },
+      rotation: at0,
+      scale,
+      depth: 1,
+      profile: { type: "face", polygon2D, holes: [], curves2D },
+    });
+    const square = extrude(
+      4,
+      [
+        { x: -2, y: -2 },
+        { x: 2, y: -2 },
+        { x: 2, y: 2 },
+        { x: -2, y: 2 },
+      ],
+      { outer: [], holes: [] },
+      { x: 2, y: 2, z: 0.5 },
+      0,
+    );
+    const bore = extrude(
+      5,
+      Array.from({ length: N }, (_, k) => ({
+        x: Math.cos((2 * Math.PI * k) / N),
+        y: Math.sin((2 * Math.PI * k) / N),
+      })),
+      {
+        outer: [{ start: 0, count: N, type: "arc", cx: 0, cy: 0, r: 1 }],
+        holes: [],
+      },
+      { x: 0.5, y: 0.5, z: 2 },
+      -0.5,
+    );
+    const plate = {
+      id: 6,
+      type: "csg",
+      position: at0,
+      rotation: at0,
+      scale: { x: 1, y: 1, z: 1 },
+      regenerator: {
+        kind: "boolean",
+        op: "difference",
+        inputIds: [4, 5],
+        originalCenter: at0,
+      },
+    };
+    const pull = (distance) =>
+      pushPullFaces({
+        source: plate,
+        subGeo: { faces: [{ nx: 0, ny: 0, nz: 1 }] },
+        distance,
+        allItems: [square, bore, plate],
+        printPrecision: 0.01,
+      });
+    const before = meshVolume((await pull(0)).geometryData);
+    const after = meshVolume((await pull(0.1)).geometryData);
+    const want = (64 - Math.PI / 4) * 0.1;
+    expect(
+      Math.abs(after - before - want),
+      `gained ${after - before}, want ${want}`,
+    ).toBeLessThan(1e-4);
+  });
+
+  // A stretched box and a stretched cylinder are built at their size, not
+  // stretched by a general transform: stretched, the bore's wall was a
+  // B-spline, which the offset can't extend to meet the moved top, and
+  // Offset refused the plate outright.  A 4 x 1 x 4 plate (a cube scaled 2,
+  // 0.5, 2) bored by a cylinder scaled 0.5, 1, 0.5 has a top of 16 - pi / 4.
+  it("offsets the top of a plate made from stretched primitives", async () => {
+    const at0 = { x: 0, y: 0, z: 0 };
+    const box = {
+      id: 7,
+      type: "cube",
+      position: at0,
+      rotation: at0,
+      scale: { x: 2, y: 0.5, z: 2 },
+    };
+    const bore = {
+      id: 8,
+      type: "cylinder",
+      position: at0,
+      rotation: at0,
+      scale: { x: 0.5, y: 1, z: 0.5 },
+    };
+    const plate = {
+      id: 9,
+      type: "csg",
+      position: at0,
+      rotation: at0,
+      scale: { x: 1, y: 1, z: 1 },
+      regenerator: {
+        kind: "boolean",
+        op: "difference",
+        inputIds: [7, 8],
+        originalCenter: at0,
+      },
+    };
+    const pull = (distance) =>
+      pushPullFaces({
+        source: plate,
+        subGeo: { faces: [{ nx: 0, ny: 1, nz: 0 }] },
+        distance,
+        offset: true,
+        allItems: [box, bore, plate],
+        printPrecision: 0.01,
+      });
+    const before = meshVolume((await pull(0)).geometryData);
+    const after = meshVolume((await pull(0.1)).geometryData);
+    // The mesh's bore is a polygon inside the circle, so the slab it adds
+    // reads a little over: 1e-4 measured.
+    const want = (16 - Math.PI / 4) * 0.1;
+    expect(
+      Math.abs(after - before - want),
+      `gained ${after - before}, want ${want}`,
+    ).toBeLessThan(5e-4);
+  });
 });
 
 // Enclosed volume of a closed triangle mesh (divergence theorem).

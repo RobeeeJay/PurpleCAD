@@ -202,6 +202,25 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     }
   }, 60000);
 
+  // A stretched box, and a cylinder stretched alike across its section, are
+  // built at their size; an oval cylinder is still stretched.  One
+  // implementation doing the other's would mesh the plate differently.
+  it("boolean of stretched primitives, built at size or stretched alike", async () => {
+    const box = cube(30, { scale: { x: 2, y: 0.5, z: 2 } });
+    for (const scale of [
+      { x: 0.5, y: 1, z: 0.5 },
+      { x: 0.5, y: 1, z: 0.25 },
+    ]) {
+      const bore = cube(31, { type: "cylinder", scale });
+      await parity("performCsg", {
+        selectedItems: [box, bore],
+        allItems: [box, bore],
+        operation: "difference",
+        printPrecision: 0.1,
+      });
+    }
+  }, 60000);
+
   it("push/pull", async () => {
     const c = cube(5);
     await parity("pushPullFaces", {
