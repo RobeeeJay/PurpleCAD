@@ -221,6 +221,44 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     }
   }, 60000);
 
+  // A stretched extrusion is built at its size: its profile stretched about
+  // its centroid, a circle made an ellipse where the stretch is uneven.  Off
+  // centre, so a stretch about the wrong point shows.
+  it("boolean with a stretched extrusion built at its size", async () => {
+    const box = cube(32, { scale: { x: 2, y: 0.5, z: 2 } });
+    const N = 24;
+    for (const scale of [
+      { x: 0.5, y: 0.5, z: 2 },
+      { x: 0.5, y: 0.25, z: 2 },
+    ]) {
+      const bore = cube(33, {
+        type: "extrude",
+        depth: 1,
+        position: { x: 0.4, y: -1, z: 0.2 },
+        rotation: { x: -Math.PI / 2, y: 0, z: 0 },
+        scale,
+        profile: {
+          type: "face",
+          polygon2D: Array.from({ length: N }, (_, k) => ({
+            x: 1 + Math.cos((2 * Math.PI * k) / N),
+            y: 2 + Math.sin((2 * Math.PI * k) / N),
+          })),
+          holes: [],
+          curves2D: {
+            outer: [{ start: 0, count: N, type: "arc", cx: 1, cy: 2, r: 1 }],
+            holes: [],
+          },
+        },
+      });
+      await parity("performCsg", {
+        selectedItems: [box, bore],
+        allItems: [box, bore],
+        operation: "difference",
+        printPrecision: 0.1,
+      });
+    }
+  }, 60000);
+
   it("push/pull", async () => {
     const c = cube(5);
     await parity("pushPullFaces", {

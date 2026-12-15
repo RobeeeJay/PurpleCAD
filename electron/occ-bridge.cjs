@@ -86,6 +86,30 @@ function windLoopForOcc(poly, runs, wantCcw) {
     curves: wound.runs ? packCurveRuns(wound.runs) : null,
   };
 }
+// Mirrors polygonUtil.js#stretchCurveRun: a curve run once its loop is
+// stretched by (sx, sy) about c -- a circle stretched unevenly becomes an
+// ellipse, an ellipse's new axes are the eigenvectors of M M^T.
+function stretchCurveRun(run, c, sx, sy) {
+  const at = (p) => ({ x: c.x + (p.x - c.x) * sx, y: c.y + (p.y - c.y) * sy });
+  if (run.type === "bezier")
+    return { ...run, p0: at(run.p0), p1: at(run.p1), p2: at(run.p2), p3: at(run.p3) };
+  if (run.type !== "arc" && run.type !== "ellipse") return run;
+  const m = at({ x: run.cx, y: run.cy });
+  if (run.type === "arc" && Math.abs(sx - sy) < 1e-12)
+    return { ...run, cx: m.x, cy: m.y, r: run.r * sx };
+  const rx = run.type === "arc" ? run.r : run.rx;
+  const ry = run.type === "arc" ? run.r : run.ry;
+  const t = run.type === "arc" ? 0 : (run.rotation ?? 0);
+  const ux = sx * Math.cos(t) * rx, uy = sy * Math.sin(t) * rx;
+  const vx = -sx * Math.sin(t) * ry, vy = sy * Math.cos(t) * ry;
+  const a = ux * ux + vx * vx, b = ux * uy + vx * vy, d = uy * uy + vy * vy;
+  const mid = (a + d) / 2, half = Math.hypot((a - d) / 2, b);
+  return {
+    start: run.start, count: run.count, type: "ellipse", cx: m.x, cy: m.y,
+    rx: Math.sqrt(mid + half), ry: Math.sqrt(Math.max(mid - half, 0)),
+    rotation: 0.5 * Math.atan2(2 * b, a - d),
+  };
+}
 // World-space packing for BuildWorldCurveWire (mirrors polygonUtil.js).
 const WORLD_RUN_WIDTH = 15;
 function packWorldCurveRuns(runs, toWorld) {
@@ -478,6 +502,48 @@ function primitiveAtScale(item, sx, sy, sz) {
   return occ.makeCone(-height / 2, rb * sx, rt * sx, height);
 }
 
+// Mirrors occOps.js#extrudeLocal: an extrude in its local frame, built at a
+// stretch `s` (all positive) when given -- the profile stretched about its
+// area centroid, the depth and start offset along Z.
+function extrudeLocal(item, s = null) {
+  const poly = item.profile?.polygon2D;
+  if (!poly || poly.length < 3) return null;
+  const holes = item.profile?.holes || [];
+  // Depth is stored on the item (a mm formula string), NOT on the profile —
+  // reading item.profile?.depth always fell through to the 1-unit fallback,
+  // so the OCC prism was built 10 mm tall regardless of the real depth. That
+  // put its top face at the wrong Z, and a chamfer/fillet face selection on
+  // the top then matched nothing.  Mirror occOps.js, which uses item.depth.
+  const depth = resolveDepth(item.depth);
+  // Area centroid (density-invariant) so the prism pivot matches
+  // buildBrushTransform and the solid doesn't drift when a curved profile
+  // re-tessellates at a different resolution (mirrors occOps.js).
+  const c = polyAreaCentroid(poly);
+  const pts = (loop) =>
+    s ? loop.map(p => ({ x: c.x + (p.x - c.x) * s.x, y: c.y + (p.y - c.y) * s.y })) : loop;
+  const runs = (r) => (s && r ? r.map(run => stretchCurveRun(run, c, s.x, s.y)) : r);
+  // Exact curves only for a profile made with them (mirrors occOps.js).
+  const curves = item.profile.curves2D;
+  const outer = windLoopForOcc(pts(poly), runs(curves?.outer), true);
+  const holeLoops = holes
+    .filter(h => h && h.length >= 3)
+    .map((h, i) => windLoopForOcc(pts(h), runs(curves?.holes?.[i]), false));
+  const sz = s ? s.z : 1;
+  const prismId = occ.makeExtrude(
+    outer.flat, holeLoops.map(h => h.flat), c.x, c.y, depth * sz,
+    outer.curves, holeLoops.map(h => h.curves),
+  );
+  // startOffset slides the prism base along the extrude normal (local +Z) so
+  // the OCC shape matches the rendered mesh (mirrors occOps.js).
+  const startOffset = (item.startOffset || 0) * sz;
+  if (prismId != null && startOffset) {
+    const shifted = occ.transformShape(prismId, 0, 0, startOffset, 0, 0, 0);
+    occ.releaseShape(prismId);
+    return shifted;
+  }
+  return prismId;
+}
+
 // Mirrors occOps.js#scaleLocal — apply an item's local-frame scale to a shape
 // before it is rotated/translated.  Uniform → analytic scaleShape; per-axis →
 // affine scaleShapeXYZ.  Returns the scaled id (input released) or `localId`.
@@ -492,7 +558,12 @@ function scaleLocal(localId, scale, item = null) {
     occ.releaseShape(localId);
     return id;
   }
-  const exact = primitiveAtScale(item, sx, sy, sz);
+  // Built at its size where it can be (mirrors occOps.js).
+  const exact =
+    primitiveAtScale(item, sx, sy, sz) ??
+    (item?.type === "extrude" && sx > 0 && sy > 0 && sz > 0
+      ? extrudeLocal(item, { x: sx, y: sy, z: sz })
+      : null);
   if (exact != null) {
     occ.releaseShape(localId);
     return exact;
@@ -618,40 +689,7 @@ function buildItemShapeLocal(item, allItems, precision) {
     return occ.makeCone(-height / 2, rb, rt, height);
   }
 
-  if (item.type === "extrude") {
-    const poly = item.profile?.polygon2D;
-    if (!poly || poly.length < 3) return null;
-    const holes = item.profile?.holes || [];
-    // Depth is stored on the item (a mm formula string), NOT on the profile —
-    // reading item.profile?.depth always fell through to the 1-unit fallback,
-    // so the OCC prism was built 10 mm tall regardless of the real depth. That
-    // put its top face at the wrong Z, and a chamfer/fillet face selection on
-    // the top then matched nothing.  Mirror occOps.js, which uses item.depth.
-    const depth = resolveDepth(item.depth);
-    // Area centroid (density-invariant) so the prism pivot matches
-    // buildBrushTransform and the solid doesn't drift when a curved profile
-    // re-tessellates at a different resolution (mirrors occOps.js).
-    const c = polyAreaCentroid(poly);
-    // Exact curves only for a profile made with them (mirrors occOps.js).
-    const curves = item.profile.curves2D;
-    const outer = windLoopForOcc(poly, curves?.outer, true);
-    const holeLoops = holes
-      .filter(h => h && h.length >= 3)
-      .map((h, i) => windLoopForOcc(h, curves?.holes?.[i], false));
-    const prismId = occ.makeExtrude(
-      outer.flat, holeLoops.map(h => h.flat), c.x, c.y, depth,
-      outer.curves, holeLoops.map(h => h.curves),
-    );
-    // startOffset slides the prism base along the extrude normal (local +Z) so
-    // the OCC shape matches the rendered mesh (mirrors occOps.js).
-    const startOffset = item.startOffset || 0;
-    if (prismId != null && startOffset) {
-      const shifted = occ.transformShape(prismId, 0, 0, startOffset, 0, 0, 0);
-      occ.releaseShape(prismId);
-      return shifted;
-    }
-    return prismId;
-  }
+  if (item.type === "extrude") return extrudeLocal(item);
 
   // Imported solid (mesh only, no recipe) — sew a solid for booleans/chamfers.
   // An imported STEP body: its exact shape, already in its local frame.

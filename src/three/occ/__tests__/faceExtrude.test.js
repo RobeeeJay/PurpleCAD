@@ -16,6 +16,9 @@ import { buildExtrudeDef } from "../../cameraControls/extrudeBoolean.js";
 const bridge = createRequire(import.meta.url)(
   "../../../../electron/occ-bridge.cjs",
 );
+const addon = createRequire(import.meta.url)(
+  "../../../../native/occ-addon/build/Release/occ_addon.node",
+);
 
 beforeAll(async () => {
   await ensureOcc();
@@ -128,10 +131,11 @@ describe("extruding a body's face", () => {
   // its planes into planar B-spline surfaces and its circles into B-spline
   // curves, and the bore of a boolean between two such bodies is the
   // approximate curve where they meet.  The outline refused such a face as
-  // "not flat", so clicking it made no profile at all.  (A stretched box or
-  // round cylinder is now built at its size instead, so the plate here is two
-  // stretched extrusions: a 4 x 4 square made 8 x 8 x 0.5, cut by the radius-1
-  // circle made radius 0.5.)
+  // "not flat", so clicking it made no profile at all.  (A box, cylinder or
+  // extrusion is now built at its size instead, so the plate here is an
+  // imported body -- its recipe its exact shape, which still stretches as a
+  // solid -- a 4 x 4 square made 8 x 8 x 0.5, cut by a radius-1 circle
+  // extruded and made radius 0.5.)
   it("reads a stretched body's flat face, its bore still an exact circle", async () => {
     const at0 = { x: 0, y: 0, z: 0 };
     const extrude = (id, profile, scale, z) => ({
@@ -143,15 +147,16 @@ describe("extruding a body's face", () => {
       scale,
       profile: { type: "face", holes: [], ...profile },
     });
-    const square = extrude(
-      600,
-      {
-        polygon2D: plate.profile.polygon2D,
-        curves2D: { outer: [], holes: [] },
-      },
-      { x: 2, y: 2, z: 0.5 },
-      0,
-    );
+    const block = addon.makeBox(-2, -2, 0, 2, 2, 1);
+    const square = {
+      id: 600,
+      type: "csg",
+      position: at0,
+      rotation: at0,
+      scale: { x: 2, y: 2, z: 0.5 },
+      regenerator: { kind: "importedShape", brep: addon.shapeToBrep(block) },
+    };
+    addon.releaseShape(block);
     const bore = extrude(
       601,
       {
@@ -190,14 +195,23 @@ describe("extruding a body's face", () => {
     expect(out.loops.length, "outer loop and one hole").toBe(2);
     expect(out.loops[0].pts.length / 3, "the square's corners").toBe(4);
     expect(out.loops[0].runs.length, "its sides read as lines").toBe(0);
+    // The rim comes as arcs of one circle (OCC splits it at the bore's seam),
+    // together all the way round.
     const runs = out.loops[1].runs;
-    expect(runs.length / 15, "one curve run round the bore").toBe(1);
-    const [, , kind, cx, cy, cz, r] = runs;
-    expect(kind, "the bore is a circle").toBe(1);
-    expect(
-      [cx, cy, cz, r].map((v) => Math.round(v * 1e6) / 1e6 + 0),
-      `bore centre and radius ${[cx, cy, cz, r]}`,
-    ).toEqual([0, 0, 0.5, 0.5]);
+    const n = runs.length / 15;
+    let covered = 0;
+    for (let k = 0; k < n; k++) {
+      const [, count, kind, cx, cy, cz, r] = runs.slice(15 * k, 15 * k + 7);
+      covered += count;
+      expect(kind, `run ${k} is a circle`).toBe(1);
+      expect(
+        [cx, cy, cz, r].map((v) => Math.round(v * 1e6) / 1e6 + 0),
+        `run ${k} centre and radius ${[cx, cy, cz, r]}`,
+      ).toEqual([0, 0, 0.5, 0.5]);
+    }
+    expect(covered, "the runs cover the bore").toBe(
+      out.loops[1].pts.length / 3,
+    );
     expect(await read(bridge)).toEqual(out);
   });
 

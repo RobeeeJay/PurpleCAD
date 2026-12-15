@@ -1098,9 +1098,13 @@ Established landmines (each was a real bug — extend this list, never shrink it
   affine transform hands back planes and circles as B-splines, which OCC's
   offset can't extend (push/pull's Offset refused a stretched bore) and which
   push/pull's prism and the face outline once refused as "not flat"; so a
-  box, or a cylinder or cone alike across its section, is built at its
-  stretched size instead (`primitiveAtScale`), and anything else still
-  stretched must be read as flat or circular by tolerance, not by type.
+  box, cylinder, cone or extrusion is built at its stretched size instead
+  (`primitiveAtScale`, `extrudeLocal`: an oval section is an elliptic prism
+  or ruled loft, `makeEllipticCone`, and an extrusion's arcs become ellipses,
+  `stretchCurveRun`), and anything else still stretched (a sphere, an
+  imported body, a combined one) must be read as flat or circular by
+  tolerance, not by type.  Tests of that tolerance path need a body that
+  still stretches: an imported STEP body (`pushPull.test.js`).
 - **Extrude centroid offset is UNSCALED.** The renderer adds it via
   `mesh.position` (which `mesh.scale` never touches); scaling it shifts a
   scaled extrude. A square profile hides this (centroid `(0,0)`) — test an

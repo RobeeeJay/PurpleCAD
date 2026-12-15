@@ -19,6 +19,11 @@ vi.mock("../../store", () => {
 
 import { ensureOcc } from "../occ/init.js";
 import { pushPullFaces } from "../occClient.js";
+import { createRequire } from "module";
+
+const addon = createRequire(import.meta.url)(
+  "../../../native/occ-addon/build/Release/occ_addon.node",
+);
 
 beforeAll(async () => {
   await ensureOcc();
@@ -196,44 +201,38 @@ describe("push/pull faces", () => {
   // instead, which can't extend a B-spline bore to meet it: "the faces could
   // not be offset together".  Here a 4 x 4 square stretched to 8 x 8 x 0.5 is
   // cut by a radius-1 circle stretched to radius 0.5; its top, 64 - pi / 4,
-  // pulled 0.1 gains that times 0.1.
+  // pulled 0.1 gains that times 0.1.  Both are imported bodies: a box,
+  // cylinder or extrusion is now built at its size, but an imported body's
+  // recipe is its exact shape, which still stretches as a solid.
   it("pulls a stretched body's flat top as a prism", async () => {
-    const N = 48;
     const at0 = { x: 0, y: 0, z: 0 };
-    const extrude = (id, polygon2D, curves2D, scale, z) => ({
-      id,
-      type: "extrude",
-      position: { x: 0, y: 0, z },
-      rotation: at0,
-      scale,
-      depth: 1,
-      profile: { type: "face", polygon2D, holes: [], curves2D },
-    });
-    const square = extrude(
+    const imported = (id, shape, scale, z) => {
+      const body = {
+        id,
+        type: "csg",
+        position: { x: 0, y: 0, z },
+        rotation: at0,
+        scale,
+        regenerator: { kind: "importedShape", brep: addon.shapeToBrep(shape) },
+      };
+      addon.releaseShape(shape);
+      return body;
+    };
+    const square = imported(
       4,
-      [
-        { x: -2, y: -2 },
-        { x: 2, y: -2 },
-        { x: 2, y: 2 },
-        { x: -2, y: 2 },
-      ],
-      { outer: [], holes: [] },
+      addon.makeBox(-2, -2, 0, 2, 2, 1),
       { x: 2, y: 2, z: 0.5 },
       0,
     );
-    const bore = extrude(
+    // A radius-1 cylinder turned onto Z, 2 long, made radius 0.5 and 4 long.
+    const cyl = addon.makeCylinder(-1, 1, 2);
+    const bore = imported(
       5,
-      Array.from({ length: N }, (_, k) => ({
-        x: Math.cos((2 * Math.PI * k) / N),
-        y: Math.sin((2 * Math.PI * k) / N),
-      })),
-      {
-        outer: [{ start: 0, count: N, type: "arc", cx: 0, cy: 0, r: 1 }],
-        holes: [],
-      },
+      addon.transformShape(cyl, 0, 0, 0, Math.PI / 2, 0, 0),
       { x: 0.5, y: 0.5, z: 2 },
-      -0.5,
+      0.25,
     );
+    addon.releaseShape(cyl);
     const plate = {
       id: 6,
       type: "csg",
@@ -316,6 +315,78 @@ describe("push/pull faces", () => {
       Math.abs(after - before - want),
       `gained ${after - before}, want ${want}`,
     ).toBeLessThan(5e-4);
+  });
+
+  // A stretched extrusion is built at its size too: its arcs stretched into
+  // ellipses (or kept circles), not its wall into a B-spline the offset
+  // couldn't extend.
+  it("offsets the top of a plate bored by a stretched extrusion", async () => {
+    const at0 = { x: 0, y: 0, z: 0 };
+    const N = 48;
+    const circle = Array.from({ length: N }, (_, k) => ({
+      x: Math.cos((2 * Math.PI * k) / N),
+      y: Math.sin((2 * Math.PI * k) / N),
+    }));
+    const box = {
+      id: 7,
+      type: "cube",
+      position: at0,
+      rotation: at0,
+      scale: { x: 2, y: 0.5, z: 2 },
+    };
+    // A radius-1 circle extruded 1, turned so it runs up world Y from -1,
+    // and stretched 2 along its axis: through the plate either way.
+    const bore = (scale) => ({
+      id: 8,
+      type: "extrude",
+      depth: 1,
+      position: { x: 0, y: -1, z: 0 },
+      rotation: { x: -Math.PI / 2, y: 0, z: 0 },
+      scale,
+      profile: {
+        type: "face",
+        polygon2D: circle,
+        holes: [],
+        curves2D: {
+          outer: [{ start: 0, count: N, type: "arc", cx: 0, cy: 0, r: 1 }],
+          holes: [],
+        },
+      },
+    });
+    const plate = {
+      id: 9,
+      type: "csg",
+      position: at0,
+      rotation: at0,
+      scale: { x: 1, y: 1, z: 1 },
+      regenerator: {
+        kind: "boolean",
+        op: "difference",
+        inputIds: [7, 8],
+        originalCenter: at0,
+      },
+    };
+    for (const scale of [
+      { x: 0.5, y: 0.5, z: 2 },
+      { x: 0.5, y: 0.25, z: 2 },
+    ]) {
+      const pull = (distance) =>
+        pushPullFaces({
+          source: plate,
+          subGeo: { faces: [{ nx: 0, ny: 1, nz: 0 }] },
+          distance,
+          offset: true,
+          allItems: [box, bore(scale), plate],
+          printPrecision: 0.01,
+        });
+      const before = meshVolume((await pull(0)).geometryData);
+      const after = meshVolume((await pull(0.1)).geometryData);
+      const want = (16 - Math.PI * scale.x * scale.y) * 0.1;
+      expect(
+        Math.abs(after - before - want),
+        `bore stretched ${JSON.stringify(scale)}: gained ${after - before}, want ${want}`,
+      ).toBeLessThan(5e-4);
+    }
   });
 
   it("offsets the top of a plate with an oval bore", async () => {

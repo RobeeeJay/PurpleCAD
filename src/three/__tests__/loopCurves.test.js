@@ -15,7 +15,12 @@ import { makeTextShape } from "../sketchText.js";
 import { makeCogShape } from "../cogGeometry.js";
 import * as THREE from "three";
 import { smoothCurvedWalls } from "../sceneObjects/sceneBuilder.js";
-import { polyAreaCentroid, withWinding } from "../sceneObjects/polygonUtil.js";
+import {
+  ellipsePoint,
+  polyAreaCentroid,
+  stretchCurveRun,
+  withWinding,
+} from "../sceneObjects/polygonUtil.js";
 import { getSketchShapePoints } from "../sceneObjects/sketchShapes.js";
 
 const line = (x1, y1, x2, y2) => ({ type: "line", x1, y1, x2, y2 });
@@ -427,5 +432,65 @@ describe("text and cogs record their curves too", () => {
     expect(loops[1].curves).toEqual([
       expect.objectContaining({ type: "arc", count: loops[1].polygon.length }),
     ]);
+  });
+});
+
+// A stretched extrude is built at its size, its profile stretched with its
+// curves -- so a stretched run must still pass through the stretched
+// vertices, or the wall is built off its own outline.
+describe("a stretched loop's curves stay exact", () => {
+  const c = { x: 0.3, y: -0.2 };
+  const sx = 0.5;
+  const sy = 1.5;
+  const at = (p) => ({ x: c.x + (p.x - c.x) * sx, y: c.y + (p.y - c.y) * sy });
+  // How far p is off an ellipse run, as (x/rx)^2 + (y/ry)^2 - 1 in its frame.
+  const offEllipse = (run, p) => {
+    const dx = p.x - run.cx;
+    const dy = p.y - run.cy;
+    const cos = Math.cos(run.rotation);
+    const sin = Math.sin(run.rotation);
+    const u = (dx * cos + dy * sin) / run.rx;
+    const v = (-dx * sin + dy * cos) / run.ry;
+    return u * u + v * v - 1;
+  };
+  const ts = Array.from({ length: 12 }, (_, k) => (2 * Math.PI * k) / 12 + 0.1);
+
+  it("a circle stretched unevenly is the ellipse its points land on", () => {
+    const arc = { start: 0, count: 8, type: "arc", cx: 1, cy: 2, r: 1.25 };
+    const run = stretchCurveRun(arc, c, sx, sy);
+    expect(run.type).toBe("ellipse");
+    for (const t of ts) {
+      const p = at({ x: 1 + 1.25 * Math.cos(t), y: 2 + 1.25 * Math.sin(t) });
+      expect(Math.abs(offEllipse(run, p)), `t ${t}`).toBeLessThan(1e-12);
+    }
+  });
+
+  it("a turned ellipse is still an ellipse through its stretched points", () => {
+    const el = {
+      start: 2,
+      count: 5,
+      type: "ellipse",
+      cx: -1,
+      cy: 0.5,
+      rx: 2,
+      ry: 0.75,
+      rotation: 0.6,
+    };
+    const run = stretchCurveRun(el, c, sx, sy);
+    expect(run).toMatchObject({ start: 2, count: 5, type: "ellipse" });
+    for (const t of ts) {
+      const p = at(ellipsePoint(el, t));
+      expect(Math.abs(offEllipse(run, p)), `t ${t}`).toBeLessThan(1e-12);
+    }
+  });
+
+  it("a circle stretched evenly stays a circle", () => {
+    const arc = { start: 0, count: 4, type: "arc", cx: 1, cy: 2, r: 1 };
+    expect(stretchCurveRun(arc, c, 2, 2)).toEqual({
+      ...arc,
+      cx: 1.7,
+      cy: 4.2,
+      r: 2,
+    });
   });
 });
