@@ -1,0 +1,230 @@
+// A Fusion probe dump's circular and rectangular patterns of bodies as
+// PurpleCAD pattern steps.  Pure, like features.js, whose list helpers these
+// share.
+
+import * as THREE from "three";
+import { items, kind, shortOf } from "./features.js";
+
+// A circular pattern of one body, as the Pattern tool makes one: a body that
+// holds the copies, beside the body it copies.  Fusion makes every copy a body
+// of its own (the cookie cutter's Body3 to Body29); here they are one, so the
+// plan lets each copy's name stand for it, and planFromProbe refuses a later
+// step that takes only some of them.  What is patterned can only be read with
+// the timeline rolled back, so it is in the probe's `inputs`.
+export function patternStep(entry, bodies, toScene, report) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const cut = shortOf(entry.entity.bodies, "bodies");
+  if (cut) return skip(cut);
+  const sources = items(f.inputEntities);
+  const other = sources.find((s) => kind(s.type) !== "BRepBody");
+  if (other) return skip(`it patterns a ${kind(other.type)}, not a body`);
+  if (sources.length !== 1)
+    return skip(
+      sources.length
+        ? "it patterns more than one body, and the dump doesn't say which copy is which body's"
+        : "the dump doesn't say what it patterns",
+    );
+  const source = sources[0].name;
+  if (!bodies.has(source)) return skip(`its body ${source} was not imported`);
+  if ((f.suppressedElementsIds ?? []).length)
+    return skip("some of its instances are suppressed");
+  const count = f.quantity?.value;
+  const total = Math.abs(f.totalAngle?.value);
+  const line = f.axis?.geometry;
+  if (
+    !Number.isInteger(count) ||
+    count < 2 ||
+    !(total > 0) ||
+    !line?.origin?.array ||
+    !line?.direction?.array
+  )
+    return skip("the dump doesn't give its count, angle and axis line");
+  // PurpleCAD turns copy k by angle * k / count.  Fusion spaces a full turn
+  // the same way, and a part turn from end to end, angle / (count - 1) apart.
+  const full = Math.abs(total - 2 * Math.PI) < 1e-9;
+  const spacing = total / (full ? count : count - 1);
+  const o = new THREE.Vector3(...line.origin.array);
+  const axis = new THREE.Vector3(...line.direction.array).normalize();
+  const turn = (ang) =>
+    new THREE.Matrix4()
+      .makeTranslation(o.x, o.y, o.z)
+      .multiply(new THREE.Matrix4().makeRotationAxis(axis, ang))
+      .multiply(new THREE.Matrix4().makeTranslation(-o.x, -o.y, -o.z));
+  // Which way round a part turn goes, and that the spacing above is Fusion's
+  // (a symmetric pattern isn't), is read off the instances' own transforms.
+  // The probe may list fewer instances than there are; each listed one must
+  // be a copy this makes.
+  const placed = items(f.patternElements)
+    .filter((e) => e.transform?.array)
+    .map((e) => new THREE.Matrix4().set(...e.transform.array));
+  const fits = (sign) =>
+    placed.every((m) =>
+      Array.from({ length: count }, (_, k) => turn(sign * spacing * k)).some(
+        (t) => t.elements.every((v, i) => Math.abs(v - m.elements[i]) < 1e-9),
+      ),
+    );
+  if (!full && !placed.length)
+    return skip("the dump doesn't say where its instances are");
+  const sign = fits(1) ? 1 : fits(-1) ? -1 : 0;
+  if (!sign)
+    return skip("its instances aren't where a circular pattern puts them");
+  const copies = items(entry.entity.bodies)
+    .map((b) => b.name)
+    .filter((n) => n !== source);
+  if (copies.length !== count - 1)
+    return skip(`it makes ${copies.length} bodies for ${count - 1} copies`);
+  for (const c of copies) bodies.add(c);
+  const origin = o.clone().applyMatrix4(toScene);
+  const dir = axis.clone().transformDirection(toScene);
+  return {
+    kind: "pattern",
+    name,
+    source,
+    copies,
+    count,
+    angleRad: sign * spacing * count,
+    axisOrigin: { x: origin.x, y: origin.y, z: origin.z },
+    axisDir: { x: dir.x, y: dir.y, z: dir.z },
+  };
+}
+
+// A rectangular pattern of bodies, as the Pattern tool makes one: a grid
+// along the scene's axes, so each of Fusion's two directions has to lie along
+// one.  A pattern of several bodies is one step per body here; which copies
+// are whose is read from Fusion's names for them ("Base (3)" is a copy of
+// Base), and the pattern is skipped if they don't say.  The spacing is
+// Fusion's distance over the gaps when the distance is the pattern's extent
+// (patternDistanceType 0), and checked against the instances' transforms.
+export function rectangularPatternSteps(entry, bodies, toScene, report) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return [];
+  };
+  const cut = shortOf(entry.entity.bodies, "bodies");
+  if (cut) return skip(cut);
+  const sources = items(f.inputEntities);
+  const other = sources.find((s) => kind(s.type) !== "BRepBody");
+  if (other) return skip(`it patterns a ${kind(other.type)}, not a body`);
+  if (!sources.length) return skip("the dump doesn't say what it patterns");
+  const missing = sources.find((s) => !bodies.has(s.name));
+  if (missing) return skip(`its body ${missing.name} was not imported`);
+  if ((f.suppressedElementsIds ?? []).length)
+    return skip("some of its instances are suppressed");
+  if (f.isSymmetricInDirectionOne || f.isSymmetricInDirectionTwo)
+    return skip("it spreads both ways from its bodies");
+  const dirs = [
+    [f.quantityOne, f.distanceOne, f.directionOne],
+    [f.quantityTwo, f.distanceTwo, f.directionTwo],
+  ]
+    .map(([q, d, u]) => ({ q: q?.value ?? 1, d: d?.value, u: u?.array }))
+    .filter((x) => x.q !== 1);
+  if (
+    !dirs.length ||
+    dirs.some((x) => !Number.isInteger(x.q) || x.q < 1 || !(x.d > 0) || !x.u) ||
+    ![0, 1].includes(f.patternDistanceType)
+  )
+    return skip("the dump doesn't give its counts, distances and directions");
+  // Each direction's step from one instance to the next, in Fusion's frame.
+  const steps = dirs.map(({ q, d, u }) =>
+    new THREE.Vector3(...u)
+      .normalize()
+      .multiplyScalar(f.patternDistanceType === 0 ? d / (q - 1) : d),
+  );
+  const near = (a, b) => a.distanceTo(b) < 1e-9;
+  const grid = (sign) =>
+    dirs.reduce(
+      (at, { q }, k) =>
+        at.flatMap((p) =>
+          Array.from({ length: q }, (_, i) =>
+            p.clone().addScaledVector(steps[k], sign[k] * i),
+          ),
+        ),
+      [new THREE.Vector3()],
+    );
+  // The probe may list fewer instances than there are; each listed one must
+  // be a move this makes, and the instances say which way each direction goes.
+  const placed = items(f.patternElements)
+    .filter((e) => e.transform?.array)
+    .map((e) => new THREE.Matrix4().set(...e.transform.array));
+  const moves = placed.map((m) => new THREE.Vector3().setFromMatrixPosition(m));
+  if (
+    placed.some(
+      (m) =>
+        !near(
+          new THREE.Vector3(m.elements[0], m.elements[5], m.elements[10]),
+          new THREE.Vector3(1, 1, 1),
+        ),
+    )
+  )
+    return skip("its instances are turned, not only moved");
+  const signs =
+    dirs.length === 1
+      ? [[1], [-1]]
+      : [
+          [1, 1],
+          [1, -1],
+          [-1, 1],
+          [-1, -1],
+        ];
+  const sign = signs.find((g) => {
+    const at = grid(g);
+    return moves.every((v) => at.some((p) => near(p, v)));
+  });
+  if (!sign)
+    return skip("its instances aren't where a rectangular pattern puts them");
+  // PurpleCAD's grid runs along the scene's x, y and z.
+  const linear = new THREE.Matrix3().setFromMatrix4(toScene);
+  const grid3 = { countX: 1, countY: 1, countZ: 1, dx: 0, dy: 0, dz: 0 };
+  for (const [k, { q }] of dirs.entries()) {
+    const v = steps[k].clone().multiplyScalar(sign[k]).applyMatrix3(linear);
+    const axis = [0, 1, 2].find(
+      (a) =>
+        Math.hypot(...v.toArray().filter((_, b) => b !== a)) <=
+        1e-9 * v.length(),
+    );
+    const key = ["X", "Y", "Z"][axis];
+    if (axis === undefined || grid3[`count${key}`] !== 1)
+      return skip("its directions don't lie along two different axes");
+    grid3[`count${key}`] = q;
+    grid3[`d${key.toLowerCase()}`] = v.getComponent(axis);
+  }
+  const count = dirs.reduce((n, { q }) => n * q, 1);
+  const made = items(entry.entity.bodies).map((b) => b.name);
+  const names = new Set(sources.map((s) => s.name));
+  const copiesOf = (source) =>
+    made.filter(
+      (n) =>
+        n.startsWith(`${source} (`) &&
+        /^ \(\d+\)$/.test(n.slice(source.length)),
+    );
+  const groups = sources.map((s) => copiesOf(s.name));
+  if (
+    groups.some((g) => g.length !== count - 1) ||
+    made.some((n) => !names.has(n) && !groups.some((g) => g.includes(n)))
+  )
+    return skip(
+      sources.length > 1
+        ? "Fusion's names for its copies don't say which body each copies"
+        : `it makes ${made.length - 1} bodies for ${count - 1} copies`,
+    );
+  return sources.map(({ name: source }, k) => {
+    for (const c of groups[k]) bodies.add(c);
+    return {
+      kind: "pattern",
+      patternType: "rectangular",
+      name,
+      bodyName: sources.length > 1 ? `${name} (${source})` : name,
+      source,
+      copies: groups[k],
+      count,
+      grid: grid3,
+    };
+  });
+}

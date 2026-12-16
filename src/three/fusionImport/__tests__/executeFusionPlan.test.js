@@ -1196,6 +1196,50 @@ describe("executeFusionPlan", () => {
     );
   }, 60000);
 
+  // A rectangular pattern of the plate, as the chess board's R-Pattern1 is
+  // written: two along Fusion's Y, 30 mm apart, and three along -X over 50
+  // mm, so 25 mm apart.  The five copies are one body beside the plate.
+  it("lays a body out in a grid along Fusion's directions as one body holding its copies", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const body = (n) => ({ type: "adsk::fusion::BRepBody", name: n });
+    const copies = [1, 2, 3, 4, 5].map((k) => `Plate (${k})`);
+    probe.timeline.push({
+      name: "R-Pattern1",
+      entityType: "adsk::fusion::RectangularPatternFeature",
+      entity: {
+        quantityOne: { value: 2 },
+        distanceOne: { value: 3 },
+        directionOne: { array: [0, 1, 0] },
+        quantityTwo: { value: 3 },
+        distanceTwo: { value: 5 },
+        directionTwo: { array: [-1, 0, 0] },
+        patternDistanceType: 0,
+        suppressedElementsIds: [],
+        bodies: { items: [...copies, "Plate"].map(body) },
+      },
+      inputs: { inputEntities: { items: [body("Plate")] } },
+    });
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const check = (when) => {
+      const plate = visible("Plate");
+      const grid = visible("R-Pattern1");
+      expect(plate.box, `Plate ${when}`).toEqual([0, 0, 0, 20, 10, 8]);
+      // Copies at (0, 30), (-25, 0), (-25, 30), (-50, 0) and (-50, 30).
+      expect(grid.box, `R-Pattern1 ${when}`).toEqual([-50, 0, 0, 20, 40, 8]);
+      expect(
+        Math.abs(grid.volume - 5 * plate.volume),
+        `R-Pattern1 ${grid.volume} mm3, plate ${plate.volume} ${when}`,
+      ).toBeLessThan(1e-6 * plate.volume);
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
   // A Combine whose tools are every copy of a pattern takes the one body
   // they are here, once.
   it("combines a pattern's copies as the one body they are", async () => {

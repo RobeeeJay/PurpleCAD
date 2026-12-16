@@ -834,24 +834,38 @@ export async function executeFusionPlan(plan) {
         }
         await waitForSettled();
       } else if (step.kind === "pattern") {
-        // As the Pattern dialog commits a circular one.  Fusion's copies are
-        // separate bodies; here every copy's name stands for this one.
+        // As the Pattern dialog commits one.  Fusion's copies are separate
+        // bodies; here every copy's name stands for this one.
+        const label = step.bodyName ?? step.name;
         const circle = {
           count: step.count,
           angleRad: step.angleRad,
           axialOffset: 0,
         };
-        const id = await patternBody(
-          bodies.get(step.source),
-          "circular",
-          { origin: step.axisOrigin, axis: step.axisDir, ...circle },
-          { axisOrigin: step.axisOrigin, axisDir: step.axisDir, ...circle },
-          step.name,
-        );
+        const id =
+          step.patternType === "rectangular"
+            ? await patternBody(
+                bodies.get(step.source),
+                "rectangular",
+                step.grid,
+                step.grid,
+                label,
+              )
+            : await patternBody(
+                bodies.get(step.source),
+                "circular",
+                { origin: step.axisOrigin, axis: step.axisDir, ...circle },
+                {
+                  axisOrigin: step.axisOrigin,
+                  axisDir: step.axisDir,
+                  ...circle,
+                },
+                label,
+              );
         for (const c of step.copies) bodies.set(c, id);
         built.push({ step: step.name, id });
         notes.push(
-          `${step.name}: Fusion's ${step.copies.length} copies (${step.copies[0]} to ${step.copies.at(-1)}) are one body here, "${step.name}"`,
+          `${step.name}: Fusion's ${step.copies.length} copies (${step.copies[0]} to ${step.copies.at(-1)}) are one body here, "${label}"`,
         );
         await waitForSettled();
       } else if (step.kind === "pushpull") {

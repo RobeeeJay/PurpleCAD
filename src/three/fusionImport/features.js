@@ -1,6 +1,6 @@
 // The body features of a Fusion probe dump as PurpleCAD build steps: extrude,
-// move, combine, copy and the bevels.  Pure, like plan.js, which calls these
-// in timeline order and owns the sketches.
+// move, combine, copy and the bevels (patterns are in patterns.js).  Pure,
+// like plan.js, which calls these in timeline order and owns the sketches.
 
 import * as THREE from "three";
 import { lengthFormula } from "./expressions.js";
@@ -13,13 +13,13 @@ export const kind = (type) =>
 
 // A list as the probe writes it: {items: [...]}, a bare array (Offset Faces'
 // inputFaces), or a single object.
-const items = (v) =>
+export const items = (v) =>
   v?.items ?? (Array.isArray(v) ? v : v && !v.error && v.type ? [v] : []);
 
 // A list the probe cut short: before version 5 it wrote at most 25 items of
 // any list, and a medal's 33 letters came across as 25, silently.  Says which
 // list, or null when it's whole.
-const shortOf = (v, what) =>
+export const shortOf = (v, what) =>
   typeof v?.count === "number" &&
   Array.isArray(v.items) &&
   v.count > v.items.length
@@ -630,94 +630,6 @@ export function copyStep(entry, bodies, report) {
     return skip(`its body ${from[0].name} was not imported`);
   bodies.add(to[0].name);
   return { kind: "copy", name, from: from[0].name, to: to[0].name };
-}
-
-// A circular pattern of one body, as the Pattern tool makes one: a body that
-// holds the copies, beside the body it copies.  Fusion makes every copy a body
-// of its own (the cookie cutter's Body3 to Body29); here they are one, so the
-// plan lets each copy's name stand for it, and planFromProbe refuses a later
-// step that takes only some of them.  What is patterned can only be read with
-// the timeline rolled back, so it is in the probe's `inputs`.
-export function patternStep(entry, bodies, toScene, report) {
-  const f = { ...entry.entity, ...entry.inputs };
-  const name = entry.name;
-  const skip = (why) => {
-    report.push(`${name}: not imported yet, because ${why}`);
-    return null;
-  };
-  const cut = shortOf(entry.entity.bodies, "bodies");
-  if (cut) return skip(cut);
-  const sources = items(f.inputEntities);
-  const other = sources.find((s) => kind(s.type) !== "BRepBody");
-  if (other) return skip(`it patterns a ${kind(other.type)}, not a body`);
-  if (sources.length !== 1)
-    return skip(
-      sources.length
-        ? "it patterns more than one body, and the dump doesn't say which copy is which body's"
-        : "the dump doesn't say what it patterns",
-    );
-  const source = sources[0].name;
-  if (!bodies.has(source)) return skip(`its body ${source} was not imported`);
-  if ((f.suppressedElementsIds ?? []).length)
-    return skip("some of its instances are suppressed");
-  const count = f.quantity?.value;
-  const total = Math.abs(f.totalAngle?.value);
-  const line = f.axis?.geometry;
-  if (
-    !Number.isInteger(count) ||
-    count < 2 ||
-    !(total > 0) ||
-    !line?.origin?.array ||
-    !line?.direction?.array
-  )
-    return skip("the dump doesn't give its count, angle and axis line");
-  // PurpleCAD turns copy k by angle * k / count.  Fusion spaces a full turn
-  // the same way, and a part turn from end to end, angle / (count - 1) apart.
-  const full = Math.abs(total - 2 * Math.PI) < 1e-9;
-  const spacing = total / (full ? count : count - 1);
-  const o = new THREE.Vector3(...line.origin.array);
-  const axis = new THREE.Vector3(...line.direction.array).normalize();
-  const turn = (ang) =>
-    new THREE.Matrix4()
-      .makeTranslation(o.x, o.y, o.z)
-      .multiply(new THREE.Matrix4().makeRotationAxis(axis, ang))
-      .multiply(new THREE.Matrix4().makeTranslation(-o.x, -o.y, -o.z));
-  // Which way round a part turn goes, and that the spacing above is Fusion's
-  // (a symmetric pattern isn't), is read off the instances' own transforms.
-  // The probe may list fewer instances than there are; each listed one must
-  // be a copy this makes.
-  const placed = items(f.patternElements)
-    .filter((e) => e.transform?.array)
-    .map((e) => new THREE.Matrix4().set(...e.transform.array));
-  const fits = (sign) =>
-    placed.every((m) =>
-      Array.from({ length: count }, (_, k) => turn(sign * spacing * k)).some(
-        (t) => t.elements.every((v, i) => Math.abs(v - m.elements[i]) < 1e-9),
-      ),
-    );
-  if (!full && !placed.length)
-    return skip("the dump doesn't say where its instances are");
-  const sign = fits(1) ? 1 : fits(-1) ? -1 : 0;
-  if (!sign)
-    return skip("its instances aren't where a circular pattern puts them");
-  const copies = items(entry.entity.bodies)
-    .map((b) => b.name)
-    .filter((n) => n !== source);
-  if (copies.length !== count - 1)
-    return skip(`it makes ${copies.length} bodies for ${count - 1} copies`);
-  for (const c of copies) bodies.add(c);
-  const origin = o.clone().applyMatrix4(toScene);
-  const dir = axis.clone().transformDirection(toScene);
-  return {
-    kind: "pattern",
-    name,
-    source,
-    copies,
-    count,
-    angleRad: sign * spacing * count,
-    axisOrigin: { x: origin.x, y: origin.y, z: origin.z },
-    axisDir: { x: dir.x, y: dir.y, z: dir.z },
-  };
 }
 
 // A Fusion fillet's or chamfer's edge sets, one step each: a PurpleCAD

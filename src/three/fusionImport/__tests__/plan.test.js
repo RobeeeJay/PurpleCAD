@@ -1081,6 +1081,205 @@ describe("circular patterns", () => {
   });
 });
 
+// Fusion's RectangularPatternFeature of bodies as the probe writes it (the
+// chess board's R-Pattern1): each direction's count, distance (cm) and
+// direction, whether the distance is the whole extent or the spacing, where
+// the instances are (moves, row-major), and the bodies after it, the sources
+// among them.
+function rectangularPattern(
+  name,
+  sources,
+  copies,
+  { one, two, extent = true, at = [], patterns = BODY, symmetric = false },
+) {
+  const body = (n) => ({ type: BODY, name: n });
+  const move = ([x, y, z]) => [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1];
+  return {
+    name,
+    entityType: "adsk::fusion::RectangularPatternFeature",
+    entity: {
+      quantityOne: { value: one[0] },
+      distanceOne: { value: one[1] },
+      directionOne: { array: one[2] },
+      quantityTwo: { value: two?.[0] ?? 1 },
+      distanceTwo: { value: two?.[1] ?? 0 },
+      directionTwo: two ? { array: two[2] } : null,
+      patternDistanceType: extent ? 0 : 1,
+      isSymmetricInDirectionOne: symmetric,
+      isSymmetricInDirectionTwo: false,
+      suppressedElementsIds: [],
+      bodies: {
+        count: copies.length + sources.length,
+        items: [...copies, ...sources].map(body),
+      },
+      patternElements: {
+        items: at.map((p, id) => ({ id, transform: { array: move(p) } })),
+      },
+    },
+    inputs: {
+      inputEntities: {
+        items: sources.map((n) => ({ type: patterns, name: n })),
+      },
+    },
+  };
+}
+
+describe("rectangular patterns", () => {
+  const body = (name) => ({ type: BODY, name });
+  // The plate and a copy of it, so a pattern can take two bodies.
+  const plateAndLid = () => {
+    const probe = read("fusion-plate-probe.json");
+    probe.timeline.push({
+      name: "Copy1",
+      entityType: "adsk::fusion::CopyPasteBody",
+      entity: {
+        sourceBody: { items: [body("Plate")] },
+        bodies: { items: [body("Lid")] },
+      },
+    });
+    return probe;
+  };
+
+  // The chess board's pattern: two bodies, two along Fusion's Y and more
+  // along -X, its distances the whole extent of each row.  PurpleCAD's grid
+  // runs along the scene's axes (Fusion's Y is the scene's -z), and its
+  // pattern takes one body, so there is one per body, each holding the copies
+  // Fusion named after it.
+  it("plans a grid of bodies along Fusion's axes, one pattern per body", () => {
+    const probe = plateAndLid();
+    probe.timeline.push(
+      rectangularPattern(
+        "R-Pattern1",
+        ["Plate", "Lid"],
+        [
+          "Plate (1)",
+          "Lid (2)",
+          "Plate (3)",
+          "Lid (1)",
+          "Plate (2)",
+          "Lid (3)",
+        ],
+        {
+          one: [2, 3, [0, 1, 0]],
+          two: [2, 4, [-1, 0, 0]],
+          at: [
+            [0, 0, 0],
+            [0, 3, 0],
+            [-4, 0, 0],
+            [-4, 3, 0],
+          ],
+        },
+      ),
+      // Three 1.5 cm apart up Fusion's Z, the scene's y.
+      rectangularPattern("Spaced", ["Plate"], ["Plate (4)", "Plate (5)"], {
+        one: [3, 1.5, [0, 0, 1]],
+        extent: false,
+        at: [
+          [0, 0, 0],
+          [0, 0, 1.5],
+          [0, 0, 3],
+        ],
+      }),
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.report.join("\n")).not.toMatch(/R-Pattern1|Spaced/);
+    const grid = { countX: 2, countY: 1, countZ: 2, dx: -4, dy: 0, dz: -3 };
+    const patterns = plan.steps.filter((s) => s.kind === "pattern");
+    expect(patterns.map((s) => s.bodyName)).toEqual([
+      "R-Pattern1 (Plate)",
+      "R-Pattern1 (Lid)",
+      "Spaced",
+    ]);
+    expect(patterns[0]).toMatchObject({
+      patternType: "rectangular",
+      source: "Plate",
+      copies: ["Plate (1)", "Plate (3)", "Plate (2)"],
+      count: 4,
+    });
+    expect(patterns[1]).toMatchObject({
+      source: "Lid",
+      copies: ["Lid (2)", "Lid (1)", "Lid (3)"],
+    });
+    for (const [k, v] of Object.entries(grid)) {
+      expect(patterns[0].grid[k], `R-Pattern1 ${k}`).toBeCloseTo(v, 12);
+      expect(patterns[1].grid[k], `R-Pattern1 (Lid) ${k}`).toBeCloseTo(v, 12);
+    }
+    expect(patterns[2].grid).toMatchObject({ countX: 1, countY: 3, countZ: 1 });
+    expect(patterns[2].grid.dy).toBeCloseTo(1.5, 12);
+  });
+
+  // Each body's copies are one body here, so a later step taking only some
+  // of either body's copies is refused, as for a circular pattern -- the
+  // first body's too, though the second body's pattern has the same name.
+  it("refuses a step that takes only some of one body's copies", () => {
+    const probe = plateAndLid();
+    probe.timeline.push(
+      rectangularPattern(
+        "R-Pattern1",
+        ["Plate", "Lid"],
+        ["Plate (1)", "Plate (2)", "Lid (1)", "Lid (2)"],
+        { one: [3, 3, [0, 1, 0]] },
+      ),
+      {
+        name: "Some",
+        entityType: "adsk::fusion::CombineFeature",
+        entity: {
+          operation: 0,
+          isKeepToolBodies: false,
+          isNewComponent: false,
+        },
+        inputs: {
+          targetBody: body("Lid"),
+          toolBodies: { items: [body("Plate (1)")] },
+        },
+      },
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.map((s) => s.name)).not.toContain("Some");
+    expect(plan.report).toContain(
+      "Some: not imported yet, because it changes only some of R-Pattern1 (Plate)'s copies, which PurpleCAD makes as one body",
+    );
+  });
+
+  it("skips a rectangular pattern it can't make, saying why", () => {
+    const probe = plateAndLid();
+    const one = [2, 3, [0, 1, 0]];
+    probe.timeline.push(
+      rectangularPattern("Slanted", ["Plate"], ["a1"], {
+        one: [2, 3, [1, 1, 0]],
+      }),
+      rectangularPattern("Both", ["Plate"], ["b1", "b2"], {
+        one: [3, 3, [0, 1, 0]],
+        symmetric: true,
+      }),
+      // Fusion's names say nothing about which body these copy.
+      rectangularPattern("Renamed", ["Plate", "Lid"], ["c1", "c2"], { one }),
+      rectangularPattern("Elsewhere", ["Plate"], ["Plate (1)"], {
+        one,
+        at: [
+          [0, 0, 0],
+          [0, 5, 0],
+        ],
+      }),
+      rectangularPattern("Faces", ["Plate"], ["e1"], {
+        one,
+        patterns: "adsk::fusion::BRepFace",
+      }),
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.filter((s) => s.kind === "pattern")).toEqual([]);
+    expect(plan.report).toEqual(
+      expect.arrayContaining([
+        "Slanted: not imported yet, because its directions don't lie along two different axes",
+        "Both: not imported yet, because it spreads both ways from its bodies",
+        "Renamed: not imported yet, because Fusion's names for its copies don't say which body each copies",
+        "Elsewhere: not imported yet, because its instances aren't where a rectangular pattern puts them",
+        "Faces: not imported yet, because it patterns a BRepFace, not a body",
+      ]),
+    );
+  });
+});
+
 describe("offsets and points on circles", () => {
   const ref = (kind, token) => ({
     type: `adsk::fusion::${kind}`,

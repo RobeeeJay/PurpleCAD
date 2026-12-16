@@ -9,6 +9,7 @@
 // internal (x, z, -y).
 
 import { planTexts } from "./texts.js";
+import { patternStep, rectangularPatternSteps } from "./patterns.js";
 import {
   worldToScene,
   placement,
@@ -33,7 +34,6 @@ import {
   bevelSteps,
   combineStep,
   copyStep,
-  patternStep,
   extrudeStep,
   offsetFacesStep,
   kind,
@@ -791,6 +791,8 @@ export function planFromProbe(probe, { up } = {}) {
       planned = [moveStep(entry, bodies, toScene, report)];
     else if (k === "CircularPatternFeature")
       planned = [patternStep(entry, bodies, toScene, report)];
+    else if (k === "RectangularPatternFeature")
+      planned = rectangularPatternSteps(entry, bodies, toScene, report);
     else if (k === "Canvas") {
       const c = canvasImage(entry, report);
       if (c) canvases.push({ ...c, at: steps.length });
@@ -812,7 +814,7 @@ export function planFromProbe(probe, { up } = {}) {
       continue;
     }
     for (const s of planned) {
-      if (s.kind === "pattern") patterns.set(s.name, s.copies);
+      if (s.kind === "pattern") patterns.set(s.bodyName ?? s.name, s.copies);
       steps.push(s);
     }
   }
