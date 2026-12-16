@@ -76,6 +76,14 @@ class Folder:
         self.dataFolders = Coll(folders)
 
 
+class Refusing:
+    """A listing Fusion's cloud refuses, as it does while Fusion is offline."""
+
+    @property
+    def count(self):
+        raise RuntimeError("2 : InternalValidationError : status.isOk() && files")
+
+
 class Doc:
     def __init__(self, data_file):
         self.dataFile = data_file
@@ -169,7 +177,9 @@ def fake_probe():
     )
 
 
-def run_batch(projects, active, answer, documents=None, progress=None, out=None):
+def run_batch(
+    projects, active, answer, documents=None, progress=None, out=None, summary=True
+):
     out = out or tempfile.mkdtemp()
     hub = types.SimpleNamespace(name="Hub", dataProjects=Coll(projects))
     app = types.SimpleNamespace(
@@ -190,6 +200,11 @@ def run_batch(projects, active, answer, documents=None, progress=None, out=None)
         for d, _, files in os.walk(out)
         for f in files
     )
+    if not summary:
+        return written, None, app, ui
+    # The run writes no summary when it stops on an error it didn't expect.
+    if "batch-probe.txt" not in written:
+        raise AssertionError("no batch-probe.txt; the batch said: " + ui.messages[-1])
     with open(os.path.join(out, "batch-probe.txt")) as f:
         report = f.read()
     return written, report, app, ui
@@ -230,6 +245,45 @@ class BatchProbe(unittest.TestCase):
         # probe rolls the timeline, which must never reach the user's file.
         closed = [d.closed for d in app.documents.opened]
         self.assertEqual(closed, ["discarded"] * 3, closed)
+
+    def test_a_folder_fusion_wont_list_is_reported_and_the_rest_still_run(self):
+        broken = Folder("Broken", folders=[Folder("Inner", [File("Deep")])])
+        broken.dataFiles = Refusing()
+        home = project(
+            "Home", Folder("root", [File("Top")], [broken, Folder("Parts", [File("Bolt")])])
+        )
+        written, report, _, ui = run_batch([home], home, Results.DialogNo)
+        # A hub run stopped whole on one such folder, before any design.
+        self.assertEqual(
+            written,
+            [
+                os.path.join("Home", "Broken", "Inner", "Deep v3-probe.json"),
+                os.path.join("Home", "Parts", "Bolt v3-probe.json"),
+                os.path.join("Home", "Top v3-probe.json"),
+                "batch-probe.log",
+                "batch-probe.txt",
+            ],
+            written,
+        )
+        self.assertIn(
+            "Home/Broken (designs): 2 : InternalValidationError : "
+            "status.isOk() && files",
+            report,
+        )
+        self.assertIn("Fusion wouldn't list some folders (1)", ui.messages[-1])
+
+    def test_a_hub_that_lists_nothing_asks_whether_fusion_is_offline(self):
+        # Offline, every folder of every project refused, while the Data
+        # Panel still showed its cached files.
+        root = Folder("root")
+        root.dataFiles = root.dataFolders = Refusing()
+        home = project("Home", root)
+        written, _, _, ui = run_batch([home], home, Results.DialogNo, summary=False)
+        self.assertEqual(written, [], written)
+        said = ui.messages[-1]
+        self.assertIn("No designs found.", said)
+        self.assertIn("Is Fusion offline?", said)
+        self.assertIn("Home (folders): 2 : InternalValidationError", said)
 
     def test_yes_takes_every_project_of_the_hub(self):
         a = project("A", Folder("root", [File("One")]))
