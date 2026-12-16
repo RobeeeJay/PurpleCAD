@@ -120,11 +120,15 @@ function extrudeDepth(f, sketchTransform, start) {
 // An extrude of flat faces of bodies, as the Extrude tool extrudes a picked
 // face: the face's own outline, read from the body PurpleCAD built, is the
 // profile, and the extrude goes along the face's outward normal -- Fusion's
-// positive direction for a face too (in the sample dumps every face a join
-// used up ran outward, every face a cut used up ran inward).  The faces are
-// found again where Fusion says they are, on whichever body has them.  The
-// steps around a profile (start, extent, bodies) read as a sketch extrude's
-// do, about the plane of the first face.
+// positive direction for a face too, by where later steps find the faces an
+// extrude made: 14 of the sample dumps' extrudes, 3 of them on faces whose
+// surface faces the other way (isParamReversed), so it isn't the surface's
+// normal.  Whether a face was used up says nothing: Fusion rebuilds a face a
+// join runs back into.  One join on a chess board's base went inward anyway,
+// for no reason the dump shows.  The faces are found again where Fusion says
+// they are, on whichever body has them.  The steps around a profile (start,
+// extent, bodies) read as a sketch extrude's do, about the plane of the first
+// face.
 function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
   const name = entry.name;
   const skip = (why) => {
