@@ -23,6 +23,11 @@ repeated the whole pattern in every instance, 25 of each 28 kB.
 
 Version 7 writes the features inside a timeline group, after the group.  The
 timeline only lists a collapsed group, so before this they were never written.
+
+Version 8 writes which way each face's surface faces, beside the outward normal
+it already wrote: whether Fusion reverses the face against its surface
+(isParamReversed), and a plane's own normal.  Which way a face extrude goes
+may follow the surface rather than the outside of the body.
 """
 import base64
 import json
@@ -32,7 +37,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 7
+VERSION = 8
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -198,6 +203,12 @@ def face(f, with_edges=False):
         return arr(p)
 
     attempt(out, "point", point_and_normal)
+    # The evaluator's normal always points out of the body; the surface under
+    # the face can face the other way.  A plane's normal is written as well as
+    # the flag, so a dump can check the flag means what the API says.
+    attempt(out, "isParamReversed", lambda: f.isParamReversed)
+    if out.get("surface") == "Plane":
+        attempt(out, "surfaceNormal", lambda: arr(f.geometry.normal))
     if with_edges:
         attempt(out, "edges", lambda: f.edges.count)
     return out

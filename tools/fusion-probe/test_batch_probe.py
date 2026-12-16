@@ -569,6 +569,47 @@ class BatchProbe(unittest.TestCase):
             self.assertEqual(design.timeline.markerPosition, "end")
             self.assertEqual(group.isCollapsed, not expanded)
 
+    def test_the_probe_writes_which_way_a_faces_surface_faces(self):
+        probe = batch.load_probe()
+
+        class Vec:
+            def __init__(self, *xyz):
+                self.xyz = xyz
+
+            def asArray(self):
+                return self.xyz
+
+        def fake_face(surface, reversed_, normal=None):
+            geometry = types.SimpleNamespace(objectType="adsk::core::" + surface)
+            if normal:
+                geometry.normal = Vec(*normal)
+            return types.SimpleNamespace(
+                objectType="adsk::fusion::BRepFace",
+                geometry=geometry,
+                area=1.0,
+                centroid=Vec(0, 0, 0),
+                pointOnFace=Vec(0, 0, 0),
+                # The face's evaluator: its normal points out of the body.
+                evaluator=types.SimpleNamespace(
+                    getNormalAtPoint=lambda p: (True, Vec(0, 0, 1))
+                ),
+                isParamReversed=reversed_,
+            )
+
+        # A face extrude on a chess board's base joined INTO the body in
+        # Fusion; the outward normal alone can't say whether its positive
+        # direction follows the surface instead.
+        out = probe.face(fake_face("Plane", True, (0, 0, -1)))
+        got = (out.get("normal"), out.get("isParamReversed"), out.get("surfaceNormal"))
+        self.assertEqual(got, ([0, 0, 1], True, [0, 0, -1]), out)
+
+        # Only a plane has one normal to write; nothing else gets an error.
+        out = probe.face(fake_face("Cylinder", False))
+        self.assertEqual(out.get("isParamReversed"), False, out)
+        self.assertFalse(
+            [k for k in out if k.startswith("surfaceNormal")], out
+        )
+
     def test_loads_the_probe_beside_it_in_the_repo(self):
         probe = batch.load_probe()
         self.assertTrue(callable(probe.probe), "PurpleCADProbe has no probe()")
