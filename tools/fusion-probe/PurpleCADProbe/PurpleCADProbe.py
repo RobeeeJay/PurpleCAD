@@ -28,6 +28,13 @@ Version 8 writes which way each face's surface faces, beside the outward normal
 it already wrote: whether Fusion reverses the face against its surface
 (isParamReversed), and a plane's own normal.  Which way a face extrude goes
 may follow the surface rather than the outside of the body.
+
+Version 9 writes the end and side faces an extrude of body faces made, as
+"made" beside its entity.  Version 8 showed the surface doesn't decide which
+way such an extrude goes, and nothing else Fusion reports about it does either:
+a join on a chess board's base added nothing at 4 mm and went outward at
+8 mm, every recorded input otherwise the same.  Where the faces it made are
+says which way it went, and no faces at all that it changed nothing.
 """
 import base64
 import json
@@ -37,7 +44,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 8
+VERSION = 9
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -438,6 +445,31 @@ def canvas_image(canvas):
     )
 
 
+def first_faces(coll):
+    return {
+        "count": coll.count,
+        "items": [face(coll.item(i)) for i in range(min(coll.count, MAX_ITEMS))],
+    }
+
+
+def made_faces(e):
+    """The end and side faces an extrude of body faces made, else None."""
+    # Read with the marker just after the feature: a later one can take them.
+    if kind_of(e) != "ExtrudeFeature":
+        return None
+    profile = e.profile
+    if is_collection(profile):
+        first = profile.item(0) if profile.count else None
+    else:
+        first = profile
+    if first is None or kind_of(downcast(first)) != "BRepFace":
+        return None
+    out = {}
+    attempt(out, "endFaces", lambda: first_faces(e.endFaces))
+    attempt(out, "sideFaces", lambda: first_faces(e.sideFaces))
+    return out
+
+
 def timeline_entry(o, index):
     entry = {"index": index}
     for key in (
@@ -468,6 +500,9 @@ def timeline_entry(o, index):
         else:
             after = reflect(e, 0)
             entry["entity"] = after
+            attempt(entry, "made", lambda: made_faces(e))
+            if entry.get("made") is None:
+                entry.pop("made", None)
             before = reflect(roll(o, True), 0)
             # Only what differs: the inputs that exist solely before the
             # feature (edges it consumes, bodies it combines).

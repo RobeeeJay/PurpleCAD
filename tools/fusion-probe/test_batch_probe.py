@@ -84,6 +84,30 @@ class Refusing:
         raise RuntimeError("2 : InternalValidationError : status.isOk() && files")
 
 
+class Vec:
+    def __init__(self, *xyz):
+        self.xyz = xyz
+
+    def asArray(self):
+        return self.xyz
+
+
+def fake_face(surface="Plane", reversed_=False, normal=None, at=(0, 0, 0)):
+    geometry = types.SimpleNamespace(objectType="adsk::core::" + surface)
+    if normal:
+        geometry.normal = Vec(*normal)
+    return types.SimpleNamespace(
+        objectType="adsk::fusion::BRepFace",
+        geometry=geometry,
+        area=1.0,
+        centroid=Vec(*at),
+        pointOnFace=Vec(*at),
+        # The face's evaluator: its normal points out of the body.
+        evaluator=types.SimpleNamespace(getNormalAtPoint=lambda p: (True, Vec(0, 0, 1))),
+        isParamReversed=reversed_,
+    )
+
+
 class Doc:
     def __init__(self, data_file):
         self.dataFile = data_file
@@ -626,30 +650,6 @@ class BatchProbe(unittest.TestCase):
     def test_the_probe_writes_which_way_a_faces_surface_faces(self):
         probe = batch.load_probe()
 
-        class Vec:
-            def __init__(self, *xyz):
-                self.xyz = xyz
-
-            def asArray(self):
-                return self.xyz
-
-        def fake_face(surface, reversed_, normal=None):
-            geometry = types.SimpleNamespace(objectType="adsk::core::" + surface)
-            if normal:
-                geometry.normal = Vec(*normal)
-            return types.SimpleNamespace(
-                objectType="adsk::fusion::BRepFace",
-                geometry=geometry,
-                area=1.0,
-                centroid=Vec(0, 0, 0),
-                pointOnFace=Vec(0, 0, 0),
-                # The face's evaluator: its normal points out of the body.
-                evaluator=types.SimpleNamespace(
-                    getNormalAtPoint=lambda p: (True, Vec(0, 0, 1))
-                ),
-                isParamReversed=reversed_,
-            )
-
         # A face extrude on a chess board's base joined INTO the body in
         # Fusion; the outward normal alone can't say whether its positive
         # direction follows the surface instead.
@@ -663,6 +663,61 @@ class BatchProbe(unittest.TestCase):
         self.assertFalse(
             [k for k in out if k.startswith("surfaceNormal")], out
         )
+
+    def test_the_probe_writes_the_faces_an_extrude_of_body_faces_made(self):
+        probe = batch.load_probe()
+        rolled = []
+
+        class Item:
+            name, isSuppressed, isGroup, parentGroup = "Extrude30", False, False, None
+
+            def __init__(self, entity):
+                self.entity = entity
+
+            def rollTo(self, before):
+                rolled.append(before)
+                return True
+
+        def extrude(profile, end, side):
+            def faces(made):
+                # Records whether the marker was before the feature when read.
+                return property(lambda self: (reads.append(rolled[-1]), Coll(made))[1])
+
+            props = {
+                "profile": property(lambda self: profile),
+                "endFaces": faces(end),
+                "sideFaces": faces(side),
+            }
+            x = type("ExtrudeFeature", (), props)()
+            x.objectType = "adsk::fusion::ExtrudeFeature"
+            return x
+
+        # Nothing Fusion reports says which way a face extrude goes: a chess
+        # board join added nothing at 4 mm and went outward at 8 mm.  Where
+        # the faces it made are says.
+        reads = []
+        cap = fake_face(at=(0, 0, -1.3))
+        walls = [fake_face(at=(0, 0, -0.9)) for _ in range(30)]
+        entry = probe.timeline_entry(Item(extrude(fake_face(at=(0, 0, -0.5)), [cap], walls)), 0)
+        self.assertIn("made", entry, "no made faces; entry has {}".format(sorted(entry)))
+        made = entry["made"]
+        self.assertEqual(made["endFaces"]["count"], 1, made)
+        self.assertEqual(made["endFaces"]["items"][0]["point"], [0, 0, -1.3], made)
+        # Capped like other lists, with the count kept.
+        self.assertEqual(
+            (made["sideFaces"]["count"], len(made["sideFaces"]["items"])),
+            (30, probe.MAX_ITEMS),
+        )
+        # Read just after the feature: a later one can take them.
+        self.assertEqual(reads, [False, False], reads)
+
+        # An extrude of a sketch profile goes by its sketch: nothing written.
+        reads = []
+        sketch_profile = types.SimpleNamespace(objectType="adsk::fusion::Profile")
+        entry = probe.timeline_entry(Item(extrude(sketch_profile, [cap], walls)), 0)
+        self.assertNotIn("made", entry, entry)
+        self.assertNotIn("madeError", entry, entry)
+        self.assertEqual(reads, [], reads)
 
     def test_loads_the_probe_beside_it_in_the_repo(self):
         probe = batch.load_probe()
