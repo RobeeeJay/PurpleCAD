@@ -137,6 +137,49 @@ Val BooleanOp(Js& js) {
   return js.makeNumber(StoreShape(result));
 }
 
+// Whether offsetting `faces` is the same solid as sweeping each into a prism:
+// every face flat, and every face beside one that isn't itself moving a plane
+// square to it or a cylinder along its normal, so the side the offset would
+// extend or trim runs straight along the prism's wall.  Two moving faces that
+// meet need the offset to close the corner between them.  The prism is the
+// sturdier of the two: four pocket ceilings pulled down flush with a base's
+// bottom came back from BRepOffset as an invalid solid, and as prisms they
+// are filled and unified into one bottom face, as Fusion shows it.
+static bool PrismMatchesOffset(const TopoDS_Shape& shape,
+                               const std::vector<TopoDS_Face>& faces) {
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  auto moving = [&](const TopoDS_Shape& f) {
+    for (const auto& m : faces)
+      if (m.IsSame(f)) return true;
+    return false;
+  };
+  for (const auto& face : faces) {
+    BRepAdaptor_Surface s(face, false);
+    if (s.GetType() != GeomAbs_Plane) return false;
+    const gp_Dir n = s.Plane().Axis().Direction();
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+      const int k = edgeFaces.FindIndex(ex.Current());
+      if (k == 0) return false;
+      for (const auto& g : edgeFaces(k)) {
+        if (g.IsSame(face)) continue;
+        if (moving(g)) return false;
+        BRepAdaptor_Surface gs(TopoDS::Face(g), false);
+        if (gs.GetType() == GeomAbs_Plane) {
+          if (std::abs(gs.Plane().Axis().Direction().Dot(n)) > 1e-9)
+            return false;
+        } else if (gs.GetType() == GeomAbs_Cylinder) {
+          if (std::abs(gs.Cylinder().Axis().Direction().Dot(n)) < 1 - 1e-12)
+            return false;
+        } else {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 // pushPullFaces(id, subGeo, distance[, offset]) → newShapeId
 // Moves each selected planar face along its OUTWARD normal by `distance`
 // (signed: +pull grows the solid, -push shrinks it).  Each face is swept into
@@ -174,8 +217,8 @@ Val PushPullFaces(Js& js) {
   // between them; pulled, they overlap at every seam.  Offset them together
   // instead, so neighbouring faces are extended or trimmed to meet
   // (GeomAbs_Intersection), as a single face's prism does for its sides.
-  bool oneWay = !asOffset;
-  if (oneWay) {
+  bool oneWay = !asOffset || PrismMatchesOffset(shape, faces);
+  if (oneWay && !asOffset) {
     FaceNormal n0 = ComputeFaceNormal(faces[0]);
     // A stretched body's flat faces are planar B-splines (a per-axis scale is
     // a general transform), and sent to the offset they failed wherever a
@@ -205,10 +248,33 @@ Val PushPullFaces(Js& js) {
       TopoDS_Shape moved = offset.Shape();
       // Skin offset of a solid hands back a solid inside a compound, or a
       // shell; push/pull returns a solid like the prism path.
+      TopoDS_Shape solid;
       for (TopExp_Explorer ex(moved, TopAbs_SOLID); ex.More(); ex.Next()) {
-        moved = ex.Current();
+        solid = ex.Current();
         break;
       }
+      // A body with a hole through it comes back as a closed SHELL and no
+      // solid.  Stored as it was, it drew and measured like a solid, and every
+      // boolean after it refused it (BOPAlgo_AlertBOPNotAllowed: a shell can't
+      // be fused with a solid), so the step after it failed instead.
+      if (solid.IsNull()) {
+        for (TopExp_Explorer ex(moved, TopAbs_SHELL); ex.More(); ex.Next()) {
+          if (!BRep_Tool::IsClosed(ex.Current())) continue;
+          BRepBuilderAPI_MakeSolid mk(TopoDS::Shell(ex.Current()));
+          if (!mk.IsDone()) continue;
+          TopoDS_Solid made = mk.Solid();
+          BRepLib::OrientClosedSolid(made);
+          solid = made;
+          break;
+        }
+      }
+      if (solid.IsNull())
+        throw std::runtime_error("the offset didn't close into a solid");
+      moved = solid;
+      // An invalid result looks fine drawn and breaks every boolean after
+      // it, which then reads as that later step failing.
+      if (!BRepCheck_Analyzer(moved).IsValid())
+        throw std::runtime_error("the offset came out as a broken solid");
       return js.makeNumber(StoreShape(moved));
     } catch (const std::exception& e) {
       throw std::runtime_error(

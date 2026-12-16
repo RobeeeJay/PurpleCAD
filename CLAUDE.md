@@ -711,6 +711,20 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   thickness was refused as "too large" -- 0.2 mm on a 10 mm lid. `MakeShell`
   now hollows each solid on its own (`shell.test.js`). Any new op that hands a
   body to an OCC algorithm expecting a solid should unwrap it the same way.
+- **Offset Faces on a body with a hole through it came back a SHELL.**
+  `BRepOffset_MakeOffset` (skin) returns a closed shell and no solid for such
+  a body, and `PushPullFaces` stored whatever it got: it drew and measured
+  right, passes `BRepCheck_Analyzer`, and the next boolean refused it
+  (`BOPAlgo_AlertBOPNotAllowed`, a shell against a solid) -- so the failure
+  surfaced as a LATER join "producing nothing". A Fusion lid broke at its
+  first 0.2 mm side offset and every step on it after. The offset now makes
+  a solid of a closed shell, refuses an invalid one, and takes the push/pull
+  prism instead whenever every unmoved neighbour of every moved face is a
+  plane square to it or a cylinder along its normal (`PrismMatchesOffset`):
+  the same solid, sturdier (pocket ceilings pulled flush with a base's bottom
+  came back invalid from the offset) and unified, so the filled bottom is one
+  face as in Fusion (`pushPull.test.js`). To check an op's result is usable,
+  fuse it with a box far away: a volume or a closed mesh proves nothing.
 - **`MakeChamfer` / `MakeFillet` can say `IsDone()` and hand back a broken
   solid.** A bevel wider than the material it runs along -- 1 mm off both
   sides of a cog's 1.4 mm tooth tips, 0.6 mm off both rims of a 1.0 mm wall --

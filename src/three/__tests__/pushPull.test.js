@@ -17,8 +17,13 @@ vi.mock("../../store", () => {
   return { useStore };
 });
 
+import { createRequire } from "module";
 import { ensureOcc } from "../occ/init.js";
 import { pushPullFaces } from "../occClient.js";
+
+const addon = createRequire(import.meta.url)(
+  "../../../native/occ-addon/build/Release/occ_addon.node",
+);
 
 beforeAll(async () => {
   await ensureOcc();
@@ -352,3 +357,79 @@ function topWidth(positions) {
     }
   return hi - lo;
 }
+
+// Offset Faces results used to be stored however BRepOffset returned them.  On
+// a body with a hole through it that is a closed shell, not a solid: it drew
+// and measured right, and the next boolean refused it (a shell can't be fused
+// with a solid), so the failure showed up as a later join "producing
+// nothing".  A Fusion import's lid broke that way at its first offset.
+describe("an Offset Faces result is a solid later steps can build on", () => {
+  const takesBoolean = (id) =>
+    !!addon.booleanOp([id, addon.makeBox(50, 50, 50, 51, 51, 51)], "union");
+
+  it("comes back a solid from a body with a hole through it", () => {
+    // Slanted walls, so the leg's neighbours aren't square to it and the
+    // offset, not a prism, moves it.
+    const slab = () =>
+      addon.makeExtrude(
+        new Float64Array([-2, -2, 2, -2, 1.5, 2, -1.5, 2]),
+        [],
+        0,
+        0,
+        1,
+      );
+    const frame = addon.booleanOp(
+      [slab(), addon.makeBox(-0.5, -0.5, -1, 0.5, 0.5, 2)],
+      "difference",
+    );
+    const n = Math.hypot(4, 0.5);
+    const leg = {
+      faces: [{ nx: 4 / n, ny: 0.5 / n, nz: 0, cx: 1.75, cy: 0, cz: 0.5 }],
+    };
+    const moved = addon.pushPullFaces(frame, leg, -0.2, true);
+    expect(takesBoolean(moved), "a boolean takes the result").toBe(true);
+    // The same offset of the same slab without the hole, less the hole.
+    const want =
+      addon.shapeVolume(addon.pushPullFaces(slab(), leg, -0.2, true)) - 1;
+    const v = addon.shapeVolume(moved);
+    expect(Math.abs(v - want), `volume ${v}, want ${want}`).toBeLessThan(1e-9);
+  });
+
+  // Pocket ceilings offset down flush with the bottom.  BRepOffset left this
+  // plate's bottom in five faces, and on a Fusion import's base gave an
+  // invalid solid.  Each ceiling's neighbours are square to it, so the offset
+  // is the prism a pull makes, which fills the pockets and leaves the bottom
+  // one face, as Fusion has it -- the import's next step extrudes all of it.
+  it("fills pockets offset flush with the bottom, leaving one bottom face", () => {
+    let plate = addon.makeBox(-2, 0, -2, 2, 1, 2);
+    const at = [
+      [-1.2, -1.2],
+      [1.2, -1.2],
+      [-1.2, 1.2],
+      [1.2, 1.2],
+    ];
+    for (const [x, z] of at)
+      plate = addon.booleanOp(
+        [plate, addon.makeBox(x - 0.4, 0, z - 0.4, x + 0.4, 0.5, z + 0.4)],
+        "difference",
+      );
+    const ceilings = at.map(([x, z]) => ({
+      nx: 0,
+      ny: -1,
+      nz: 0,
+      cx: x,
+      cy: 0.5,
+      cz: z,
+    }));
+    const filled = addon.pushPullFaces(plate, { faces: ceilings }, 0.5, true);
+    const v = addon.shapeVolume(filled);
+    expect(Math.abs(v - 16), `volume ${v}`).toBeLessThan(1e-9);
+    expect(takesBoolean(filled), "a boolean takes the result").toBe(true);
+    const bottom = addon.faceOutline(
+      filled,
+      { faces: [{ nx: 0, ny: -1, nz: 0, cx: 0, cy: 0, cz: 0, onFace: true }] },
+      0.001,
+    );
+    expect(bottom?.loops.length, "loops round the bottom face").toBe(1);
+  });
+});
