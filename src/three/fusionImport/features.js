@@ -126,10 +126,11 @@ function extrudeDepth(f, sketchTransform, start) {
 // normal from where the extrude starts, 17 of them on faces whose surface
 // faces the other way (isParamReversed).  Made side faces say little: a join
 // merges them into walls already there.  One join on a chess board's base
-// went inward anyway, for no reason the dump shows.  The faces are found
-// again where Fusion says they are, on whichever body has them.  The steps
-// around a profile (start, extent, bodies) read as a sketch extrude's do,
-// about the plane of the first face.
+// went inward anyway: its direction is stored on the feature, where the API
+// can't read it (edited to 8 mm and back to 4 mm, it goes outward).  The
+// faces are found again where Fusion says they are, on whichever body has
+// them.  The steps around a profile (start, extent, bodies) read as a sketch
+// extrude's do, about the plane of the first face.
 function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
   const name = entry.name;
   const skip = (why) => {
