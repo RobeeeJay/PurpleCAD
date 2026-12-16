@@ -117,6 +117,39 @@ function extrudeDepth(f, sketchTransform, start) {
   return { reason: `it extends to a ${k}, not a distance or a face` };
 }
 
+// Which way a face extrude went in Fusion, from where its bodies gained or
+// lost material half its distance either side of its start (the probe's
+// `sides`, version 11): 1 the way its distance says along the outward normal,
+// -1 the other way, 0 when they don't say.  For each way, what an extrude
+// that way would leave at the two points is compared with what Fusion left.
+// A join into material already there adds nothing, so it fits whichever way
+// left the other point as it was.
+export function sideDirection(sides, op, distance, start) {
+  const held = (state) => Object.values(state ?? {}).includes("inside");
+  const votes = new Set();
+  for (const face of sides?.faces ?? []) {
+    // Each face is sampled from its own plane, level with the first to
+    // OFF_PLANE when it starts from a face.
+    const at = (t) => face.samples?.find((x) => Math.abs(x.t - t) < OFF_PLANE);
+    const given = at(start + distance / 2);
+    const other = at(start - distance / 2);
+    if (!given || !other) continue;
+    const states = [given, other].flatMap((x) => [x.before, x.after]);
+    if (
+      states.some((s) =>
+        Object.values(s ?? {}).some((v) => v !== "inside" && v !== "outside"),
+      )
+    )
+      continue;
+    const fits = (side, rest) =>
+      held(side.after) === (op !== "cut") &&
+      held(rest.after) === held(rest.before);
+    const [one, two] = [fits(given, other), fits(other, given)];
+    if (one !== two) votes.add(one ? 1 : -1);
+  }
+  return votes.size === 1 ? [...votes][0] : 0;
+}
+
 // An extrude of flat faces of bodies, as the Extrude tool extrudes a picked
 // face: the face's own outline, read from the body PurpleCAD built, is the
 // profile, and the extrude goes along the face's outward normal -- Fusion's
@@ -127,8 +160,9 @@ function extrudeDepth(f, sketchTransform, start) {
 // faces the other way (isParamReversed).  Made side faces say little: a join
 // merges them into walls already there.  One join on a chess board's base
 // went inward anyway: its direction is stored on the feature, where the API
-// can't read it (edited to 8 mm and back to 4 mm, it goes outward).  The
-// faces are found again where Fusion says they are, on whichever body has
+// can't read it (edited to 8 mm and back to 4 mm, it goes outward), so where
+// the probe measured which way an extrude went (sideDirection), that wins.
+// The faces are found again where Fusion says they are, on whichever body has
 // them.  The steps around a profile (start, extent, bodies) read as a sketch
 // extrude's do, about the plane of the first face.
 function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
@@ -154,8 +188,19 @@ function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
   const plane = [0, 0, n[0], p[0], 0, 0, n[1], p[1], 0, 0, n[2], p[2]];
   const start = startOffset(f, plane);
   if (start.reason) return skip(start.reason);
-  const depth = extrudeDepth(f, plane, start.value);
+  let depth = extrudeDepth(f, plane, start.value);
   if (depth.reason) return skip(depth.reason);
+  if (
+    kind(f.extentOne?.type) === "DistanceExtentDefinition" &&
+    sideDirection(entry.sides, op, f.extentOne.distance.value, start.value) < 0
+  ) {
+    const n = Number(depth.formula);
+    const formula = Number.isFinite(n) ? String(-n) : `-(${depth.formula})`;
+    depth = { ...depth, formula };
+    report.push(
+      `${name}: built the other way from its distance, which is the way Fusion built it`,
+    );
+  }
   // Measured from each face's own plane, a start or an end at another face
   // is only one distance when the faces are level.
   const level = faces.every(

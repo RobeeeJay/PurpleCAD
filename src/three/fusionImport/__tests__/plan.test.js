@@ -217,6 +217,121 @@ describe("planFromProbe", () => {
       expect(plan.report).toContain(line);
   });
 
+  // Which way a face extrude goes can be stored on the feature, where the API
+  // can't read it: the chess board join that goes into its base goes outward
+  // once its distance is edited.  Version 11 of the probe measures it, by
+  // where the bodies gained or lost material either side of the start, and
+  // that wins over the outward rule.
+  it("builds a face extrude the way the probe measured Fusion built it", () => {
+    const probe = read("fusion-block-probe.json");
+    const block = planFromProbe(probe).steps.at(-1).bodyName;
+    const face = (z, normal) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      area: 4,
+      point: [0, 0, z],
+      normal,
+    });
+    const up = face(1, [0, 0, 1]);
+    const at = (t, before, after) => ({
+      t,
+      before: { [block]: before },
+      after: { [block]: after },
+    });
+    const extrude = (name, operation, expression, value, samples, start) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation,
+        extentOne: {
+          type: "adsk::fusion::DistanceExtentDefinition",
+          distance: { expression, value },
+        },
+        ...(start && { startExtent: start }),
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: block }] },
+        participantBodies: [{ type: "adsk::fusion::BRepBody", name: block }],
+      },
+      inputs: { profile: { items: [up] } },
+      ...(samples && {
+        sides: {
+          bodies: [block],
+          faces: [{ point: up.point, normal: up.normal, samples }],
+        },
+      }),
+    });
+    // The cable guard's cut starts from the bottom face, 1 below the top.
+    const fromBottom = {
+      type: "adsk::fusion::FromEntityStartDefinition",
+      entity: face(0, [0, 0, -1]),
+      offset: { value: 0 },
+    };
+    probe.timeline.push(
+      extrude("Inward", 0, "2 mm", 0.2, [
+        at(0.1, "outside", "outside"),
+        at(-0.1, "outside", "inside"),
+      ]),
+      extrude("Outward", 0, "2 mm", 0.2, [
+        at(0.1, "outside", "inside"),
+        at(-0.1, "outside", "outside"),
+      ]),
+      // Into material already there it adds nothing, as it doesn't here.
+      extrude("Nothing", 0, "2 mm", 0.2, [
+        at(0.1, "outside", "outside"),
+        at(-0.1, "inside", "inside"),
+      ]),
+      extrude("Unsure", 0, "2 mm", 0.2, [
+        at(0.1, "outside", "outside"),
+        at(-0.1, "on", "inside"),
+      ]),
+      extrude("Unmeasured", 0, "2 mm", 0.2),
+      extrude(
+        "Up",
+        1,
+        "0.5 mm",
+        0.05,
+        [at(-0.975, "inside", "outside"), at(-1.025, "outside", "outside")],
+        fromBottom,
+      ),
+      extrude(
+        "Down",
+        1,
+        "0.5 mm",
+        0.05,
+        [at(-0.975, "inside", "inside"), at(-1.025, "inside", "outside")],
+        fromBottom,
+      ),
+    );
+    const plan = planFromProbe(probe);
+    const depth = (n) => plan.steps.find((s) => s.name === n)?.depth;
+    const got = Object.fromEntries(
+      [
+        "Inward",
+        "Outward",
+        "Nothing",
+        "Unsure",
+        "Unmeasured",
+        "Up",
+        "Down",
+      ].map((n) => [n, depth(n)]),
+    );
+    expect(got).toEqual({
+      Inward: "-2",
+      Outward: "2",
+      Nothing: "-2",
+      Unsure: "2",
+      Unmeasured: "2",
+      Up: "0.5",
+      Down: "-0.5",
+    });
+    const flipped = plan.report.filter((l) => l.includes("the other way"));
+    expect(flipped).toEqual(
+      ["Inward", "Nothing", "Down"].map(
+        (n) =>
+          `${n}: built the other way from its distance, which is the way Fusion built it`,
+      ),
+    );
+  });
+
   // Combine's target and tools are read with the timeline rolled back, so
   // they are in `inputs`.  A tool that isn't kept is gone in Fusion, so a
   // later step that names it must not find it.
