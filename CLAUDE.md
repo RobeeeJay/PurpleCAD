@@ -1619,8 +1619,17 @@ sources are picked) that reuses the creation UI.
   `MAX_ENUMERATED_CYCLES` (128) the finder now returns the arrangement's faces
   instead (`arrangementFaces`: half-edge tracing, linear); below it the output
   is unchanged, because saved extrudes are matched against it, unions
-  included. Region finding runs on EVERY sketch change, so anything slow here
-  is paid per nudge. Past the limit, a region that is SEVERAL faces together
+  included. The same goes for a search that runs out of its step budget: it
+  used to keep the cycles found so far, and depth first those can be almost
+  none -- four nested rectangles crossed by four lines closed two of 37
+  regions, and a Fusion import's two extrudes on that sketch found no
+  profile. Region finding runs on EVERY sketch change, so anything slow here
+  is paid per nudge, and a recalc asks again for every prism built on a
+  sketch, frozen copies included: that import spent 91% of its time (860
+  searches of 100 ms in 13 steps) re-finding one sketch's regions. Results
+  are now cached by CONTENT (`loopCache.js`: the shapes' JSON, so an
+  in-place edit is searched again; copies handed out, so a caller can't
+  change the next answer). Past the limit, a region that is SEVERAL faces together
   is no region at all; a profile that needs one (a Fusion loft section of
   five profiles in a 31-shape sketch) records the shapes bounding its faces
   (`withinShapes`) and `extrudeWithLivePolygon` re-finds it among those alone

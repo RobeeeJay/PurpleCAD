@@ -26,6 +26,7 @@ import {
 } from "./polygonUtil.js";
 import { cogShapeLoops } from "../cogGeometry.js";
 import { appendSamples, arrangementFaces } from "./arrangementFaces.js";
+import { cachedLoops } from "./loopCache.js";
 import { MM_PER_UNIT } from "./dimensions.js";
 
 export {
@@ -49,11 +50,13 @@ export {
 const MAX_ENUMERATED_CYCLES = 128;
 const MAX_CYCLE_EDGES = 2000;
 
-export function findClosedLoopsWithShapes(
+export const findClosedLoopsWithShapes = (
   shapes,
   curveSegments = 32,
   precision = null,
-) {
+) => cachedLoops(searchLoops, shapes, curveSegments, precision);
+
+function searchLoops(shapes, curveSegments, precision) {
   const EPS = 1e-4;
 
   // ── Filter solid shapes ───────────────────────────────────────────────

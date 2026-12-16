@@ -1530,6 +1530,32 @@ describe("a sketch the cycle search can't finish still has every region", () => 
   });
 });
 
+// Region finding is cached: on a dense sketch every recalculation asked for
+// the same sketch's regions once per prism built on it, frozen copies
+// included, and an import spent 91% of its time there.  The cache answers by
+// CONTENT, so a sketch edited in place is searched again, and hands out
+// copies, so a caller reordering a polygon can't change the next answer.
+describe("region finding answers a sketch it has seen without searching again", () => {
+  it("gives an edited sketch its new regions, and keeps its answers intact", () => {
+    const shapes = squareLines();
+    const first = findClosedLoopsWithShapes(shapes);
+    const kept = JSON.stringify(first);
+    first[0].polygon.reverse();
+    first[0].polygon.push({ x: 99, y: 99 });
+    expect(JSON.stringify(findClosedLoopsWithShapes(shapes))).toBe(kept);
+    // The same array, its square widened in place.
+    shapes[0].x2 = 6;
+    shapes[1].x1 = 6;
+    shapes[1].x2 = 6;
+    shapes[2].x1 = 6;
+    const wider = findClosedLoopsWithShapes(shapes);
+    expect(polyArea(wider[0].polygon), "area after widening").toBeCloseTo(
+      24,
+      9,
+    );
+  });
+});
+
 // The cycle search used to stop at 25 edges, so a longer outline was never a
 // region: a 30-sided polygon, or a profile whose curve is a chain of beziers
 // (a Fusion spline imports as 14 of them), had nothing to extrude.
