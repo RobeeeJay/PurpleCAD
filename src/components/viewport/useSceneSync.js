@@ -25,6 +25,7 @@ import {
   updateSketchPlaneVisibility,
 } from "../../three/objectMaterials.js";
 import { reconcileSelectionHighlight } from "../../three/selectionHighlights.js";
+import { hiddenByComponents, soloShows } from "../../three/componentMotion.js";
 import {
   CROSS_SECTION_PLANE,
   updateCrossSectionPlane,
@@ -99,6 +100,15 @@ export function useSceneSync({
   const defaultMaterial = useStore((s) => s.defaultMaterial);
   const materialDialogTarget = useStore((s) => s.materialDialogTarget);
   const soloItemId = useStore((s) => s.soloItemId);
+  const folders = useStore((s) => s.folders);
+  // What the components' eyes and Solo hide, as a string so the effects below
+  // rerun only when that changes, not on every expand or rename.
+  const componentView = useStore((s) =>
+    [
+      [...hiddenByComponents(s.items, s.folders)].join(),
+      [...(soloShows(s.soloItemId, s.items, s.folders) ?? [])].join(),
+    ].join("|"),
+  );
   const stressResult = useStore((s) => s.stressResult);
   const optimisePreview = useStore((s) => s.optimisePreview);
   const optimiseTool = useStore((s) => s.optimiseTool);
@@ -355,14 +365,23 @@ export function useSceneSync({
       itemsRef,
       selectedIdsRef.current,
       useStore.getState().soloItemId,
+      useStore.getState().folders,
     );
     // Variables drive extrude depth and dimension distances via formula
     // resolution; re-run when they change so geometry/labels reflect the
     // new values.  soloItemId is here (not in the render-mode effect) because
     // toggling solo needs the FULL rebuild: fresh meshes restore visible=true,
     // applyRenderMode reapplies materials, then finalizeVisibility applies or
-    // releases the solo override.
-  }, [items, printPrecision, variables, defaultMaterial, soloItemId]); // eslint-disable-line react-hooks/exhaustive-deps
+    // releases the solo override.  A component's eye likewise: a member
+    // revealed at 25% while selected must come back opaque.
+  }, [
+    items,
+    printPrecision,
+    variables,
+    defaultMaterial,
+    soloItemId,
+    componentView,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Stress field: painted over the built meshes rather than built into them,
   // and dropped the moment the body it was solved for is rebuilt -- the
@@ -381,16 +400,17 @@ export function useSceneSync({
       });
   }, [stressResult, optimisePreview, optimiseTool, items, renderMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // End solo if the soloed item is gone (deleted, or the timeline moved past
-  // it), restoring the saved view so the user isn't left staring at a blank
-  // scene with no button to toggle off.
+  // End solo if the soloed item or component is gone (deleted, or the
+  // timeline moved past it), restoring the saved view so the user isn't left
+  // staring at a blank scene with no button to toggle off.
   useEffect(() => {
     if (soloItemId == null) return;
     if (items.some((i) => i.id === soloItemId)) return;
+    if (folders.some((f) => f.id === soloItemId)) return;
     const st = useStore.getState();
     if (st.soloView) st._cameraControls?.restoreView?.(st.soloView);
     st.clearItemSolo();
-  }, [items, soloItemId]);
+  }, [items, folders, soloItemId]);
 
   // Keep the sketch selection overlays glued to the committed geometry after an
   // external shapes change (e.g. undoing a move), so they don't linger at the
@@ -646,6 +666,7 @@ export function useSceneSync({
       itemsRef,
       selectedIds,
       useStore.getState().soloItemId,
+      useStore.getState().folders,
     );
   }, [
     hoveredId,
@@ -683,6 +704,7 @@ export function useSceneSync({
       itemsRef,
       selectedIdsRef.current,
       useStore.getState().soloItemId,
+      useStore.getState().folders,
     );
     const isSmooth = renderMode === "smooth";
     if (allSketchGroupRef.current)
@@ -789,7 +811,14 @@ export function useSceneSync({
     return () => {
       cancelled = true;
     };
-  }, [pathTraceView, items, variables, defaultMaterial, soloItemId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [
+    pathTraceView,
+    items,
+    variables,
+    defaultMaterial,
+    soloItemId,
+    componentView,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Stop the path tracer's render loop if the viewport unmounts mid-render.
   useEffect(

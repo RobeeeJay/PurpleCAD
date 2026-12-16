@@ -99,3 +99,83 @@ describe("finalizeVisibility (solo)", () => {
     expect(meshes[2].visible).toBe(true);
   });
 });
+
+// A component's eye and Solo act on the meshes of everything inside it, at
+// any depth, and never on the items' own `visible`: a body a boolean consumed
+// stays hidden when its component is soloed or shown again.
+describe("finalizeVisibility (components)", () => {
+  const setup = () => {
+    const meshes = {};
+    for (const id of [1, 2, 3, 4, 5]) {
+      meshes[id] = mkMesh(id);
+      meshes[id].visible = id !== 3;
+    }
+    return {
+      objectsRef: { current: meshes },
+      itemsRef: {
+        current: [
+          { id: 1, visible: true, type: "csg", parentId: "folder-1" },
+          // A sketch inside a body inside the component.
+          { id: 2, visible: true, type: "sketch", parentId: 1 },
+          // Consumed by a boolean: hidden itself.
+          { id: 3, visible: false, type: "csg", parentId: "folder-1" },
+          { id: 4, visible: true, type: "csg", parentId: "folder-2" },
+          { id: 5, visible: true, type: "csg", parentId: null },
+        ],
+      },
+      meshes,
+    };
+  };
+  const folders = (hidden1, hidden2) => [
+    { id: "folder-1", parentId: null, hidden: hidden1 },
+    { id: "folder-2", parentId: "folder-1", hidden: hidden2 },
+  ];
+  const shown = (meshes) =>
+    Object.values(meshes)
+      .filter((m) => m.visible)
+      .map((m) => m.userData.itemId);
+
+  it("hides everything inside a hidden component, nested components too", () => {
+    const { objectsRef, itemsRef, meshes } = setup();
+    finalizeVisibility(objectsRef, itemsRef, [], null, folders(true, false));
+    expect(shown(meshes)).toEqual([5]);
+    expect(itemsRef.current.map((i) => i.visible)).toEqual([
+      true,
+      true,
+      false,
+      true,
+      true,
+    ]);
+  });
+
+  it("reveals a selected body of a hidden component at 25%, as a hidden one", () => {
+    const { objectsRef, itemsRef, meshes } = setup();
+    finalizeVisibility(objectsRef, itemsRef, [4], null, folders(true, false));
+    expect(shown(meshes)).toEqual([4, 5]);
+    expect(meshes[4].material.opacity).toBe(0.25);
+  });
+
+  it("solos a component's shown members, even when it is hidden itself", () => {
+    const { objectsRef, itemsRef, meshes } = setup();
+    finalizeVisibility(
+      objectsRef,
+      itemsRef,
+      [],
+      "folder-1",
+      folders(true, false),
+    );
+    expect(shown(meshes)).toEqual([1, 2, 4]);
+  });
+
+  it("leaves out a hidden component inside a soloed one", () => {
+    const { objectsRef, itemsRef, meshes } = setup();
+    finalizeVisibility(
+      objectsRef,
+      itemsRef,
+      [],
+      "folder-1",
+      folders(false, true),
+    );
+    expect(shown(meshes)).toEqual([1, 2]);
+  });
+});

@@ -72,6 +72,8 @@ export function attachSceneQueries({
           [0, 1, 2].map((c) => attr.array[i * 3 + c].toFixed(3)).join(","),
         );
     return {
+      // Whether the view draws it at all (hidden, solo, a hidden component).
+      visible: mesh.visible,
       hasVertexColors: !!attr && !!mesh.material?.vertexColors,
       colorCount: attr?.count ?? 0,
       distinctColors: seen.size,

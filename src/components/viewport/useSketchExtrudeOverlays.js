@@ -14,6 +14,7 @@ import {
 import { buildSketchUnderlayGroup } from "../../three/sceneObjects/sketchUnderlay.js";
 import { requestRender } from "../../three/cameraControls/animateLoop.js";
 import { resolveItemDepth } from "../../three/geometryParams.js";
+import { hiddenByComponents } from "../../three/componentMotion.js";
 
 export function useSketchExtrudeOverlays({
   sceneRef,
@@ -35,6 +36,9 @@ export function useSketchExtrudeOverlays({
   printPrecision,
   activeSketchTool,
 }) {
+  const componentHidden = useStore((s) =>
+    [...hiddenByComponents(s.items, s.folders)].join(),
+  );
   // The Emboss tool reuses the extrude-select fills to pick sketch geometry.
   const embossGeomPicking = useStore(
     (s) => s.embossTool?.picking === "geometry",
@@ -155,8 +159,10 @@ export function useSketchExtrudeOverlays({
       allSketchGroupRef.current = null;
     }
     if (sketchMode) return;
+    // A hidden component's sketches go with it.
+    const away = hiddenByComponents(items, useStore.getState().folders);
     const group = buildAllSketchShapesGroup(
-      items,
+      items.filter((i) => !away.has(i.id)),
       objectsRef,
       rendererRef.current,
     );
@@ -166,7 +172,7 @@ export function useSketchExtrudeOverlays({
       scene.add(group);
       allSketchGroupRef.current = group;
     }
-  }, [items, sketchMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [items, sketchMode, componentHidden]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Extrude profile selection fills ──────────────────────────────────────
 

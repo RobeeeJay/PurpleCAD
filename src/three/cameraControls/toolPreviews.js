@@ -572,15 +572,19 @@ export function createToolPreviews({
       up: cameraRef.current.up.clone(),
     };
   };
-  // Tween the camera to frame a single object (its world bounding box), keeping
-  // the current view direction.  Used by Solo so the soloed object fills the
-  // view.
-  controls.frameObject = (itemId) => {
-    const mesh = objectsRef.current?.[itemId];
+  // Tween the camera to frame an object, or several (a component's), by
+  // their world bounding box, keeping the current view direction.  Used by
+  // Solo so what it shows fills the view.
+  controls.frameObject = (itemIds) => {
     const camera = cameraRef.current;
-    if (!mesh || !camera) return;
-    mesh.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(mesh);
+    if (!camera) return;
+    const box = new THREE.Box3();
+    for (const id of [itemIds].flat()) {
+      const mesh = objectsRef.current?.[id];
+      if (!mesh) continue;
+      mesh.updateMatrixWorld(true);
+      box.expandByObject(mesh);
+    }
     if (box.isEmpty()) return;
     const center = box.getCenter(new THREE.Vector3());
     const radius = Math.max(

@@ -1,5 +1,5 @@
 // A component's motion: the pure maths behind the motion dialog and the
-// animation.  A component turns about an axis (rotation) or slides along one
+// animation, and which items a component's eye and Solo hide and show.  A component turns about an axis (rotation) or slides along one
 // (axis), swinging back and forth between its negative and positive extents,
 // starting from its rest pose and moving positive first.  All positions are
 // world space, in scene units; angles are degrees and distances mm, as the
@@ -191,4 +191,51 @@ export function componentMembers(items, folders, folderId) {
     return false;
   };
   return items.filter((i) => inside(i.id)).map((i) => i.id);
+}
+
+// Every item inside a hidden component.  The component's eye hides them
+// without touching their own visibility, as Fusion's component bulb does, so
+// showing it again brings back exactly what showed before -- and leaves a
+// body a boolean consumed hidden.
+export function hiddenByComponents(items, folders) {
+  const hidden = new Set();
+  for (const f of folders)
+    if (f.hidden)
+      for (const id of componentMembers(items, folders, f.id)) hidden.add(id);
+  return hidden;
+}
+
+// The items a Solo shows: the one item, even if hidden; or what a component
+// shows -- its members, less those hidden themselves or by a hidden
+// component inside it.
+export function soloShows(soloId, items, folders) {
+  if (soloId == null) return null;
+  if (!folders.some((f) => f.id === soloId)) return new Set([soloId]);
+  const inside = new Set(componentMembers(items, folders, soloId));
+  // Only components inside it count: a hidden one around it doesn't.
+  const parentOf = new Map(folders.map((f) => [f.id, f.parentId ?? null]));
+  const within = (id) => {
+    const seen = new Set();
+    for (
+      let p = parentOf.get(id);
+      p != null && !seen.has(p);
+      p = parentOf.get(p)
+    ) {
+      if (p === soloId) return true;
+      seen.add(p);
+    }
+    return false;
+  };
+  const hiddenWithin = hiddenByComponents(
+    items,
+    folders.map((f) => (within(f.id) ? f : { ...f, hidden: false })),
+  );
+  return new Set(
+    items
+      .filter(
+        (i) =>
+          inside.has(i.id) && i.visible !== false && !hiddenWithin.has(i.id),
+      )
+      .map((i) => i.id),
+  );
 }
