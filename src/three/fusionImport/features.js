@@ -123,9 +123,16 @@ function extrudeDepth(f, sketchTransform, start) {
 // -1 the other way, 0 when they don't say.  For each way, what an extrude
 // that way would leave at the two points is compared with what Fusion left.
 // A join into material already there adds nothing, so it fits whichever way
-// left the other point as it was.
-export function sideDirection(sides, op, distance, start) {
-  const held = (state) => Object.values(state ?? {}).includes("inside");
+// left the other point as it was.  Only the bodies it worked on count: a
+// cut through a face of a body it leaves alone (LCR Meter's and Enclosure's
+// cuts through a model of the part the case fits round) leaves that body as
+// it was whichever way it went, which reads as "not this way".
+export function sideDirection(sides, op, distance, start, participants = []) {
+  const counted = (state) =>
+    Object.entries(state ?? {})
+      .filter(([b]) => !participants.length || participants.includes(b))
+      .map(([, v]) => v);
+  const held = (state) => counted(state).includes("inside");
   const votes = new Set();
   for (const face of sides?.faces ?? []) {
     // Each face is sampled from its own plane, level with the first to
@@ -137,7 +144,7 @@ export function sideDirection(sides, op, distance, start) {
     const states = [given, other].flatMap((x) => [x.before, x.after]);
     if (
       states.some((s) =>
-        Object.values(s ?? {}).some((v) => v !== "inside" && v !== "outside"),
+        counted(s).some((v) => v !== "inside" && v !== "outside"),
       )
     )
       continue;
@@ -190,9 +197,20 @@ function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
   if (start.reason) return skip(start.reason);
   let depth = extrudeDepth(f, plane, start.value);
   if (depth.reason) return skip(depth.reason);
+  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
+  const participants = Array.isArray(f.participantBodies)
+    ? f.participantBodies.map((b) => b.name).filter(Boolean)
+    : [];
+  const targets = participants.length ? participants : bodyNames;
   if (
     kind(f.extentOne?.type) === "DistanceExtentDefinition" &&
-    sideDirection(entry.sides, op, f.extentOne.distance.value, start.value) < 0
+    sideDirection(
+      entry.sides,
+      op,
+      f.extentOne.distance.value,
+      start.value,
+      participants,
+    ) < 0
   ) {
     const n = Number(depth.formula);
     const formula = Number.isFinite(n) ? String(-n) : `-(${depth.formula})`;
@@ -217,11 +235,6 @@ function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
   const endsAtFace = kind(f.extentOne?.type) === "ToEntityExtentDefinition";
   if (!level && (startsAtFace || endsAtFace))
     return skip("its faces are at different heights and it runs to a face");
-  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
-  const participants = Array.isArray(f.participantBodies)
-    ? f.participantBodies.map((b) => b.name).filter(Boolean)
-    : [];
-  const targets = participants.length ? participants : bodyNames;
   if (op !== "new") {
     const missing = targets.filter((b) => !bodies.has(b));
     if (!targets.length || missing.length)

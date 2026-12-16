@@ -300,6 +300,20 @@ describe("planFromProbe", () => {
         [at(-0.975, "inside", "inside"), at(-1.025, "inside", "outside")],
         fromBottom,
       ),
+      // A cut through a face of a body it leaves alone (a model of the part
+      // a case fits round) leaves that body as it was, whichever way it went.
+      extrude("Bystander", 1, "-2 mm", -0.2, [
+        {
+          t: 0.1,
+          before: { [block]: "outside", Meter: "outside" },
+          after: { [block]: "outside", Meter: "outside" },
+        },
+        {
+          t: -0.1,
+          before: { [block]: "outside", Meter: "inside" },
+          after: { [block]: "outside", Meter: "inside" },
+        },
+      ]),
     );
     const plan = planFromProbe(probe);
     const depth = (n) => plan.steps.find((s) => s.name === n)?.depth;
@@ -312,6 +326,7 @@ describe("planFromProbe", () => {
         "Unmeasured",
         "Up",
         "Down",
+        "Bystander",
       ].map((n) => [n, depth(n)]),
     );
     expect(got).toEqual({
@@ -322,6 +337,7 @@ describe("planFromProbe", () => {
       Unmeasured: "2",
       Up: "0.5",
       Down: "-0.5",
+      Bystander: "-2",
     });
     const flipped = plan.report.filter((l) => l.includes("the other way"));
     expect(flipped).toEqual(
