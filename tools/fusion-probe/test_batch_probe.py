@@ -31,6 +31,7 @@ def install_adsk():
     core.MessageBoxButtonTypes = types.SimpleNamespace(YesNoCancelButtonType=3)
     core.MessageBoxIconTypes = types.SimpleNamespace(QuestionIconType=1)
     core.Application = types.SimpleNamespace(get=lambda: core.app)
+    core.Point3D = types.SimpleNamespace(create=lambda *xyz: Vec(*xyz))
     fusion.Design = types.SimpleNamespace(cast=lambda x: x)
     fusion.DesignTypes = types.SimpleNamespace(ParametricDesignType=1)
     adsk.core, adsk.fusion = core, fusion
@@ -735,6 +736,123 @@ class BatchProbe(unittest.TestCase):
         self.assertNotIn("made", entry, entry)
         self.assertNotIn("madeError", entry, entry)
         self.assertEqual(reads, [], reads)
+
+    def test_the_probe_writes_where_material_came_or_went_beside_a_face_extrude(self):
+        probe = batch.load_probe()
+        rolled = []
+
+        class Item:
+            name, isSuppressed, isGroup, parentGroup = "Extrude30", False, False, None
+
+            def __init__(self, entity):
+                self.entity = entity
+
+            def rollTo(self, before):
+                rolled.append(before)
+                return True
+
+        class Body:
+            # Holds the points `held(z, rolled_before)` says, and records
+            # where the marker was each time it was asked.
+            def __init__(self, name, held):
+                self.name, self.held = name, held
+                self.objectType = "adsk::fusion::BRepBody"
+
+            def pointContainment(self, pt):
+                asked.append((self.name, rolled[-1]))
+                return 0 if self.held(pt.xyz[2], rolled[-1]) else 2
+
+        def extrude(face, distance, start, bodies, participants=()):
+            names = {b.name: b for b in bodies}
+            component = types.SimpleNamespace(
+                bRepBodies=types.SimpleNamespace(itemByName=lambda n: names.get(n))
+            )
+            return types.SimpleNamespace(
+                objectType="adsk::fusion::ExtrudeFeature",
+                profile=face,
+                extentOne=types.SimpleNamespace(
+                    objectType="adsk::fusion::DistanceExtentDefinition",
+                    distance=types.SimpleNamespace(value=distance),
+                ),
+                startExtent=start,
+                participantBodies=[names[n] for n in participants],
+                parentComponent=component,
+                bodies=Coll([b for b in bodies if b.name not in participants]),
+            )
+
+        plane_start = types.SimpleNamespace(
+            objectType="adsk::fusion::ProfilePlaneStartDefinition"
+        )
+
+        # The chess board join: 4 mm on the base's bottom face (outward
+        # normal down), which went INTO a pocket the base had above it,
+        # because of a direction stored on the feature that the API can't
+        # read.  Where the base gained material says so.
+        bottom = fake_face(at=(0, 0, -0.5))
+        bottom.evaluator = types.SimpleNamespace(
+            getNormalAtPoint=lambda p: (True, Vec(0, 0, -1))
+        )
+        base = Body("Base", lambda z, before: not before and -0.5 < z < -0.1)
+        asked = []
+        entry = probe.timeline_entry(
+            Item(extrude(bottom, 0.4, plane_start, [base])), 0
+        )
+        self.assertIn("sides", entry, "no sides; entry has {}".format(sorted(entry)))
+        face = entry["sides"]["faces"][0]
+        got = [
+            (round(x["t"], 9), x["before"], x["after"]) for x in face["samples"]
+        ]
+        self.assertEqual(
+            got,
+            [
+                (0.2, {"Base": "outside"}, {"Base": "outside"}),
+                (-0.2, {"Base": "outside"}, {"Base": "inside"}),
+            ],
+            entry["sides"],
+        )
+        self.assertEqual((face["point"], face["normal"]), ([0, 0, -0.5], [0, 0, -1]))
+        # Asked with the marker before the feature, then after it.
+        self.assertEqual(
+            asked, [("Base", True), ("Base", True), ("Base", False), ("Base", False)]
+        )
+
+        # A cut starting from another face is measured from that face, as
+        # the importer measures it: the cable guard's profile is the top at
+        # z 0.15 and its 0.5 mm cut runs up from the bottom at z 0.
+        top = fake_face(at=(0, 0, 0.15))
+        from_bottom = types.SimpleNamespace(
+            objectType="adsk::fusion::FromEntityStartDefinition",
+            entity=fake_face(at=(0, 0, 0)),
+            offset=types.SimpleNamespace(value=0.0),
+        )
+        guard = Body("Body1", lambda z, before: 0 <= z <= 0.15 and (before or z > 0.05))
+        tool = Body("Tool", lambda z, before: False)
+        asked = []
+        entry = probe.timeline_entry(
+            Item(extrude(top, 0.05, from_bottom, [guard, tool], participants=["Tool"])), 0
+        )
+        self.assertIn("sides", entry, "no sides; entry has {}".format(sorted(entry)))
+        self.assertEqual(entry["sides"]["bodies"], ["Body1", "Tool"], entry["sides"])
+        got = [
+            (round(x["t"], 9), x["before"]["Body1"], x["after"]["Body1"])
+            for x in entry["sides"]["faces"][0]["samples"]
+        ]
+        self.assertEqual(
+            got, [(-0.125, "inside", "outside"), (-0.175, "outside", "outside")], got
+        )
+
+        # Sketch profiles, and a distance that isn't one, get nothing.
+        asked = []
+        sketch_profile = types.SimpleNamespace(objectType="adsk::fusion::Profile")
+        entry = probe.timeline_entry(
+            Item(extrude(sketch_profile, 0.4, plane_start, [base])), 0
+        )
+        self.assertFalse([k for k in entry if k.startswith("sides")], entry)
+        to_face = extrude(bottom, 0.4, plane_start, [base])
+        to_face.extentOne.objectType = "adsk::fusion::ToEntityExtentDefinition"
+        entry = probe.timeline_entry(Item(to_face), 0)
+        self.assertFalse([k for k in entry if k.startswith("sides")], entry)
+        self.assertEqual(asked, [], asked)
 
     def test_loads_the_probe_beside_it_in_the_repo(self):
         probe = batch.load_probe()
