@@ -26,6 +26,7 @@ import {
 } from "./polygonUtil.js";
 import { cogShapeLoops } from "../cogGeometry.js";
 import { appendSamples, arrangementFaces } from "./arrangementFaces.js";
+import { cachedLoops } from "./loopCache.js";
 import { MM_PER_UNIT } from "./dimensions.js";
 
 export {
@@ -49,11 +50,13 @@ export {
 const MAX_ENUMERATED_CYCLES = 128;
 const MAX_CYCLE_EDGES = 2000;
 
-export function findClosedLoopsWithShapes(
+export const findClosedLoopsWithShapes = (
   shapes,
   curveSegments = 32,
   precision = null,
-) {
+) => cachedLoops(searchLoops, shapes, curveSegments, precision);
+
+function searchLoops(shapes, curveSegments, precision) {
   const EPS = 1e-4;
 
   // ── Filter solid shapes ───────────────────────────────────────────────
@@ -508,7 +511,11 @@ export function findClosedLoopsWithShapes(
   // Enumerating every cycle is exponential in the graph's branching, so a dense
   // intersection graph (e.g. a projected body's wireframe with many crossing
   // edges) would otherwise freeze the app.  Bound the total exploration: when
-  // the budget runs out we keep the regions found so far rather than hang.
+  // the budget runs out, take the arrangement's faces, as for too many cycles
+  // below.  It used to keep the cycles found so far, but depth first those are
+  // few: a sketch of four nested rectangles crossed by four lines (54 nodes)
+  // spent the whole budget on long paths from the first node and closed two
+  // cycles, so 35 of its 37 regions were missing.
   const cycles = [];
   let dfsBudget = 150000;
   // Enumerating every cycle also returns every UNION of adjacent regions, so
@@ -525,14 +532,11 @@ export function findClosedLoopsWithShapes(
   // rule found is found the same way.  MAX_CYCLE_EDGES only keeps the
   // per-step path copies affordable.
   const dfs = (start, cur, path, visited, branches) => {
-    if (
-      branches > 24 ||
-      path.length > MAX_CYCLE_EDGES ||
-      dfsBudget <= 0 ||
-      overflow
-    )
+    if (branches > 24 || path.length > MAX_CYCLE_EDGES || overflow) return;
+    if (--dfsBudget < 0) {
+      overflow = true;
       return;
-    dfsBudget--;
+    }
     for (const { si, otherNode } of adj[cur] || []) {
       if (path.some((e) => e.si === si)) continue;
       if (otherNode === start && path.length >= 2) {

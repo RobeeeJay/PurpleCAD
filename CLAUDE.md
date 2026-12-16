@@ -711,6 +711,51 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   thickness was refused as "too large" -- 0.2 mm on a 10 mm lid. `MakeShell`
   now hollows each solid on its own (`shell.test.js`). Any new op that hands a
   body to an OCC algorithm expecting a solid should unwrap it the same way.
+- **Offset Faces on a body with a hole through it came back a SHELL.**
+  `BRepOffset_MakeOffset` (skin) returns a closed shell and no solid for such
+  a body, and `PushPullFaces` stored whatever it got: it drew and measured
+  right, passes `BRepCheck_Analyzer`, and the next boolean refused it
+  (`BOPAlgo_AlertBOPNotAllowed`, a shell against a solid) -- so the failure
+  surfaced as a LATER join "producing nothing". A Fusion lid broke at its
+  first 0.2 mm side offset and every step on it after. The offset now makes
+  a solid of a closed shell, refuses an invalid one, and takes the push/pull
+  prism instead whenever every unmoved neighbour of every moved face is a
+  plane square to it or a cylinder along its normal (`PrismMatchesOffset`):
+  the same solid, sturdier (pocket ceilings pulled flush with a base's bottom
+  came back invalid from the offset) and unified, so the filled bottom is one
+  face as in Fusion (`pushPull.test.js`). To check an op's result is usable,
+  fuse it with a box far away: a volume or a closed mesh proves nothing.
+  **BRepOffset can also hand back a solid that passes BRepCheck and is
+  wrong.** A lid's corner tab, its two legs pushed in 0.2 mm under a
+  45-degree side, came back with the edge between that side and the ceiling
+  beside the tab missing, the 0.028 gap covered by a vertex tolerance of
+  0.0212 (1.5e-7 before): it measured MORE volume after the push, and every
+  later step on the lid carried the error. Pushing in, a neighbour that leans
+  over the face (an outside edge sharper than square, `BRepOffset_Analyse`)
+  and two moving faces meeting square at an outside edge both keep the
+  prism, which is exact there; pulling out, two meeting at an inside edge.
+  A face's vertex tolerance growing by orders of magnitude is the tell, but
+  no synthetic case reproduces the pass-BRepCheck version (all came back
+  invalid), so nothing checks for it yet.
+  **Offset Faces carries a chamfer along with the face it bevels, as Fusion
+  does.** A chess board base's countersinks, its bottom offset 1 mm down,
+  came out in Fusion 1 mm lower and no wider, the bores run on down to meet
+  them; extended as cones, as BRepOffset does and as a first fix here did,
+  the base was 0.068 cm3 short (found by diffing against the probe's STEP:
+  the two missing pieces were 0.97-wide rings at the countersinks). A cone
+  from a circular loop of the face down to a coaxial cylinder
+  (`ChamferAroundCircle`) is filled back to its corner, swept and cut again
+  (`OffsetColumn`). The circle can be several arcs, wherever the faces'
+  seams fall: a bore turned over met its cone in two.
+  **The unifier rewrites the shape it is given.** The offset's unify was
+  refused as invalid and the raw result kept -- which the failed unify had
+  already broken: invalid, meshing 0.02 cm3 too big. Every unify try now
+  runs on a `BRepBuilderAPI_Copy`. Merging a bore's three pieces gave an
+  invalid solid for a mirrored bore and a face 2 rad past a full turn for
+  another (BRepCheck passes it, the mesher draws it wrong), so the offset
+  checks the turn itself and otherwise keeps cylinder and cone seams.
+  `UnifyWithinATurn` re-unifies a body its first pass has rewritten, and on
+  that bore returned a broken solid; it is not used there.
 - **`MakeChamfer` / `MakeFillet` can say `IsDone()` and hand back a broken
   solid.** A bevel wider than the material it runs along -- 1 mm off both
   sides of a cog's 1.4 mm tooth tips, 0.6 mm off both rims of a 1.0 mm wall --
@@ -1642,8 +1687,17 @@ sources are picked) that reuses the creation UI.
   `MAX_ENUMERATED_CYCLES` (128) the finder now returns the arrangement's faces
   instead (`arrangementFaces`: half-edge tracing, linear); below it the output
   is unchanged, because saved extrudes are matched against it, unions
-  included. Region finding runs on EVERY sketch change, so anything slow here
-  is paid per nudge. Past the limit, a region that is SEVERAL faces together
+  included. The same goes for a search that runs out of its step budget: it
+  used to keep the cycles found so far, and depth first those can be almost
+  none -- four nested rectangles crossed by four lines closed two of 37
+  regions, and a Fusion import's two extrudes on that sketch found no
+  profile. Region finding runs on EVERY sketch change, so anything slow here
+  is paid per nudge, and a recalc asks again for every prism built on a
+  sketch, frozen copies included: that import spent 91% of its time (860
+  searches of 100 ms in 13 steps) re-finding one sketch's regions. Results
+  are now cached by CONTENT (`loopCache.js`: the shapes' JSON, so an
+  in-place edit is searched again; copies handed out, so a caller can't
+  change the next answer). Past the limit, a region that is SEVERAL faces together
   is no region at all; a profile that needs one (a Fusion loft section of
   five profiles in a 31-shape sketch) records the shapes bounding its faces
   (`withinShapes`) and `extrudeWithLivePolygon` re-finds it among those alone

@@ -1482,6 +1482,80 @@ describe("region detection is bounded on dense input", () => {
   });
 });
 
+// Four nested rectangles crossed by four lines is 50-odd nodes: few enough
+// cycles to stay under the enumeration limit, but depth first the search
+// spent its whole budget on long paths from the first node and closed two of
+// them.  It kept those two, so nearly every region was missing; a spent
+// budget now takes the arrangement's faces, as too many cycles does.  Those
+// faces tile the outer rectangle, so their areas add up to its area; the
+// whole outline is a region too, as the cycle search offers it.
+describe("a sketch the cycle search can't finish still has every region", () => {
+  it("finds every cell of nested rectangles crossed by lines", () => {
+    const rect = (w, h) => [
+      L(-w, -h, w, -h),
+      L(w, -h, w, h),
+      L(w, h, -w, h),
+      L(-w, h, -w, -h),
+    ];
+    const shapes = [
+      ...rect(10, 9),
+      ...rect(9, 8),
+      ...rect(7, 6),
+      ...rect(6, 5),
+      L(-3, -9, -3, 9),
+      L(3, -9, 3, 9),
+      // Each across in two pieces meeting end to end, as drawn.
+      L(10, -2, 4, -2),
+      L(4, -2, -10, -2),
+      L(10, 2, 4, 2),
+      L(4, 2, -10, 2),
+    ];
+    const regions = regionsWithShapes(shapes, 32, 0.01);
+    const area = (r) =>
+      polyArea(r.polygon) - r.holes.reduce((a, h) => a + polyArea(h), 0);
+    const outline = regions.filter((r) => polyArea(r.polygon) > 359);
+    expect(outline.length, "the whole outline").toBe(1);
+    const total = regions
+      .filter((r) => r !== outline[0])
+      .reduce((a, r) => a + area(r), 0);
+    expect(
+      total,
+      `${regions.length} regions, areas adding to ${total}`,
+    ).toBeCloseTo(20 * 18, 6);
+    // The strip down the left between the outer two rectangles.
+    const strip = regions.filter(
+      (r) => Math.abs(area(r) - 4) < 1e-9 && polyCentroid(r.polygon).x < -9,
+    );
+    expect(strip.length, "left strip").toBe(1);
+  });
+});
+
+// Region finding is cached: on a dense sketch every recalculation asked for
+// the same sketch's regions once per prism built on it, frozen copies
+// included, and an import spent 91% of its time there.  The cache answers by
+// CONTENT, so a sketch edited in place is searched again, and hands out
+// copies, so a caller reordering a polygon can't change the next answer.
+describe("region finding answers a sketch it has seen without searching again", () => {
+  it("gives an edited sketch its new regions, and keeps its answers intact", () => {
+    const shapes = squareLines();
+    const first = findClosedLoopsWithShapes(shapes);
+    const kept = JSON.stringify(first);
+    first[0].polygon.reverse();
+    first[0].polygon.push({ x: 99, y: 99 });
+    expect(JSON.stringify(findClosedLoopsWithShapes(shapes))).toBe(kept);
+    // The same array, its square widened in place.
+    shapes[0].x2 = 6;
+    shapes[1].x1 = 6;
+    shapes[1].x2 = 6;
+    shapes[2].x1 = 6;
+    const wider = findClosedLoopsWithShapes(shapes);
+    expect(polyArea(wider[0].polygon), "area after widening").toBeCloseTo(
+      24,
+      9,
+    );
+  });
+});
+
 // The cycle search used to stop at 25 edges, so a longer outline was never a
 // region: a 30-sided polygon, or a profile whose curve is a chain of beziers
 // (a Fusion spline imports as 14 of them), had nothing to extrude.
