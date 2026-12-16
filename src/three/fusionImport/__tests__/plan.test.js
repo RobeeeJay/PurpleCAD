@@ -1280,6 +1280,94 @@ describe("rectangular patterns", () => {
   });
 });
 
+describe("components", () => {
+  // The plate's body in a component of its own, as Fusion lists them: the
+  // design's components, each occurrence with its transform (row-major, cm),
+  // and which component each body is in.  The root is the component no
+  // occurrence places.
+  const withComponents = (bodies, occurrences) => {
+    const probe = read("fusion-plate-probe.json");
+    probe.components = [
+      "Design",
+      ...new Set(occurrences.map((o) => o.component)),
+    ];
+    probe.occurrences = occurrences;
+    probe.bodies = bodies.map(([component, name]) => ({ component, name }));
+    probe.timeline.unshift({
+      name: "Part:1",
+      entityType: "adsk::fusion::Occurrence",
+      entity: {},
+    });
+    return probe;
+  };
+  const moved = [1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1];
+  const still = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+  // Fusion's (1, 2, 3) cm is the scene's (1, 3, -2): Z-up to Y-up.
+  it("plans a component for each occurrence, moved where Fusion places it", () => {
+    const plan = planFromProbe(
+      withComponents(
+        [["Part", "Plate"]],
+        [{ name: "Part:1", component: "Part", transform: moved }],
+      ),
+    );
+    expect(plan.report.join("\n")).not.toMatch(/Part/);
+    expect(plan.components).toHaveLength(1);
+    const [part] = plan.components;
+    expect(part).toMatchObject({
+      name: "Part",
+      component: "Part",
+      bodyNames: ["Plate"],
+    });
+    const at = new THREE.Vector3().setFromMatrixPosition(
+      new THREE.Matrix4().fromArray(part.matrix),
+    );
+    expect(at.toArray().map((v) => +v.toFixed(12) + 0)).toEqual([1, 3, -2]);
+  });
+
+  // A component placed twice is two components here, named by occurrence;
+  // one placed where it was drawn needs no move.
+  it("names each placing of a component used twice, and moves only what moved", () => {
+    const plan = planFromProbe(
+      withComponents(
+        [["Part", "Plate"]],
+        [
+          { name: "Part:1", component: "Part", transform: still },
+          { name: "Part:2", component: "Part", transform: moved },
+        ],
+      ),
+    );
+    expect(plan.components.map((c) => [c.name, c.matrix === null])).toEqual([
+      ["Part:1", true],
+      ["Part:2", false],
+    ]);
+  });
+
+  // The importer knows a body by name, so a name two components use stays
+  // out of both; a component none of whose bodies are built isn't made, and
+  // says so, but one whose bodies are built under shared names says only that.
+  it("leaves out a body whose name another component uses, and an empty component", () => {
+    const plan = planFromProbe(
+      withComponents(
+        [
+          ["Part", "Plate"],
+          ["Design", "Plate"],
+          ["Other", "Bracket"],
+        ],
+        [
+          { name: "Part:1", component: "Part", transform: moved },
+          { name: "Other:1", component: "Other", transform: still },
+        ],
+      ),
+    );
+    expect(plan.components).toEqual([]);
+    expect(plan.report.filter((l) => /^(Part|Other):1/.test(l))).toEqual([
+      "Part:1: Plate is a name other components use too, so it stays outside it",
+      "Other:1: none of Other's bodies are imported, so it isn't made",
+    ]);
+  });
+});
+
 describe("offsets and points on circles", () => {
   const ref = (kind, token) => ({
     type: `adsk::fusion::${kind}`,

@@ -10,6 +10,7 @@
 
 import { planTexts } from "./texts.js";
 import { patternStep, rectangularPatternSteps } from "./patterns.js";
+import { planComponents } from "./components.js";
 import {
   worldToScene,
   placement,
@@ -793,6 +794,8 @@ export function planFromProbe(probe, { up } = {}) {
       planned = [patternStep(entry, bodies, toScene, report)];
     else if (k === "RectangularPatternFeature")
       planned = rectangularPatternSteps(entry, bodies, toScene, report);
+    // Made from the design's occurrences at the end (planComponents).
+    else if (k === "Occurrence") continue;
     else if (k === "Canvas") {
       const c = canvasImage(entry, report);
       if (c) canvases.push({ ...c, at: steps.length });
@@ -841,9 +844,11 @@ export function planFromProbe(probe, { up } = {}) {
       .filter((b) => b.volume > 0)
       .map((b) => [b.name, b.volume]),
   );
+  const components = planComponents(probe, toScene, bodies, report);
   return {
     variables,
     steps: steps.map((s) => ({ ...s, ...stepIO(s) })),
+    components,
     report,
     bodyCentres,
     bodyVolumes,

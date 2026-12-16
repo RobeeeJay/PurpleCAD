@@ -1241,6 +1241,58 @@ describe("executeFusionPlan", () => {
     check("after a full recalculation");
   }, 60000);
 
+  // The plate built in a component Fusion places twice: turned 90 degrees
+  // about Z and 50 mm along X, and moved 30 mm down Y and 10 mm up.  Each
+  // placing is a component of the tree; the second holds a copy.
+  it("puts a component's bodies in a component of their own, where Fusion places them", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    probe.components = ["Design", "Part"];
+    probe.bodies = [{ component: "Part", name: "Plate" }];
+    probe.occurrences = [
+      {
+        name: "Part:1",
+        component: "Part",
+        transform: [0, -1, 0, 5, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      },
+      {
+        name: "Part:2",
+        component: "Part",
+        transform: [1, 0, 0, 0, 0, 1, 0, -3, 0, 0, 1, 1, 0, 0, 0, 1],
+      },
+    ];
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const check = (when) => {
+      const { folders, items } = useStore.getState();
+      const inside = (name) => {
+        const folder = folders.find((f) => f.name === name);
+        expect(folder, `no component ${name} ${when}`).toBeDefined();
+        const held = items.filter(
+          (i) => i.parentId === folder.id && i.visible !== false,
+        );
+        expect(
+          held.map((i) => i.name),
+          `${name} ${when}`,
+        ).toEqual(["Plate"]);
+        const { lo, hi, volume } = measure(held[0]);
+        return { box: [...lo, ...hi].map((v) => +v.toFixed(3) + 0), volume };
+      };
+      const [one, two] = [inside("Part:1"), inside("Part:2")];
+      // 20 x 10 mm turned a quarter about Z: x -10..0, y 0..20, then 50 on.
+      expect(one.box, `Part:1 ${when}`).toEqual([40, 0, 0, 50, 20, 8]);
+      expect(two.box, `Part:2 ${when}`).toEqual([0, -30, 10, 20, -20, 18]);
+      expect(Math.abs(one.volume - two.volume), when).toBeLessThan(
+        1e-6 * one.volume,
+      );
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
   // A Combine whose tools are every copy of a pattern takes the one body
   // they are here, once.
   it("combines a pattern's copies as the one body they are", async () => {

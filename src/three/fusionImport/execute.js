@@ -6,6 +6,7 @@ import { placeTexts, textRegions } from "./texts.js";
 import * as THREE from "three";
 import { useStore } from "../../store";
 import { maxItemId } from "../../store/internals.js";
+import { nextFolderId } from "../../store/folderSlice.js";
 import { buildExtrudeDef } from "../cameraControls/extrude.js";
 import {
   runCutExtrudes,
@@ -460,6 +461,53 @@ function moveBody(id, elements) {
   store.recordTransformHistory(id, turned ? MOVED_AND_TURNED : "Moved");
 }
 
+// Each planned component (components.js) as a component of the tree, holding
+// its bodies, moved to where its occurrence puts them.  A component's later
+// occurrences hold copies, made before the first one's bodies move.  A body
+// is put in one component only: a pattern's copies are one body here.
+async function placeComponents(components, bodies, notes) {
+  const store = () => useStore.getState();
+  const taken = new Set();
+  const first = new Map();
+  const groups = [];
+  for (const c of components) {
+    const of = first.get(c.component);
+    if (of) {
+      groups.push({ ...c, ids: [], of });
+      continue;
+    }
+    const ids = [...new Set(c.bodyNames.map((n) => bodies.get(n)))].filter(
+      (id) => id !== undefined && !taken.has(id),
+    );
+    if (!ids.length) continue;
+    ids.forEach((id) => taken.add(id));
+    first.set(c.component, ids);
+    groups.push({ ...c, ids });
+  }
+  for (const g of groups) {
+    if (!g.of) continue;
+    for (const id of g.of) {
+      const name = store().items.find((i) => i.id === id).name;
+      g.ids.push(await duplicateBody(id, name));
+      await waitForSettled();
+    }
+  }
+  for (const g of groups) {
+    const folder = nextFolderId(store().folders);
+    store().addFolder(null);
+    store().renameFolder(folder, g.name);
+    for (const id of g.ids) {
+      if (g.matrix) moveBody(id, g.matrix);
+      store().reparentItem(id, folder);
+    }
+    await waitForSettled();
+    if (g.of)
+      notes.push(
+        `${g.name}: a second placing of ${g.component}, so its bodies are copies`,
+      );
+  }
+}
+
 // Returns what was built, every note on the way, and the steps that failed.
 // A step that throws taints what it writes (plan.js#stepIO): a later step
 // that reads any of it is skipped, saying why, and every other step is built.
@@ -625,6 +673,7 @@ export async function executeFusionPlan(plan) {
       await waitForSettled();
     }
   }
+  await placeComponents(plan.components ?? [], bodies, notes);
   // These are in the document and look finished, so the alert says they
   // aren't.
   const unfinished = [...tainted]
