@@ -462,42 +462,51 @@ function moveBody(id, elements) {
 }
 
 // Each planned component (components.js) as a component of the tree, holding
-// its bodies, moved to where its occurrence puts them.  A component's later
-// occurrences hold copies, made before the first one's bodies move.  A body
-// is put in one component only: a pattern's copies are one body here.
+// its bodies, each moved by its planned move (none when it was built where
+// Fusion places it).  A component's later placings hold copies, made before
+// the first placing's bodies move.  A body is put in one component only: a
+// pattern's copies are one body here.
 async function placeComponents(components, bodies, notes) {
   const store = () => useStore.getState();
   const taken = new Set();
   const first = new Map();
   const groups = [];
   for (const c of components) {
+    // One move per body here, from the first of its names.
+    const moves = new Map();
+    c.bodyNames.forEach((n, k) => {
+      const id = bodies.get(n);
+      if (id !== undefined && !moves.has(id)) moves.set(id, c.moves[k]);
+    });
     const of = first.get(c.component);
     if (of) {
-      groups.push({ ...c, ids: [], of });
+      groups.push({ ...c, of, moves });
       continue;
     }
-    const ids = [...new Set(c.bodyNames.map((n) => bodies.get(n)))].filter(
-      (id) => id !== undefined && !taken.has(id),
-    );
-    if (!ids.length) continue;
-    ids.forEach((id) => taken.add(id));
-    first.set(c.component, ids);
-    groups.push({ ...c, ids });
+    for (const id of moves.keys()) if (taken.has(id)) moves.delete(id);
+    if (!moves.size) continue;
+    for (const id of moves.keys()) taken.add(id);
+    first.set(c.component, moves);
+    groups.push({ ...c, moves, placed: [...moves] });
   }
   for (const g of groups) {
     if (!g.of) continue;
-    for (const id of g.of) {
+    g.placed = [];
+    for (const id of g.of.keys()) {
       const name = store().items.find((i) => i.id === id).name;
-      g.ids.push(await duplicateBody(id, name));
+      const copy = await duplicateBody(id, name);
       await waitForSettled();
+      // The copy moves as its source would to this placing.
+      const source = [...g.moves].find(([sid]) => sid === id);
+      g.placed.push([copy, source ? source[1] : null]);
     }
   }
   for (const g of groups) {
     const folder = nextFolderId(store().folders);
     store().addFolder(null);
     store().renameFolder(folder, g.name);
-    for (const id of g.ids) {
-      if (g.matrix) moveBody(id, g.matrix);
+    for (const [id, move] of g.placed) {
+      if (move) moveBody(id, move);
       store().reparentItem(id, folder);
     }
     await waitForSettled();

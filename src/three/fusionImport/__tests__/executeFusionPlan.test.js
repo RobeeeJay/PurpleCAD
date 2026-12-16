@@ -1293,6 +1293,63 @@ describe("executeFusionPlan", () => {
     check("after a full recalculation");
   }, 60000);
 
+  // The plate drawn in a component placed turned a quarter about Z and 50
+  // mm along X, and its holes and boss drawn in the root, where Fusion's
+  // root sketch sits in world coordinates over the placed plate.  A version
+  // 12 dump says which component each feature is in, so the plate is built
+  // where its placing puts it and the root's cut and join land on it: the
+  // same solid as the plate drawn in place, turned and moved.  Moved only at
+  // the end, as an older dump has to be, the cut would miss.
+  it("builds a component's body in place, so a step in the root lands on it", async () => {
+    const plate = () =>
+      JSON.parse(fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"));
+    useStore.getState().newDocument();
+    expect((await executeFusionPlan(planFromProbe(plate()))).ok).toBe(true);
+    const flat = measure(
+      useStore
+        .getState()
+        .items.find((i) => i.name === "Plate" && i.visible !== false),
+    );
+
+    useStore.getState().newDocument();
+    const placed = [0, -1, 0, 5, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const probe = plate();
+    probe.version = 12;
+    probe.components = ["Design", "Part"];
+    probe.bodies = [{ component: "Part", name: "Plate" }];
+    probe.occurrences = [
+      { name: "Part:1", component: "Part", transform: placed },
+    ];
+    for (const e of probe.timeline) {
+      e.component = ["Outline", "Extrude1"].includes(e.name)
+        ? "Part"
+        : "Design";
+      if (e.name === "Features") e.entity.transform = placed;
+    }
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const check = (when) => {
+      const { folders, items } = useStore.getState();
+      const part = folders.find((f) => f.name === "Part");
+      const body = items.find(
+        (i) => i.parentId === part?.id && i.visible !== false,
+      );
+      expect(body?.name, `the plate in Part ${when}`).toBe("Plate");
+      const { lo, hi, volume } = measure(body);
+      expect(
+        [...lo, ...hi].map((v) => +v.toFixed(3) + 0),
+        `box ${when}`,
+      ).toEqual([40, 0, 0, 50, 20, 8]);
+      expect(
+        Math.abs(volume - flat.volume),
+        `${volume} mm3 against ${flat.volume} drawn in place, ${when}`,
+      ).toBeLessThan(1e-6 * flat.volume);
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
   // A Combine whose tools are every copy of a pattern takes the one body
   // they are here, once.
   it("combines a pattern's copies as the one body they are", async () => {

@@ -10,7 +10,7 @@
 
 import { planTexts } from "./texts.js";
 import { patternStep, rectangularPatternSteps } from "./patterns.js";
-import { planComponents } from "./components.js";
+import { builtFrames, componentFrames, planComponents } from "./components.js";
 import {
   worldToScene,
   placement,
@@ -591,7 +591,7 @@ export function fusionDesignName(probe, fileName = "") {
 
 // The probe version this importer was written against: VERSION in
 // tools/fusion-probe/PurpleCADProbe/PurpleCADProbe.py.
-export const PROBE_VERSION = 11;
+export const PROBE_VERSION = 12;
 
 // A first line for the import's alert when the dump isn't from the current
 // probe: an older one can't carry everything (and the notes below may come
@@ -746,6 +746,11 @@ export function planFromProbe(probe, { up } = {}) {
   const steps = [];
   const bodies = new Set();
   const sketchTransforms = new Map();
+  // The same in Fusion's world, for canvases to find the sketches on their
+  // plane whatever component either is in.
+  const sketchWorld = new Map();
+  // Where each component's occurrence puts it (components.js).
+  const frames = componentFrames(probe);
   // Each sketch's texts as planned, for the extrudes of text to find.
   const sketchTexts = new Map();
   const canvases = [];
@@ -761,43 +766,57 @@ export function planFromProbe(probe, { up } = {}) {
     if (entry.isSuppressed || entry.isGroup) continue;
     const k = kind(entry.entityType);
     const before = new Set(bodies);
+    // A feature's geometry is in its component's frame, placed where the
+    // component's occurrence puts it; a dump before version 12 doesn't say
+    // which component, and builds in the root's.
+    const frame = frames.get(entry.component);
+    const here = frame ? toScene.clone().multiply(frame) : toScene;
+    const tag = entry.component ? { component: entry.component } : {};
     let planned = [];
     if (k === "Sketch") {
       sketchTransforms.set(entry.entity.name, entry.entity.transform);
-      const step = sketchStep(entry, toScene, variables, report);
+      sketchWorld.set(
+        entry.entity.name,
+        frame
+          ? frame
+              .clone()
+              .multiply(new THREE.Matrix4().set(...entry.entity.transform))
+              .transpose().elements
+          : entry.entity.transform,
+      );
+      const step = sketchStep(entry, here, variables, report);
       sketchTexts.set(step.name, step.texts);
-      steps.push(step);
+      steps.push(Object.assign(step, tag));
     } else if (k === "ExtrudeFeature")
       planned = [
-        extrudeStep(
-          entry,
-          bodies,
-          sketchTransforms,
-          sketchTexts,
-          toScene,
-          report,
-        ),
+        extrudeStep(entry, bodies, sketchTransforms, sketchTexts, here, report),
       ];
     else if (k === "LoftFeature") planned = [loftStep(entry, bodies, report)];
     else if (k === "FilletFeature")
-      planned = bevelSteps(entry, bodies, toScene, report);
+      planned = bevelSteps(entry, bodies, here, report);
     else if (k === "ChamferFeature")
-      planned = bevelSteps(entry, bodies, toScene, report, true);
+      planned = bevelSteps(entry, bodies, here, report, true);
     else if (k === "CombineFeature")
       planned = [combineStep(entry, bodies, report)];
     else if (k === "CopyPasteBody") planned = [copyStep(entry, bodies, report)];
     else if (k === "OffsetFacesFeature")
-      planned = [offsetFacesStep(entry, bodies, toScene, report)];
+      planned = [offsetFacesStep(entry, bodies, here, report)];
     else if (k === "MoveFeature")
-      planned = [moveStep(entry, bodies, toScene, report)];
+      planned = [moveStep(entry, bodies, here, report)];
     else if (k === "CircularPatternFeature")
-      planned = [patternStep(entry, bodies, toScene, report)];
+      planned = [patternStep(entry, bodies, here, report)];
     else if (k === "RectangularPatternFeature")
-      planned = rectangularPatternSteps(entry, bodies, toScene, report);
+      planned = rectangularPatternSteps(entry, bodies, here, report);
     // Made from the design's occurrences at the end (planComponents).
     else if (k === "Occurrence") continue;
     else if (k === "Canvas") {
       const c = canvasImage(entry, report);
+      if (c && frame) {
+        const turn = new THREE.Matrix3().setFromMatrix4(frame);
+        c.centre.applyMatrix4(frame);
+        c.along.applyMatrix3(turn);
+        c.up.applyMatrix3(turn);
+      }
       if (c) canvases.push({ ...c, at: steps.length });
     } else
       report.push(`${entry.name}: ${k || "this step"} is not imported yet`);
@@ -818,21 +837,25 @@ export function planFromProbe(probe, { up } = {}) {
     }
     for (const s of planned) {
       if (s.kind === "pattern") patterns.set(s.bodyName ?? s.name, s.copies);
-      steps.push(s);
+      steps.push(Object.assign(s, tag));
     }
   }
   // Last, so a canvas also reaches the sketches drawn after it; insertions
   // go from the back so earlier positions stay put.
   for (const c of canvases.reverse())
-    placeCanvas(c, steps, sketchTransforms, toScene, report);
+    placeCanvas(c, steps, sketchWorld, toScene, report);
+  const finished = steps.map((s) => ({ ...s, ...stepIO(s) }));
+  const builtIn = builtFrames(finished, frames);
   // Where Fusion's finished bodies sit, to tell apart the bodies one extrude
-  // makes from several separate profiles.
+  // makes from several separate profiles.  Fusion gives them in their
+  // component's frame, so each is placed as the body was built.
   const bodyCentres = Object.fromEntries(
     (probe.bodies ?? [])
       .filter((b) => b.min && b.max)
       .map((b) => [
         b.name,
         new THREE.Vector3(...b.min.map((v, i) => (v + b.max[i]) / 2))
+          .applyMatrix4(builtIn.get(b.name) ?? new THREE.Matrix4())
           .applyMatrix4(toScene)
           .toArray(),
       ]),
@@ -844,10 +867,10 @@ export function planFromProbe(probe, { up } = {}) {
       .filter((b) => b.volume > 0)
       .map((b) => [b.name, b.volume]),
   );
-  const components = planComponents(probe, toScene, bodies, report);
+  const components = planComponents(probe, toScene, bodies, builtIn, report);
   return {
     variables,
-    steps: steps.map((s) => ({ ...s, ...stepIO(s) })),
+    steps: finished,
     components,
     report,
     bodyCentres,

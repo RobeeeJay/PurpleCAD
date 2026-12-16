@@ -708,6 +708,31 @@ describe("planFromProbe", () => {
     expect(plan.report.join("\n")).toMatch(/left off Sketch1.*mirrored/);
   });
 
+  // A canvas in a component sits on a plane in that component's frame, so
+  // its picture goes where the component's placing moves it, like the
+  // component's sketches.
+  it("moves a canvas with the component it is in", () => {
+    const probe = read("fusion-block-probe.json");
+    probe.version = 12;
+    probe.occurrences = [
+      {
+        name: "Part:1",
+        component: "Part",
+        transform: [1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1],
+      },
+    ];
+    probe.timeline.unshift({
+      ...canvasEntry([0, 1, 0], [1, 0, 0], [4, 0, 0, 0, 3, 0]),
+      component: "Part",
+    });
+    const own = planFromProbe(probe).steps[0];
+    expect(own).toMatchObject({ kind: "sketch", name: "Photo" });
+    // Fusion's (1.5, 2, 0) moved by (1, 2, 3) is (2.5, 4, 3): scene (2.5, 3, -4).
+    expect(["x", "y", "z"].map((k) => +own.position[k].toFixed(9) + 0)).toEqual(
+      [2.5, 3, -4],
+    );
+  });
+
   // A probe before version 4 has only the path of Fusion's temporary copy.
   it("says when a canvas's picture isn't in the dump", () => {
     const probe = read("fusion-block-probe.json");
@@ -1320,7 +1345,7 @@ describe("components", () => {
       bodyNames: ["Plate"],
     });
     const at = new THREE.Vector3().setFromMatrixPosition(
-      new THREE.Matrix4().fromArray(part.matrix),
+      new THREE.Matrix4().fromArray(part.moves[0]),
     );
     expect(at.toArray().map((v) => +v.toFixed(12) + 0)).toEqual([1, 3, -2]);
   });
@@ -1337,10 +1362,41 @@ describe("components", () => {
         ],
       ),
     );
-    expect(plan.components.map((c) => [c.name, c.matrix === null])).toEqual([
+    expect(plan.components.map((c) => [c.name, c.moves[0] === null])).toEqual([
       ["Part:1", true],
       ["Part:2", false],
     ]);
+  });
+
+  // A version 12 dump says which component each feature is in, and the
+  // feature is built where that component's first placing puts it: the
+  // sketch moves with it and the body needs no move afterwards, while a
+  // second placing still moves its copy from there.
+  it("builds a component's features where its placing puts them, given their component", () => {
+    const probe = withComponents(
+      [["Part", "Plate"]],
+      [
+        { name: "Part:1", component: "Part", transform: moved },
+        { name: "Part:2", component: "Part", transform: still },
+      ],
+    );
+    probe.version = 12;
+    for (const e of probe.timeline)
+      if (e.name === "Outline" || e.name === "Extrude1") e.component = "Part";
+    const plan = planFromProbe(probe);
+    const outline = plan.steps.find((s) => s.name === "Outline");
+    const features = plan.steps.find((s) => s.name === "Features");
+    // Fusion's (1, 2, 3) cm is the scene's (1, 3, -2).
+    const shift = ["x", "y", "z"].map(
+      (k) => +(outline.position[k] - features.position[k]).toFixed(12) + 0,
+    );
+    expect(shift).toEqual([1, 3, -2]);
+    expect(plan.components.map((c) => c.name)).toEqual(["Part:1", "Part:2"]);
+    expect(plan.components[0].moves).toEqual([null]);
+    const back = new THREE.Vector3().setFromMatrixPosition(
+      new THREE.Matrix4().fromArray(plan.components[1].moves[0]),
+    );
+    expect(back.toArray().map((v) => +v.toFixed(12) + 0)).toEqual([-1, -3, 2]);
   });
 
   // The importer knows a body by name, so a name two components use stays

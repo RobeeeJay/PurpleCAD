@@ -6,16 +6,41 @@
 // Fusion keeps a component's bodies in the component's own frame and places
 // them by the occurrence's transform; every probe dump that exports all of
 // its bodies to STEP puts them there (7 designs, to the bounding boxes'
-// rounding), and a component placed twice is there twice.  The import builds
-// each body where its sketches put it, in the component's frame, so the
-// component's bodies are moved by the transform once they are built, and a
-// second occurrence gets copies.  A design whose root uses a moved
-// component's body would have that step built before the move; the dump
-// doesn't say which component a feature is in, so that isn't caught.
+// rounding), and a component placed twice is there twice.  A version 12
+// dump says which component each feature is in, and plan.js builds the
+// feature in that component's frame placed as its first occurrence places
+// it (componentFrames), so its bodies are where Fusion shows them from the
+// start, and a step in the root that uses one finds it there.  Whatever
+// wasn't built that way is moved once every step is built: every body from
+// an older dump, which doesn't say, and a body built in the root and later
+// moved into a component.  A component's second placing gets copies.
 
 import * as THREE from "three";
 
-export function planComponents(probe, toScene, planned, report) {
+// Each component's frame in Fusion's world: its first occurrence's transform,
+// for components placed anywhere but where they were drawn.
+export function componentFrames(probe) {
+  const frames = new Map();
+  for (const o of probe.occurrences ?? []) {
+    if (frames.has(o.component) || !o.transform) continue;
+    const m = new THREE.Matrix4().set(...o.transform);
+    if (!m.equals(new THREE.Matrix4())) frames.set(o.component, m);
+  }
+  return frames;
+}
+
+// The frame each body was built in: that of the first step that wrote it
+// (`steps` with their reads and writes, each tagged with its component).
+export function builtFrames(steps, frames) {
+  const builtIn = new Map();
+  for (const s of steps)
+    for (const w of s.writes ?? [])
+      if (w.startsWith("body:") && !builtIn.has(w.slice(5)))
+        builtIn.set(w.slice(5), frames.get(s.component) ?? new THREE.Matrix4());
+  return builtIn;
+}
+
+export function planComponents(probe, toScene, planned, builtIn, report) {
   const occurrences = probe.occurrences ?? [];
   const bodies = probe.bodies ?? [];
   // The importer knows a body by its name alone, so a name used in two
@@ -48,21 +73,25 @@ export function planComponents(probe, toScene, planned, report) {
         );
       continue;
     }
-    let matrix = null;
-    if (o.transform) {
+    // From the frame a body was built in to this placing, in the scene.
+    const place = new THREE.Matrix4();
+    if (o.transform) place.set(...o.transform);
+    const moves = bodyNames.map((n) => {
       const scene = toScene
         .clone()
-        .multiply(new THREE.Matrix4().set(...o.transform))
+        .multiply(place)
+        .multiply((builtIn.get(n) ?? new THREE.Matrix4()).clone().invert())
         .multiply(toScene.clone().invert());
       const still = new THREE.Matrix4().elements;
-      if (scene.elements.some((v, i) => Math.abs(v - still[i]) > 1e-12))
-        matrix = scene.elements.slice();
-    }
+      return scene.elements.some((v, i) => Math.abs(v - still[i]) > 1e-12)
+        ? scene.elements.slice()
+        : null;
+    });
     out.push({
       name: uses.get(o.component) > 1 ? o.name : o.component,
       component: o.component,
       bodyNames,
-      matrix,
+      moves,
     });
   }
   return out;
