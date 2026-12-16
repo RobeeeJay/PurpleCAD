@@ -48,6 +48,12 @@ the rule but not the exception: the chess board join went inward because of
 a direction stored on the feature, which the API has no getter for (set to
 8 mm and typed back to 4 mm, it goes outward).  Where material came or went
 is the direction, read off Fusion's own result.
+
+Version 12 writes which component each feature is in, by name.  A feature's
+geometry is in its component's own frame, and Fusion places the component by
+its occurrence's transform, so the importer needs the component to build the
+feature where Fusion shows it.  The component itself is still never walked
+(parentComponent is in SKIP); only its name is read.
 """
 import base64
 import json
@@ -57,7 +63,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 11
+VERSION = 12
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -610,6 +616,11 @@ def timeline_entry(o, index):
         if not e:
             return entry
         entry["entityType"] = e.objectType
+        # By name only: walking the component re-walks every feature in it.
+        try:
+            entry["component"] = e.parentComponent.name
+        except Exception:
+            pass
         if e.objectType == "adsk::fusion::Sketch":
             entry["entity"] = sketch(e)
         elif e.objectType == "adsk::fusion::Canvas":

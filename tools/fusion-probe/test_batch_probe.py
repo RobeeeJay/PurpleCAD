@@ -737,6 +737,36 @@ class BatchProbe(unittest.TestCase):
         self.assertNotIn("madeError", entry, entry)
         self.assertEqual(reads, [], reads)
 
+    def test_the_probe_writes_which_component_a_feature_is_in_by_name(self):
+        probe = batch.load_probe()
+
+        class Item:
+            name, isSuppressed, isGroup, parentGroup = "Extrude5", False, False, None
+
+            def __init__(self, entity):
+                self.entity = entity
+
+            def rollTo(self, before):
+                return True
+
+        class Component:
+            # Walking a component re-walks its features; only the name may
+            # be read.
+            name = "Catch"
+
+            def __getattr__(self, key):
+                raise AssertionError("read {} of a component".format(key))
+
+        feature = types.SimpleNamespace(
+            objectType="adsk::fusion::ExtrudeFeature", parentComponent=Component()
+        )
+        entry = probe.timeline_entry(Item(feature), 0)
+        self.assertEqual(entry.get("component"), "Catch", entry)
+        self.assertNotIn("parentComponent", entry.get("entity", {}), entry)
+        # A timeline item with no component (an occurrence) has no key.
+        bare = types.SimpleNamespace(objectType="adsk::fusion::Occurrence")
+        self.assertNotIn("component", probe.timeline_entry(Item(bare), 0))
+
     def test_the_probe_writes_where_material_came_or_went_beside_a_face_extrude(self):
         probe = batch.load_probe()
         rolled = []
