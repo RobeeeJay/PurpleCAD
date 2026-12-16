@@ -35,6 +35,11 @@ way such an extrude goes, and nothing else Fusion reports about it does either:
 a join on a chess board's base added nothing at 4 mm and went outward at
 8 mm, every recorded input otherwise the same.  Where the faces it made are
 says which way it went, and no faces at all that it changed nothing.
+
+Version 10 writes them for an extrude whose face it used up.  Version 9 read
+the profile back after the feature to tell an extrude of faces from one of a
+sketch, and a face the extrude used up can't be read then, so 73 of the 80
+face extrudes in a hub came out without them.
 """
 import base64
 import json
@@ -44,7 +49,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 9
+VERSION = 10
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -457,13 +462,20 @@ def made_faces(e):
     # Read with the marker just after the feature: a later one can take them.
     if kind_of(e) != "ExtrudeFeature":
         return None
-    profile = e.profile
-    if is_collection(profile):
-        first = profile.item(0) if profile.count else None
-    else:
-        first = profile
-    if first is None or kind_of(downcast(first)) != "BRepFace":
-        return None
+    # A face the extrude used up can't be read back now, so only a profile
+    # that reads back as sketch profiles and text throughout is passed over.
+    try:
+        profile = e.profile
+        if is_collection(profile):
+            found = [profile.item(i) for i in range(profile.count)]
+        else:
+            found = [profile]
+        if found and all(
+            kind_of(downcast(p)) in ("Profile", "SketchText") for p in found
+        ):
+            return None
+    except Exception:
+        pass
     out = {}
     attempt(out, "endFaces", lambda: first_faces(e.endFaces))
     attempt(out, "sideFaces", lambda: first_faces(e.sideFaces))

@@ -711,9 +711,26 @@ class BatchProbe(unittest.TestCase):
         # Read just after the feature: a later one can take them.
         self.assertEqual(reads, [False, False], reads)
 
-        # An extrude of a sketch profile goes by its sketch: nothing written.
+        # A face the extrude used up can't be read back after it; version 9
+        # lost the faces of 73 of a hub's 80 face extrudes that way.
+        class UsedUp(Coll):
+            def item(self, i):
+                raise RuntimeError("2 : InternalValidationError : res")
+
+        reads = []
+        entry = probe.timeline_entry(Item(extrude(UsedUp([None]), [cap], walls)), 0)
+        self.assertIn("made", entry, "no made faces; entry has {}".format(sorted(entry)))
+        self.assertEqual(entry["made"]["endFaces"]["count"], 1, entry["made"])
+
+        # An extrude of sketch profiles goes by its sketch: nothing written.
+        # Profiles and faces together still get theirs.
         reads = []
         sketch_profile = types.SimpleNamespace(objectType="adsk::fusion::Profile")
+        mixed = Coll([sketch_profile, fake_face()])
+        entry = probe.timeline_entry(Item(extrude(mixed, [cap], walls)), 0)
+        self.assertIn("made", entry, "no made faces; entry has {}".format(sorted(entry)))
+        reads = []
+        sketch_profile = Coll([sketch_profile, sketch_profile])
         entry = probe.timeline_entry(Item(extrude(sketch_profile, [cap], walls)), 0)
         self.assertNotIn("made", entry, entry)
         self.assertNotIn("madeError", entry, entry)
