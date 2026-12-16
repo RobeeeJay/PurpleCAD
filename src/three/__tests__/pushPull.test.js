@@ -432,4 +432,194 @@ describe("an Offset Faces result is a solid later steps can build on", () => {
     );
     expect(bottom?.loops.length, "loops round the bottom face").toBe(1);
   });
+
+  // A rim's inside corner with a triangular gusset that hangs below the rim
+  // as a tab, its two square legs pushed in under the 45-degree side.
+  // BRepOffset left out the edge between that side and the rim's underside
+  // where the tab's top got narrower: here an invalid solid, and on a Fusion
+  // lid one that passed BRepCheck and measured MORE volume than before the
+  // push.  The side leans over the legs, so the push is the prism cut.
+  it("pushes a corner tab's legs in under its sloping side by the strip they sweep", () => {
+    const leg = 0.7;
+    const tab = 0.18;
+    const t = 0.02;
+    const rim = addon.booleanOp(
+      [
+        addon.makeBox(-1, -1, tab, 5, 5, tab + 0.5),
+        addon.makeBox(0, 0, tab - 1, 4, 4, tab + 0.4),
+      ],
+      "difference",
+    );
+    const gusset = addon.makeExtrude(
+      new Float64Array([4, 4, 4 - leg, 4, 4, 4 - leg]),
+      [],
+      0,
+      0,
+      tab + 0.4,
+    );
+    const body = addon.booleanOp([rim, gusset], "union");
+    const legs = {
+      faces: [
+        {
+          nx: 0,
+          ny: 1,
+          nz: 0,
+          cx: 4 - leg / 2,
+          cy: 4,
+          cz: tab / 2,
+          onFace: true,
+        },
+        {
+          nx: 1,
+          ny: 0,
+          nz: 0,
+          cx: 4,
+          cy: 4 - leg / 2,
+          cz: tab / 2,
+          onFace: true,
+        },
+      ],
+    };
+    const pushed = addon.pushPullFaces(body, legs, -t, true);
+    // The tab's section shrinks from legs of `leg` to legs of `leg - 2t`.
+    const want =
+      addon.shapeVolume(body) - 0.5 * (leg ** 2 - (leg - 2 * t) ** 2) * tab;
+    const v = addon.shapeVolume(pushed);
+    expect(Math.abs(v - want), `volume ${v}, want ${want}`).toBeLessThan(1e-9);
+    const m = meshVolume(addon.tessellate(pushed, 0.01));
+    expect(Math.abs(m - v), `mesh ${m}, solid ${v}`).toBeLessThan(1e-4);
+    expect(takesBoolean(pushed), "a boolean takes the result").toBe(true);
+  });
+
+  // Fusion's Offset Faces carries a chamfer along with the face it bevels: a
+  // chess board base's countersinks, its bottom offset 1 mm down, came out
+  // 1 mm lower and no wider, the bores run on down to meet them.  Extended as
+  // a cone, as BRepOffset does it, the base came out 0.068 cm3 short.  So the
+  // body only gains or loses the bottom's area less the bore's.  The bores
+  // differ only in how their cylinder is laid out, and each tripped something:
+  // mirrored, its merge came back invalid (and the fallback had been
+  // rewritten by the failed merge); turned over, the cone met it in two arcs,
+  // not one circle; mirrored and turned, the merge made one face going 2 rad
+  // past a full turn, which BRepCheck passes and the mesher draws wrong.
+  it("carries a countersink along with the bottom face it opens in", () => {
+    const bores = {
+      plain: () => addon.makeCylinder(-1.5, 0.285, 3),
+      mirrored: () =>
+        addon.mirrorShape(addon.makeCylinder(-1.5, 0.285, 3), 0, 0, 0, 0, 1, 0),
+      "turned over": () =>
+        addon.transformShape(
+          addon.makeCylinder(-1.5, 0.285, 3),
+          0,
+          0,
+          0,
+          Math.PI,
+          0,
+          0,
+        ),
+      "mirrored and turned": () =>
+        addon.mirrorShape(
+          addon.transformShape(
+            addon.makeCylinder(-1.5, 0.285, 3),
+            0,
+            0,
+            0,
+            Math.PI,
+            1,
+            0,
+          ),
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+        ),
+    };
+    const plate = (bore) =>
+      addon.booleanOp(
+        [
+          addon.booleanOp(
+            [addon.makeBox(-2, 0, -2, 2, 1, 2), bore()],
+            "difference",
+          ),
+          addon.makeCone(-0.0001, 0.3851, 0.285, 0.1001),
+        ],
+        "difference",
+      );
+    const bottom = {
+      faces: [{ nx: 0, ny: -1, nz: 0, cx: 1.5, cy: 0, cz: 1.5, onFace: true }],
+    };
+    const area = 16 - Math.PI * 0.285 ** 2;
+    for (const [name, bore] of Object.entries(bores))
+      for (const d of [0.1, -0.05]) {
+        const at = `${name} bore by ${d}`;
+        const p = plate(bore);
+        const moved = addon.pushPullFaces(p, bottom, d, true);
+        const want = addon.shapeVolume(p) + d * area;
+        const v = addon.shapeVolume(moved);
+        expect(
+          Math.abs(v - want),
+          `${at}: volume ${v}, want ${want}`,
+        ).toBeLessThan(1e-9);
+        const m = meshVolume(addon.tessellate(moved, 0.001));
+        expect(Math.abs(m - v), `${at}: mesh ${m}, solid ${v}`).toBeLessThan(
+          1e-3,
+        );
+        expect(takesBoolean(moved), `${at}: a boolean takes the result`).toBe(
+          true,
+        );
+        // With the bore's seams kept, the rest still merges: the plate's
+        // side is one face again, as tall as the plate now is.
+        const side = addon.faceOutline(
+          moved,
+          {
+            faces: [
+              { nx: 1, ny: 0, nz: 0, cx: 2, cy: 0.5, cz: 0, onFace: true },
+            ],
+          },
+          0.001,
+        );
+        const ys = [...(side?.loops[0].pts ?? [])].filter(
+          (_, i) => i % 3 === 1,
+        );
+        const tall = Math.max(...ys) - Math.min(...ys);
+        expect(
+          Math.abs(tall - (1 + d)),
+          `${at}: side ${tall} tall`,
+        ).toBeLessThan(1e-9);
+      }
+  });
+
+  it("carries a chamfered round end's chamfer along with the end face", () => {
+    const post = () =>
+      addon.booleanOp(
+        [
+          addon.makeCylinder(0, 1, 2),
+          addon.booleanOp(
+            [
+              addon.makeCylinder(1.8, 1.1, 0.3),
+              addon.makeCone(1.8, 1, 0.8, 0.2),
+            ],
+            "difference",
+          ),
+        ],
+        "difference",
+      );
+    const end = {
+      faces: [{ nx: 0, ny: 1, nz: 0, cx: 0.3, cy: 2, cz: 0, onFace: true }],
+    };
+    for (const d of [0.3, -0.1]) {
+      const p = post();
+      const moved = addon.pushPullFaces(p, end, d, true);
+      const want = addon.shapeVolume(p) + d * Math.PI;
+      const v = addon.shapeVolume(moved);
+      expect(
+        Math.abs(v - want),
+        `by ${d}: volume ${v}, want ${want}`,
+      ).toBeLessThan(1e-9);
+      expect(takesBoolean(moved), `by ${d}: a boolean takes the result`).toBe(
+        true,
+      );
+    }
+  });
 });

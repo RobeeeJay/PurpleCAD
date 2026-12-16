@@ -725,6 +725,37 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   came back invalid from the offset) and unified, so the filled bottom is one
   face as in Fusion (`pushPull.test.js`). To check an op's result is usable,
   fuse it with a box far away: a volume or a closed mesh proves nothing.
+  **BRepOffset can also hand back a solid that passes BRepCheck and is
+  wrong.** A lid's corner tab, its two legs pushed in 0.2 mm under a
+  45-degree side, came back with the edge between that side and the ceiling
+  beside the tab missing, the 0.028 gap covered by a vertex tolerance of
+  0.0212 (1.5e-7 before): it measured MORE volume after the push, and every
+  later step on the lid carried the error. Pushing in, a neighbour that leans
+  over the face (an outside edge sharper than square, `BRepOffset_Analyse`)
+  and two moving faces meeting square at an outside edge both keep the
+  prism, which is exact there; pulling out, two meeting at an inside edge.
+  A face's vertex tolerance growing by orders of magnitude is the tell, but
+  no synthetic case reproduces the pass-BRepCheck version (all came back
+  invalid), so nothing checks for it yet.
+  **Offset Faces carries a chamfer along with the face it bevels, as Fusion
+  does.** A chess board base's countersinks, its bottom offset 1 mm down,
+  came out in Fusion 1 mm lower and no wider, the bores run on down to meet
+  them; extended as cones, as BRepOffset does and as a first fix here did,
+  the base was 0.068 cm3 short (found by diffing against the probe's STEP:
+  the two missing pieces were 0.97-wide rings at the countersinks). A cone
+  from a circular loop of the face down to a coaxial cylinder
+  (`ChamferAroundCircle`) is filled back to its corner, swept and cut again
+  (`OffsetColumn`). The circle can be several arcs, wherever the faces'
+  seams fall: a bore turned over met its cone in two.
+  **The unifier rewrites the shape it is given.** The offset's unify was
+  refused as invalid and the raw result kept -- which the failed unify had
+  already broken: invalid, meshing 0.02 cm3 too big. Every unify try now
+  runs on a `BRepBuilderAPI_Copy`. Merging a bore's three pieces gave an
+  invalid solid for a mirrored bore and a face 2 rad past a full turn for
+  another (BRepCheck passes it, the mesher draws it wrong), so the offset
+  checks the turn itself and otherwise keeps cylinder and cone seams.
+  `UnifyWithinATurn` re-unifies a body its first pass has rewritten, and on
+  that bore returned a broken solid; it is not used there.
 - **`MakeChamfer` / `MakeFillet` can say `IsDone()` and hand back a broken
   solid.** A bevel wider than the material it runs along -- 1 mm off both
   sides of a cog's 1.4 mm tooth tips, 0.6 mm off both rims of a 1.0 mm wall --
