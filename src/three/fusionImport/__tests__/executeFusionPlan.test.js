@@ -880,6 +880,117 @@ describe("executeFusionPlan", () => {
     expect(Math.abs(volume - expected) / expected).toBeLessThan(0.01);
   }, 60000);
 
+  // Two blocks side by side from one sketch: Left 10 x 10 mm and Right
+  // 20 x 10 mm, 5 mm tall, then `more` steps.  `finished` is Fusion's
+  // volume of each at the end, in cm3.
+  const twoBlocksProbe = (more, finished) => {
+    const rect = (x0, x1) => [
+      line(`${x0},0`, `${x1},0`),
+      line(`${x1},0`, `${x1},1`),
+      line(`${x1},1`, `${x0},1`),
+      line(`${x0},1`, `${x0},0`),
+    ];
+    return {
+      format: "purplecad-fusion-probe",
+      version: 5,
+      userParameters: [],
+      timeline: [
+        {
+          name: "Blocks",
+          entityType: "adsk::fusion::Sketch",
+          entity: {
+            name: "Blocks",
+            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            curves: [...rect(0, 1), ...rect(2, 4)],
+            constraints: [],
+            dimensions: [],
+          },
+        },
+        {
+          name: "Extrude1",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          entity: blocksExtrude(3, 0.5, 0, ["Left", "Right"]),
+        },
+        ...more,
+      ],
+      bodies: [
+        { name: "Left", volume: finished[0], min: [0, 0, 0], max: [1, 1, 1] },
+        { name: "Right", volume: finished[1], min: [2, 0, 0], max: [4, 1, 1] },
+      ],
+    };
+  };
+  const blocksExtrude = (operation, cm, offset, bodies) => ({
+    operation,
+    hasTwoExtents: false,
+    isThinExtrude: false,
+    extentOne: {
+      type: "adsk::fusion::DistanceExtentDefinition",
+      distance: { expression: `${cm * 10} mm`, value: cm },
+    },
+    taperAngleOne: { value: 0 },
+    profile: {
+      items: [
+        [1, [0.5, 0.5, 0]],
+        [2, [3, 0.5, 0]],
+      ].map(([area, centroid]) => ({
+        type: "adsk::fusion::Profile",
+        sketch: "Blocks",
+        area,
+        centroid,
+      })),
+    },
+    bodies: {
+      items: bodies.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+    },
+    startExtent: {
+      type: "adsk::fusion::OffsetStartDefinition",
+      offset: { value: offset },
+    },
+  });
+  const blockVolumes = () => {
+    const items = useStore.getState().items;
+    const shown = items.filter(
+      (i) => i.type !== "sketch" && i.visible !== false,
+    );
+    return Object.fromEntries(
+      shown.map((i) => [
+        i.name,
+        Math.abs(
+          occAddon.shapeVolume(
+            buildItemShapeLocal(i, items, activePrecision()),
+            1e-9,
+          ),
+        ),
+      ]),
+    );
+  };
+
+  // A join Fusion says leaves its bodies apart joined each piece only to the
+  // body it touches.  Fused as one, every body but the first vanished into
+  // it: a jig's blade guard, and the second of each pair of mirrored parts.
+  it("joins each piece only to the body it touches when Fusion keeps the bodies apart", async () => {
+    useStore.getState().newDocument();
+    const join = {
+      name: "Extrude2",
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: blocksExtrude(0, 0.2, 0.5, ["Left", "Right"]),
+      inputs: {
+        participantBodies: ["Left", "Right"].map((name) => ({
+          type: "adsk::fusion::BRepBody",
+          name,
+        })),
+      },
+    };
+    const result = await executeFusionPlan(
+      planFromProbe(twoBlocksProbe([join], [0.7, 1.4])),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const v = blockVolumes();
+    expect(Object.keys(v).sort(), JSON.stringify(v)).toEqual(["Left", "Right"]);
+    expect(v.Left).toBeCloseTo(0.7, 9);
+    expect(v.Right).toBeCloseTo(1.4, 9);
+  }, 60000);
+
   // Fusion text is a box: a corner, an angle and a size.  It comes across as
   // text laid on a dashed line, its ink centred in Fusion's box, and an
   // extrude of the text object takes every letter, counters left open.  The

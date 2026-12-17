@@ -15,7 +15,7 @@ import {
 import { resolveItemDepth } from "../geometryParams.js";
 import { MOVED_AND_TURNED } from "../../store/uiToolReset.js";
 import { variablesToMap } from "../../utils/formulas.js";
-import { loftItem, withCommitGuard } from "../occClient.js";
+import { loftItem, touchingItems, withCommitGuard } from "../occClient.js";
 import { addBevel, addPushPull, localSelection } from "./bodyEdits.js";
 import { regionsAmong, withLiveDepth, withLivePolygons } from "../csgUtils.js";
 import { readFaceProfile } from "../cameraControls/extrudeGeometry.js";
@@ -263,10 +263,10 @@ async function addExtrude(
   // Read after any face outlines: the store moves on while they're read.
   const store = useStore.getState();
   const isCut = step.op === "cut";
-  const defsFrom = (firstId) =>
-    profiles.map((profile, i) =>
+  const defsFrom = (firstId, which = profiles.map((_, i) => i)) =>
+    which.map((k, i) =>
       buildExtrudeDef(
-        profile,
+        profiles[k],
         step.depth,
         isCut,
         step.startOffset,
@@ -328,14 +328,23 @@ async function addExtrude(
       `${step.name}: its ${defs.length} bodies were named by matching them to Fusion's by volume, then by position`,
     );
   } else if (step.op === "join") {
-    const maxId = maxItemId(store.history);
     // A pattern's copies are one body here, named once.
     const hosts = [...new Set(step.targets.map((name) => bodies.get(name)))];
-    await runExtrudeUnion(defsFrom(maxId + 2), hosts, maxId + 1);
-    named(maxId + 1, step.bodyNames[0]);
-    // Every body Fusion lists is in it: lumps it named apart are one body
-    // here (features.js#extrudeLeaves).
-    for (const n of step.bodyNames) bodies.set(n, maxId + 1);
+    const probes = defsFrom(maxItemId(store.history) + 1);
+    for (const group of await joinGroups(step, hosts, probes, bodies)) {
+      // A body no piece touches is left as it was.
+      if (!group.prisms.length) continue;
+      const maxId = maxItemId(useStore.getState().history);
+      await runExtrudeUnion(
+        defsFrom(maxId + 2, group.prisms),
+        group.hosts,
+        maxId + 1,
+      );
+      named(maxId + 1, group.names[0]);
+      // Every body Fusion lists is in one: lumps it named apart are one body
+      // here (features.js#extrudeLeaves).
+      for (const n of group.names) bodies.set(n, maxId + 1);
+    }
   } else {
     // One cut step per body.  A pattern's copies are one body, cut once, as
     // are a body's lumps Fusion named apart; the cut keeps the body's name,
@@ -356,6 +365,71 @@ async function addExtrude(
     }
   }
   await waitForSettled();
+}
+
+// Which prisms of a join go into which body.  A join that Fusion says leaves
+// several of its bodies apart joins each piece only to the bodies it
+// touches: a chamfer jig's Extrude8 adds a rim to the jig and two pads to
+// its blade guard, and fused as one the guard vanished into the jig.  The
+// pieces are grouped by contact, piece to body and piece to piece; one that
+// touches nothing goes with the first body, as the whole join did before.
+// A join that leaves one body merged everything it took, as before.
+async function joinGroups(step, hosts, defs, bodies) {
+  const all = {
+    prisms: defs.map((_, i) => i),
+    hosts,
+    names: step.bodyNames,
+  };
+  if (hosts.length < 2 || step.bodyNames.length < 2) return [all];
+  const store = useStore.getState();
+  const hostItems = hosts.map((id) => store.items.find((i) => i.id === id));
+  const ask = (items, candidates) =>
+    touchingItems({
+      items,
+      candidates,
+      allItems: store.items,
+      printPrecision: activePrecision(store),
+      tolerance: 1e-4,
+    });
+  // Union-find over prisms 0..n-1 and hosts n..n+h-1.
+  const n = defs.length;
+  const parent = [...Array(n + hosts.length).keys()];
+  const find = (k) => (parent[k] === k ? k : (parent[k] = find(parent[k])));
+  const join = (a, b) => (parent[find(a)] = find(b));
+  for (let i = 0; i < n; i++) {
+    for (const id of await ask([defs[i]], hostItems))
+      join(i, n + hosts.indexOf(id));
+    const later = defs.slice(i + 1);
+    if (later.length)
+      for (const id of await ask([defs[i]], later))
+        join(
+          i,
+          defs.findIndex((d) => d.id === id),
+        );
+  }
+  const groups = new Map();
+  hosts.forEach((id, h) => {
+    const g = groups.get(find(n + h)) ?? { prisms: [], hosts: [], names: [] };
+    g.hosts.push(id);
+    groups.set(find(n + h), g);
+  });
+  // Each group keeps the names of the bodies in it.  A name Fusion lists
+  // that no body had before, or a group left with no name at all, means
+  // Fusion joined differently than contact says: join everything, as before.
+  for (const name of step.bodyNames) {
+    const g = [...groups.values()].find((x) =>
+      x.hosts.includes(bodies.get(name)),
+    );
+    if (!g) return [all];
+    g.names.push(name);
+  }
+  if (groups.size < 2 || [...groups.values()].some((g) => !g.names.length))
+    return [all];
+  const [first] = [...groups.values()].filter((g) =>
+    g.names.includes(step.bodyNames[0]),
+  );
+  for (let i = 0; i < n; i++) (groups.get(find(i)) ?? first).prisms.push(i);
+  return [...groups.values()];
 }
 
 // A loft the way the Loft tool commits one (cameraControls/sweep.js
