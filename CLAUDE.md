@@ -1631,7 +1631,11 @@ sources are picked) that reuses the creation UI.
   folder, and folders are now written into the .pcad (they used to be lost on
   a file round trip). Playing a motion is DISPLAY ONLY
   (`componentMotionTool.js` moves meshes from a captured rest pose and puts
-  them back); it never touches items or the timeline. Collision detection
+  them back); it never touches items or the timeline. So are a component's
+  eye and Solo: the eye is a `hidden` flag on the folder, applied by
+  `finalizeVisibility` (`hiddenByComponents`, `soloShows`), never written into
+  the timeline's `hiddenIds` -- which also hold bodies a boolean consumed, so
+  showing a component that way would bring those back. Collision detection
   (`componentCollision.js`, three-mesh-bvh) counts only surfaces that CROSS:
   coplanar faces and faces meeting along a shared edge are contact, and pairs
   already crossing at rest (a pin in its hole) are ignored for that run. The

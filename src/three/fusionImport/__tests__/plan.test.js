@@ -6,6 +6,8 @@ import { solveConstraints } from "../../sketchSolver.js";
 import { variablesToMap } from "../../../utils/formulas.js";
 import { applyDerivedShapes } from "../../sketchDerived.js";
 import { extrudeStep, loftStep } from "../features.js";
+import { tokenIdentity } from "../uniqueNames.js";
+import zlib from "zlib";
 
 const read = (name) =>
   JSON.parse(fs.readFileSync(`test-files/${name}`, "utf8"));
@@ -215,6 +217,137 @@ describe("planFromProbe", () => {
       "Thinner: not imported yet, because it offsets faces of 2 bodies at once",
     ])
       expect(plan.report).toContain(line);
+  });
+
+  // Which way a face extrude goes can be stored on the feature, where the API
+  // can't read it: the chess board join that goes into its base goes outward
+  // once its distance is edited.  Version 11 of the probe measures it, by
+  // where the bodies gained or lost material either side of the start, and
+  // that wins over the outward rule.
+  it("builds a face extrude the way the probe measured Fusion built it", () => {
+    const probe = read("fusion-block-probe.json");
+    const block = planFromProbe(probe).steps.at(-1).bodyName;
+    const face = (z, normal) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      area: 4,
+      point: [0, 0, z],
+      normal,
+    });
+    const up = face(1, [0, 0, 1]);
+    const at = (t, before, after) => ({
+      t,
+      before: { [block]: before },
+      after: { [block]: after },
+    });
+    const extrude = (name, operation, expression, value, samples, start) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation,
+        extentOne: {
+          type: "adsk::fusion::DistanceExtentDefinition",
+          distance: { expression, value },
+        },
+        ...(start && { startExtent: start }),
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: block }] },
+        participantBodies: [{ type: "adsk::fusion::BRepBody", name: block }],
+      },
+      inputs: { profile: { items: [up] } },
+      ...(samples && {
+        sides: {
+          bodies: [block],
+          faces: [{ point: up.point, normal: up.normal, samples }],
+        },
+      }),
+    });
+    // The cable guard's cut starts from the bottom face, 1 below the top.
+    const fromBottom = {
+      type: "adsk::fusion::FromEntityStartDefinition",
+      entity: face(0, [0, 0, -1]),
+      offset: { value: 0 },
+    };
+    probe.timeline.push(
+      extrude("Inward", 0, "2 mm", 0.2, [
+        at(0.1, "outside", "outside"),
+        at(-0.1, "outside", "inside"),
+      ]),
+      extrude("Outward", 0, "2 mm", 0.2, [
+        at(0.1, "outside", "inside"),
+        at(-0.1, "outside", "outside"),
+      ]),
+      // Into material already there it adds nothing, as it doesn't here.
+      extrude("Nothing", 0, "2 mm", 0.2, [
+        at(0.1, "outside", "outside"),
+        at(-0.1, "inside", "inside"),
+      ]),
+      extrude("Unsure", 0, "2 mm", 0.2, [
+        at(0.1, "outside", "outside"),
+        at(-0.1, "on", "inside"),
+      ]),
+      extrude("Unmeasured", 0, "2 mm", 0.2),
+      extrude(
+        "Up",
+        1,
+        "0.5 mm",
+        0.05,
+        [at(-0.975, "inside", "outside"), at(-1.025, "outside", "outside")],
+        fromBottom,
+      ),
+      extrude(
+        "Down",
+        1,
+        "0.5 mm",
+        0.05,
+        [at(-0.975, "inside", "inside"), at(-1.025, "inside", "outside")],
+        fromBottom,
+      ),
+      // A cut through a face of a body it leaves alone (a model of the part
+      // a case fits round) leaves that body as it was, whichever way it went.
+      extrude("Bystander", 1, "-2 mm", -0.2, [
+        {
+          t: 0.1,
+          before: { [block]: "outside", Meter: "outside" },
+          after: { [block]: "outside", Meter: "outside" },
+        },
+        {
+          t: -0.1,
+          before: { [block]: "outside", Meter: "inside" },
+          after: { [block]: "outside", Meter: "inside" },
+        },
+      ]),
+    );
+    const plan = planFromProbe(probe);
+    const depth = (n) => plan.steps.find((s) => s.name === n)?.depth;
+    const got = Object.fromEntries(
+      [
+        "Inward",
+        "Outward",
+        "Nothing",
+        "Unsure",
+        "Unmeasured",
+        "Up",
+        "Down",
+        "Bystander",
+      ].map((n) => [n, depth(n)]),
+    );
+    expect(got).toEqual({
+      Inward: "-2",
+      Outward: "2",
+      Nothing: "-2",
+      Unsure: "2",
+      Unmeasured: "2",
+      Up: "0.5",
+      Down: "-0.5",
+      Bystander: "-2",
+    });
+    const flipped = plan.report.filter((l) => l.includes("the other way"));
+    expect(flipped).toEqual(
+      ["Inward", "Nothing", "Down"].map(
+        (n) =>
+          `${n}: built the other way from its distance, which is the way Fusion built it`,
+      ),
+    );
   });
 
   // Combine's target and tools are read with the timeline rolled back, so
@@ -577,6 +710,31 @@ describe("planFromProbe", () => {
     expect(plan.report.join("\n")).toMatch(/left off Sketch1.*mirrored/);
   });
 
+  // A canvas in a component sits on a plane in that component's frame, so
+  // its picture goes where the component's placing moves it, like the
+  // component's sketches.
+  it("moves a canvas with the component it is in", () => {
+    const probe = read("fusion-block-probe.json");
+    probe.version = 12;
+    probe.occurrences = [
+      {
+        name: "Part:1",
+        component: "Part",
+        transform: [1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1],
+      },
+    ];
+    probe.timeline.unshift({
+      ...canvasEntry([0, 1, 0], [1, 0, 0], [4, 0, 0, 0, 3, 0]),
+      component: "Part",
+    });
+    const own = planFromProbe(probe).steps[0];
+    expect(own).toMatchObject({ kind: "sketch", name: "Photo" });
+    // Fusion's (1.5, 2, 0) moved by (1, 2, 3) is (2.5, 4, 3): scene (2.5, 3, -4).
+    expect(["x", "y", "z"].map((k) => +own.position[k].toFixed(9) + 0)).toEqual(
+      [2.5, 3, -4],
+    );
+  });
+
   // A probe before version 4 has only the path of Fusion's temporary copy.
   it("says when a canvas's picture isn't in the dump", () => {
     const probe = read("fusion-block-probe.json");
@@ -719,6 +877,43 @@ describe("planFromProbe", () => {
     expect(
       planFromProbe(probe).steps.find((s) => s.name === "Extrude2").targets,
     ).toEqual(["Plate"]);
+  });
+
+  // Fusion lists an extrude's bodies at the END of its timeline, so it can
+  // name lumps a step split off a body as bodies of their own.  Here a body's
+  // lumps stay one body, which the executor gives every name -- unless a cut
+  // of several bodies made them, when nothing says whose lump is whose.
+  it("counts the lumps Fusion lists after a join as its body, but not after a cut of several", () => {
+    const probe = read("fusion-plate-probe.json");
+    const body = (name) => ({ type: BODY, name });
+    const step = (from, name, participants, bodies) => {
+      const s = structuredClone(probe.timeline.find((e) => e.name === from));
+      s.name = name;
+      s.inputs = { participantBodies: participants.map(body) };
+      s.entity.bodies.items = bodies.map(body);
+      return s;
+    };
+    probe.timeline.push(
+      {
+        name: "Copy1",
+        entityType: "adsk::fusion::CopyPasteBody",
+        entity: {
+          sourceBody: { items: [body("Plate")] },
+          bodies: { items: [body("Lid")] },
+        },
+      },
+      step("Extrude3", "Boss", ["Plate"], ["Plate", "Split"]),
+      step("Extrude2", "Hole", ["Split"], ["Split"]),
+      step("Extrude2", "Both", ["Plate", "Lid"], ["Plate", "Lid", "Shard"]),
+      step("Extrude2", "Last", ["Shard"], ["Shard"]),
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.map((s) => s.name)).toEqual(
+      expect.arrayContaining(["Boss", "Hole", "Both"]),
+    );
+    expect(plan.report).toContain(
+      "Last: not imported yet, because its body Shard was not imported",
+    );
   });
 });
 
@@ -947,6 +1142,324 @@ describe("circular patterns", () => {
     expect(plan.report).toContain(
       "Meet: not imported yet, because it intersects Ring's copies with each other, which PurpleCAD makes as one body",
     );
+  });
+});
+
+// Fusion's RectangularPatternFeature of bodies as the probe writes it (the
+// chess board's R-Pattern1): each direction's count, distance (cm) and
+// direction, whether the distance is the whole extent or the spacing, where
+// the instances are (moves, row-major), and the bodies after it, the sources
+// among them.
+function rectangularPattern(
+  name,
+  sources,
+  copies,
+  { one, two, extent = true, at = [], patterns = BODY, symmetric = false },
+) {
+  const body = (n) => ({ type: BODY, name: n });
+  const move = ([x, y, z]) => [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1];
+  return {
+    name,
+    entityType: "adsk::fusion::RectangularPatternFeature",
+    entity: {
+      quantityOne: { value: one[0] },
+      distanceOne: { value: one[1] },
+      directionOne: { array: one[2] },
+      quantityTwo: { value: two?.[0] ?? 1 },
+      distanceTwo: { value: two?.[1] ?? 0 },
+      directionTwo: two ? { array: two[2] } : null,
+      patternDistanceType: extent ? 0 : 1,
+      isSymmetricInDirectionOne: symmetric,
+      isSymmetricInDirectionTwo: false,
+      suppressedElementsIds: [],
+      bodies: {
+        count: copies.length + sources.length,
+        items: [...copies, ...sources].map(body),
+      },
+      patternElements: {
+        items: at.map((p, id) => ({ id, transform: { array: move(p) } })),
+      },
+    },
+    inputs: {
+      inputEntities: {
+        items: sources.map((n) => ({ type: patterns, name: n })),
+      },
+    },
+  };
+}
+
+describe("rectangular patterns", () => {
+  const body = (name) => ({ type: BODY, name });
+  // The plate and a copy of it, so a pattern can take two bodies.
+  const plateAndLid = () => {
+    const probe = read("fusion-plate-probe.json");
+    probe.timeline.push({
+      name: "Copy1",
+      entityType: "adsk::fusion::CopyPasteBody",
+      entity: {
+        sourceBody: { items: [body("Plate")] },
+        bodies: { items: [body("Lid")] },
+      },
+    });
+    return probe;
+  };
+
+  // The chess board's pattern: two bodies, two along Fusion's Y and more
+  // along -X, its distances the whole extent of each row.  PurpleCAD's grid
+  // runs along the scene's axes (Fusion's Y is the scene's -z), and its
+  // pattern takes one body, so there is one per body, each holding the copies
+  // Fusion named after it.
+  it("plans a grid of bodies along Fusion's axes, one pattern per body", () => {
+    const probe = plateAndLid();
+    probe.timeline.push(
+      rectangularPattern(
+        "R-Pattern1",
+        ["Plate", "Lid"],
+        [
+          "Plate (1)",
+          "Lid (2)",
+          "Plate (3)",
+          "Lid (1)",
+          "Plate (2)",
+          "Lid (3)",
+        ],
+        {
+          one: [2, 3, [0, 1, 0]],
+          two: [2, 4, [-1, 0, 0]],
+          at: [
+            [0, 0, 0],
+            [0, 3, 0],
+            [-4, 0, 0],
+            [-4, 3, 0],
+          ],
+        },
+      ),
+      // Three 1.5 cm apart up Fusion's Z, the scene's y.
+      rectangularPattern("Spaced", ["Plate"], ["Plate (4)", "Plate (5)"], {
+        one: [3, 1.5, [0, 0, 1]],
+        extent: false,
+        at: [
+          [0, 0, 0],
+          [0, 0, 1.5],
+          [0, 0, 3],
+        ],
+      }),
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.report.join("\n")).not.toMatch(/R-Pattern1|Spaced/);
+    const grid = { countX: 2, countY: 1, countZ: 2, dx: -4, dy: 0, dz: -3 };
+    const patterns = plan.steps.filter((s) => s.kind === "pattern");
+    expect(patterns.map((s) => s.bodyName)).toEqual([
+      "R-Pattern1 (Plate)",
+      "R-Pattern1 (Lid)",
+      "Spaced",
+    ]);
+    expect(patterns[0]).toMatchObject({
+      patternType: "rectangular",
+      source: "Plate",
+      copies: ["Plate (1)", "Plate (3)", "Plate (2)"],
+      count: 4,
+    });
+    expect(patterns[1]).toMatchObject({
+      source: "Lid",
+      copies: ["Lid (2)", "Lid (1)", "Lid (3)"],
+    });
+    for (const [k, v] of Object.entries(grid)) {
+      expect(patterns[0].grid[k], `R-Pattern1 ${k}`).toBeCloseTo(v, 12);
+      expect(patterns[1].grid[k], `R-Pattern1 (Lid) ${k}`).toBeCloseTo(v, 12);
+    }
+    expect(patterns[2].grid).toMatchObject({ countX: 1, countY: 3, countZ: 1 });
+    expect(patterns[2].grid.dy).toBeCloseTo(1.5, 12);
+  });
+
+  // Each body's copies are one body here, so a later step taking only some
+  // of either body's copies is refused, as for a circular pattern -- the
+  // first body's too, though the second body's pattern has the same name.
+  it("refuses a step that takes only some of one body's copies", () => {
+    const probe = plateAndLid();
+    probe.timeline.push(
+      rectangularPattern(
+        "R-Pattern1",
+        ["Plate", "Lid"],
+        ["Plate (1)", "Plate (2)", "Lid (1)", "Lid (2)"],
+        { one: [3, 3, [0, 1, 0]] },
+      ),
+      {
+        name: "Some",
+        entityType: "adsk::fusion::CombineFeature",
+        entity: {
+          operation: 0,
+          isKeepToolBodies: false,
+          isNewComponent: false,
+        },
+        inputs: {
+          targetBody: body("Lid"),
+          toolBodies: { items: [body("Plate (1)")] },
+        },
+      },
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.map((s) => s.name)).not.toContain("Some");
+    expect(plan.report).toContain(
+      "Some: not imported yet, because it changes only some of R-Pattern1 (Plate)'s copies, which PurpleCAD makes as one body",
+    );
+  });
+
+  it("skips a rectangular pattern it can't make, saying why", () => {
+    const probe = plateAndLid();
+    const one = [2, 3, [0, 1, 0]];
+    probe.timeline.push(
+      rectangularPattern("Slanted", ["Plate"], ["a1"], {
+        one: [2, 3, [1, 1, 0]],
+      }),
+      rectangularPattern("Both", ["Plate"], ["b1", "b2"], {
+        one: [3, 3, [0, 1, 0]],
+        symmetric: true,
+      }),
+      // Fusion's names say nothing about which body these copy.
+      rectangularPattern("Renamed", ["Plate", "Lid"], ["c1", "c2"], { one }),
+      rectangularPattern("Elsewhere", ["Plate"], ["Plate (1)"], {
+        one,
+        at: [
+          [0, 0, 0],
+          [0, 5, 0],
+        ],
+      }),
+      rectangularPattern("Faces", ["Plate"], ["e1"], {
+        one,
+        patterns: "adsk::fusion::BRepFace",
+      }),
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.filter((s) => s.kind === "pattern")).toEqual([]);
+    expect(plan.report).toEqual(
+      expect.arrayContaining([
+        "Slanted: not imported yet, because its directions don't lie along two different axes",
+        "Both: not imported yet, because it spreads both ways from its bodies",
+        "Renamed: not imported yet, because Fusion's names for its copies don't say which body each copies",
+        "Elsewhere: not imported yet, because its instances aren't where a rectangular pattern puts them",
+        "Faces: not imported yet, because it patterns a BRepFace, not a body",
+      ]),
+    );
+  });
+});
+
+describe("components", () => {
+  // The plate's body in a component of its own, as Fusion lists them: the
+  // design's components, each occurrence with its transform (row-major, cm),
+  // and which component each body is in.  The root is the component no
+  // occurrence places.
+  const withComponents = (bodies, occurrences) => {
+    const probe = read("fusion-plate-probe.json");
+    probe.components = [
+      "Design",
+      ...new Set(occurrences.map((o) => o.component)),
+    ];
+    probe.occurrences = occurrences;
+    probe.bodies = bodies.map(([component, name]) => ({ component, name }));
+    probe.timeline.unshift({
+      name: "Part:1",
+      entityType: "adsk::fusion::Occurrence",
+      entity: {},
+    });
+    return probe;
+  };
+  const moved = [1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1];
+  const still = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+  // Fusion's (1, 2, 3) cm is the scene's (1, 3, -2): Z-up to Y-up.
+  it("plans a component for each occurrence, moved where Fusion places it", () => {
+    const plan = planFromProbe(
+      withComponents(
+        [["Part", "Plate"]],
+        [{ name: "Part:1", component: "Part", transform: moved }],
+      ),
+    );
+    expect(plan.report.join("\n")).not.toMatch(/Part/);
+    expect(plan.components).toHaveLength(1);
+    const [part] = plan.components;
+    expect(part).toMatchObject({
+      name: "Part",
+      component: "Part",
+      bodyNames: ["Plate"],
+    });
+    const at = new THREE.Vector3().setFromMatrixPosition(
+      new THREE.Matrix4().fromArray(part.moves[0]),
+    );
+    expect(at.toArray().map((v) => +v.toFixed(12) + 0)).toEqual([1, 3, -2]);
+  });
+
+  // A component placed twice is two components here, named by occurrence;
+  // one placed where it was drawn needs no move.
+  it("names each placing of a component used twice, and moves only what moved", () => {
+    const plan = planFromProbe(
+      withComponents(
+        [["Part", "Plate"]],
+        [
+          { name: "Part:1", component: "Part", transform: still },
+          { name: "Part:2", component: "Part", transform: moved },
+        ],
+      ),
+    );
+    expect(plan.components.map((c) => [c.name, c.moves[0] === null])).toEqual([
+      ["Part:1", true],
+      ["Part:2", false],
+    ]);
+  });
+
+  // A version 12 dump says which component each feature is in, and the
+  // feature is built where that component's first placing puts it: the
+  // sketch moves with it and the body needs no move afterwards, while a
+  // second placing still moves its copy from there.
+  it("builds a component's features where its placing puts them, given their component", () => {
+    const probe = withComponents(
+      [["Part", "Plate"]],
+      [
+        { name: "Part:1", component: "Part", transform: moved },
+        { name: "Part:2", component: "Part", transform: still },
+      ],
+    );
+    probe.version = 12;
+    for (const e of probe.timeline)
+      if (e.name === "Outline" || e.name === "Extrude1") e.component = "Part";
+    const plan = planFromProbe(probe);
+    const outline = plan.steps.find((s) => s.name === "Outline");
+    const features = plan.steps.find((s) => s.name === "Features");
+    // Fusion's (1, 2, 3) cm is the scene's (1, 3, -2).
+    const shift = ["x", "y", "z"].map(
+      (k) => +(outline.position[k] - features.position[k]).toFixed(12) + 0,
+    );
+    expect(shift).toEqual([1, 3, -2]);
+    expect(plan.components.map((c) => c.name)).toEqual(["Part:1", "Part:2"]);
+    expect(plan.components[0].moves).toEqual([null]);
+    const back = new THREE.Vector3().setFromMatrixPosition(
+      new THREE.Matrix4().fromArray(plan.components[1].moves[0]),
+    );
+    expect(back.toArray().map((v) => +v.toFixed(12) + 0)).toEqual([-1, -3, 2]);
+  });
+
+  // The importer knows a body by name, so a name two components use stays
+  // out of both; a component none of whose bodies are built isn't made, and
+  // says so, but one whose bodies are built under shared names says only that.
+  it("leaves out a body whose name another component uses, and an empty component", () => {
+    const plan = planFromProbe(
+      withComponents(
+        [
+          ["Part", "Plate"],
+          ["Design", "Plate"],
+          ["Other", "Bracket"],
+        ],
+        [
+          { name: "Part:1", component: "Part", transform: moved },
+          { name: "Other:1", component: "Other", transform: still },
+        ],
+      ),
+    );
+    expect(plan.components).toEqual([]);
+    expect(plan.report.filter((l) => /^(Part|Other):1/.test(l))).toEqual([
+      "Part:1: Plate is a name other components use too, so it stays outside it",
+      "Other:1: none of Other's bodies are imported, so it isn't made",
+    ]);
   });
 });
 
@@ -1921,5 +2434,138 @@ describe("offsets and points on circles", () => {
     const [L0, L1, C0, C1] = res.shapes;
     expect(L0.y1 - C0.y1, `C0 ${JSON.stringify(C0)}`).toBeCloseTo(1, 5);
     expect(C1.x1 - L1.x1, `C1 ${JSON.stringify(C1)}`).toBeCloseTo(1, 5);
+  });
+});
+
+// A Fusion entity token as the probe writes one: base64 of a short header and
+// gzipped text ending in the GUIDs of the occurrences it is seen through, the
+// GUID of its component and its number there.
+function fusionToken(component, number, through = []) {
+  const text = [
+    "0 8 0 0 1 2 1 0 0 128",
+    ...[...through, component].map((g) => `36 ${g}`),
+    `0 0 8 0 ${number}`,
+  ].join(" ");
+  return Buffer.concat([
+    Buffer.from("fefe0100000046524b657900", "hex"),
+    zlib.gzipSync(text),
+  ]).toString("base64");
+}
+
+// Fusion's names repeat: a sketch's or feature's across components, a body's
+// anywhere.  The importer knows them by name, so the plan gives each its own,
+// from the component and entity its token names, and keeps Fusion's to show.
+describe("names Fusion repeats", () => {
+  const A = "00000000-0000-4000-8000-00000000000a";
+  const B = "00000000-0000-4000-8000-00000000000b";
+  const ROOT = "00000000-0000-4000-8000-000000000001";
+  const OCC = "00000000-0000-4000-8000-000000000002";
+
+  it("reads the same body from its own token and from one seen through an occurrence", () => {
+    const own = tokenIdentity(fusionToken(A, 12964));
+    expect(own).toEqual({ component: A, entity: `${A}:12964` });
+    expect(tokenIdentity(fusionToken(A, 12964, [ROOT, OCC]))).toEqual(own);
+    expect(tokenIdentity(fusionToken(B, 12964)).entity).not.toBe(own.entity);
+    // The test dumps' made-up tokens name nothing.
+    expect(tokenIdentity("p1,0")).toBeNull();
+  });
+
+  // A rectangle sketch named Plate in each of components A and B, both drawn
+  // before either is extruded, so neither can be told from the other by
+  // when it was made; each extruded 5 mm into a body named Plate by an
+  // Extrude1 of its own component; and an Extrude2 in B joining A's
+  // rectangle onto B's Plate.  Its tokens are made by fusionToken.
+  const twoPlates = () => read("fusion-two-plates-probe.json");
+
+  it("labels a sketch, feature and body named as one in another component with its component", () => {
+    const plan = planFromProbe(twoPlates());
+    expect(plan.steps.map((s) => [s.name, s.sketch, s.bodyNames])).toEqual([
+      ["Plate [A]", undefined, undefined],
+      ["Plate [B]", undefined, undefined],
+      ["Extrude1 [A]", "Plate [A]", ["Plate [A]"]],
+      ["Extrude1 [B]", "Plate [B]", ["Plate [B]"]],
+      // In B, of A's sketch: its profile's token says whose.
+      ["Extrude2", "Plate [A]", ["Plate [B]"]],
+    ]);
+    expect(plan.names).toEqual({
+      "Plate [A]": "Plate",
+      "Plate [B]": "Plate",
+      "Extrude1 [A]": "Extrude1",
+      "Extrude1 [B]": "Extrude1",
+    });
+    expect(
+      plan.components.map((c) => [c.name, c.bodyNames]),
+      plan.report.join("\n"),
+    ).toEqual([
+      ["A", ["Plate [A]"]],
+      ["B", ["Plate [B]"]],
+    ]);
+  });
+
+  it("leaves a dump that repeats no name as it was", () => {
+    const probe = twoPlates();
+    probe.timeline.splice(1, 1);
+    probe.timeline.splice(2, 2);
+    probe.bodies.pop();
+    const plan = planFromProbe(probe);
+    expect(plan.names).toEqual({});
+    expect(plan.steps.map((s) => s.name)).toEqual(["Plate", "Extrude1"]);
+  });
+
+  // Cut and pasted into another component, a body comes back with a new
+  // token: the Enclosure's Left Hinge has three.  One body carried on, it
+  // keeps its name, and the component it ends in still finds it.
+  it("carries a body cut and pasted into another component on under its name", () => {
+    const probe = read("fusion-plate-probe.json");
+    const [before, after] = [fusionToken(A, 5), fusionToken(B, 6)];
+    probe.timeline[1].entity.bodies.items[0].entityToken = before;
+    probe.timeline.push({
+      name: "CutPasteBodies1",
+      component: "B",
+      entityType: "adsk::fusion::CutPasteBody",
+      inputs: {
+        sourceBody: {
+          items: [{ type: BODY, name: "Plate", entityToken: before }],
+        },
+      },
+      entity: {
+        bodies: { items: [{ type: BODY, name: "Plate", entityToken: after }] },
+      },
+    });
+    probe.components = ["Design", "B"];
+    probe.occurrences = [
+      {
+        name: "B:1",
+        component: "B",
+        transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      },
+    ];
+    probe.bodies = [{ ...probe.bodies[0], component: "B", token: after }];
+    const plan = planFromProbe(probe);
+    expect(plan.names).toEqual({});
+    expect(plan.components.map((c) => [c.name, c.bodyNames])).toEqual([
+      ["B", ["Plate"]],
+    ]);
+  });
+
+  // Benchy Balancer's pattern of its Anchor makes a second body named Anchor
+  // beside the first.  By name the copy was the source, and the pattern
+  // made "0 bodies for 1 copies".
+  it("patterns a body whose copy Fusion names as the body itself", () => {
+    const probe = read("fusion-plate-probe.json");
+    const source = fusionToken(A, 7);
+    const pattern = circularPattern("Twin", "Plate", ["Plate"], {
+      count: 2,
+      degrees: 360,
+    });
+    pattern.inputs.inputEntities.items[0].entityToken = source;
+    pattern.entity.bodies.items[0].entityToken = fusionToken(A, 8);
+    pattern.entity.bodies.items[1].entityToken = source;
+    probe.timeline.push(pattern);
+    const plan = planFromProbe(probe);
+    const step = plan.steps.find((s) => s.kind === "pattern");
+    expect(step, plan.report.join("\n")).toBeDefined();
+    expect([step.source, step.copies]).toEqual(["Plate", ["Plate [2]"]]);
+    expect(plan.names).toEqual({ "Plate [2]": "Plate" });
   });
 });

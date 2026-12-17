@@ -1,6 +1,6 @@
 // The body features of a Fusion probe dump as PurpleCAD build steps: extrude,
-// move, combine, copy and the bevels.  Pure, like plan.js, which calls these
-// in timeline order and owns the sketches.
+// move, combine, copy and the bevels (patterns are in patterns.js).  Pure,
+// like plan.js, which calls these in timeline order and owns the sketches.
 
 import * as THREE from "three";
 import { lengthFormula } from "./expressions.js";
@@ -13,13 +13,13 @@ export const kind = (type) =>
 
 // A list as the probe writes it: {items: [...]}, a bare array (Offset Faces'
 // inputFaces), or a single object.
-const items = (v) =>
+export const items = (v) =>
   v?.items ?? (Array.isArray(v) ? v : v && !v.error && v.type ? [v] : []);
 
 // A list the probe cut short: before version 5 it wrote at most 25 items of
 // any list, and a medal's 33 letters came across as 25, silently.  Says which
 // list, or null when it's whole.
-const shortOf = (v, what) =>
+export const shortOf = (v, what) =>
   typeof v?.count === "number" &&
   Array.isArray(v.items) &&
   v.count > v.items.length
@@ -117,14 +117,79 @@ function extrudeDepth(f, sketchTransform, start) {
   return { reason: `it extends to a ${k}, not a distance or a face` };
 }
 
+// Which way a face extrude went in Fusion, from where its bodies gained or
+// lost material half its distance either side of its start (the probe's
+// `sides`, version 11): 1 the way its distance says along the outward normal,
+// -1 the other way, 0 when they don't say.  For each way, what an extrude
+// that way would leave at the two points is compared with what Fusion left.
+// A join into material already there adds nothing, so it fits whichever way
+// left the other point as it was.  Only the bodies it worked on count: a
+// cut through a face of a body it leaves alone (LCR Meter's and Enclosure's
+// cuts through a model of the part the case fits round) leaves that body as
+// it was whichever way it went, which reads as "not this way".
+export function sideDirection(sides, op, distance, start, participants = []) {
+  const counted = (state) =>
+    Object.entries(state ?? {})
+      .filter(([b]) => !participants.length || participants.includes(b))
+      .map(([, v]) => v);
+  const held = (state) => counted(state).includes("inside");
+  const votes = new Set();
+  for (const face of sides?.faces ?? []) {
+    // Each face is sampled from its own plane, level with the first to
+    // OFF_PLANE when it starts from a face.
+    const at = (t) => face.samples?.find((x) => Math.abs(x.t - t) < OFF_PLANE);
+    const given = at(start + distance / 2);
+    const other = at(start - distance / 2);
+    if (!given || !other) continue;
+    const states = [given, other].flatMap((x) => [x.before, x.after]);
+    if (
+      states.some((s) =>
+        counted(s).some((v) => v !== "inside" && v !== "outside"),
+      )
+    )
+      continue;
+    const fits = (side, rest) =>
+      held(side.after) === (op !== "cut") &&
+      held(rest.after) === held(rest.before);
+    const [one, two] = [fits(given, other), fits(other, given)];
+    if (one !== two) votes.add(one ? 1 : -1);
+  }
+  return votes.size === 1 ? [...votes][0] : 0;
+}
+
+// The bodies an extrude leaves.  Fusion's list is read at the END of its
+// timeline, and can name lumps it split off a body as bodies of their own:
+// the Ventnor flag's cut into 174 pieces, the Enclosure's Extrude10, which
+// joins Body4 and lists Body11 beside it.  Here a body's lumps stay one body,
+// and the executor gives every name the step lists to the body it made
+// (execute.js#addExtrude) -- except for a cut of several bodies, which can't
+// say whose lump is whose.  Counted as made, such a name had no body behind
+// it, and a cut of it took every body in the document.
+function extrudeLeaves(bodies, op, bodyNames, targets) {
+  for (const b of bodyNames)
+    if (op !== "cut" || targets.length === 1 || targets.includes(b))
+      bodies.add(b);
+  // A join merges the bodies it takes into the one Fusion reports after it;
+  // the rest are gone (the cookie cutter's Extrude5 takes all 28 into Body2).
+  if (op === "join")
+    for (const t of targets) if (!bodyNames.includes(t)) bodies.delete(t);
+}
+
 // An extrude of flat faces of bodies, as the Extrude tool extrudes a picked
 // face: the face's own outline, read from the body PurpleCAD built, is the
 // profile, and the extrude goes along the face's outward normal -- Fusion's
-// positive direction for a face too (in the sample dumps every face a join
-// used up ran outward, every face a cut used up ran inward).  The faces are
-// found again where Fusion says they are, on whichever body has them.  The
-// steps around a profile (start, extent, bodies) read as a sketch extrude's
-// do, about the plane of the first face.
+// positive direction for a face too, by the faces each extrude made (the
+// probe's `made`): in the 67 sample face extrudes with a made face level
+// with either end, it is always at the signed distance along the outward
+// normal from where the extrude starts, 17 of them on faces whose surface
+// faces the other way (isParamReversed).  Made side faces say little: a join
+// merges them into walls already there.  One join on a chess board's base
+// went inward anyway: its direction is stored on the feature, where the API
+// can't read it (edited to 8 mm and back to 4 mm, it goes outward), so where
+// the probe measured which way an extrude went (sideDirection), that wins.
+// The faces are found again where Fusion says they are, on whichever body has
+// them.  The steps around a profile (start, extent, bodies) read as a sketch
+// extrude's do, about the plane of the first face.
 function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
   const name = entry.name;
   const skip = (why) => {
@@ -148,8 +213,30 @@ function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
   const plane = [0, 0, n[0], p[0], 0, 0, n[1], p[1], 0, 0, n[2], p[2]];
   const start = startOffset(f, plane);
   if (start.reason) return skip(start.reason);
-  const depth = extrudeDepth(f, plane, start.value);
+  let depth = extrudeDepth(f, plane, start.value);
   if (depth.reason) return skip(depth.reason);
+  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
+  const participants = Array.isArray(f.participantBodies)
+    ? f.participantBodies.map((b) => b.name).filter(Boolean)
+    : [];
+  const targets = participants.length ? participants : bodyNames;
+  if (
+    kind(f.extentOne?.type) === "DistanceExtentDefinition" &&
+    sideDirection(
+      entry.sides,
+      op,
+      f.extentOne.distance.value,
+      start.value,
+      participants,
+    ) < 0
+  ) {
+    const n = Number(depth.formula);
+    const formula = Number.isFinite(n) ? String(-n) : `-(${depth.formula})`;
+    depth = { ...depth, formula };
+    report.push(
+      `${name}: built the other way from its distance, which is the way Fusion built it`,
+    );
+  }
   // Measured from each face's own plane, a start or an end at another face
   // is only one distance when the faces are level.
   const level = faces.every(
@@ -166,11 +253,6 @@ function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
   const endsAtFace = kind(f.extentOne?.type) === "ToEntityExtentDefinition";
   if (!level && (startsAtFace || endsAtFace))
     return skip("its faces are at different heights and it runs to a face");
-  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
-  const participants = Array.isArray(f.participantBodies)
-    ? f.participantBodies.map((b) => b.name).filter(Boolean)
-    : [];
-  const targets = participants.length ? participants : bodyNames;
   if (op !== "new") {
     const missing = targets.filter((b) => !bodies.has(b));
     if (!targets.length || missing.length)
@@ -185,9 +267,7 @@ function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
       `it makes ${bodyNames.length} bodies from ${faces.length} faces`,
     );
   if (depth.note) report.push(`${name}: ${depth.note}`);
-  for (const b of bodyNames) bodies.add(b);
-  if (op === "join")
-    for (const t of targets) if (!bodyNames.includes(t)) bodies.delete(t);
+  extrudeLeaves(bodies, op, bodyNames, targets);
   return {
     kind: "extrude",
     name,
@@ -287,11 +367,7 @@ export function extrudeStep(
       `it makes ${bodyNames.length} bodies from ${profiles.length} profiles`,
     );
   if (depth.note) report.push(`${name}: ${depth.note}`);
-  for (const b of bodyNames) bodies.add(b);
-  // A join merges the bodies it takes into the one Fusion reports after it;
-  // the rest are gone (the cookie cutter's Extrude5 takes all 28 into Body2).
-  if (op === "join")
-    for (const t of targets) if (!bodyNames.includes(t)) bodies.delete(t);
+  extrudeLeaves(bodies, op, bodyNames, targets);
   return {
     kind: "extrude",
     name,
@@ -566,94 +642,6 @@ export function copyStep(entry, bodies, report) {
     return skip(`its body ${from[0].name} was not imported`);
   bodies.add(to[0].name);
   return { kind: "copy", name, from: from[0].name, to: to[0].name };
-}
-
-// A circular pattern of one body, as the Pattern tool makes one: a body that
-// holds the copies, beside the body it copies.  Fusion makes every copy a body
-// of its own (the cookie cutter's Body3 to Body29); here they are one, so the
-// plan lets each copy's name stand for it, and planFromProbe refuses a later
-// step that takes only some of them.  What is patterned can only be read with
-// the timeline rolled back, so it is in the probe's `inputs`.
-export function patternStep(entry, bodies, toScene, report) {
-  const f = { ...entry.entity, ...entry.inputs };
-  const name = entry.name;
-  const skip = (why) => {
-    report.push(`${name}: not imported yet, because ${why}`);
-    return null;
-  };
-  const cut = shortOf(entry.entity.bodies, "bodies");
-  if (cut) return skip(cut);
-  const sources = items(f.inputEntities);
-  const other = sources.find((s) => kind(s.type) !== "BRepBody");
-  if (other) return skip(`it patterns a ${kind(other.type)}, not a body`);
-  if (sources.length !== 1)
-    return skip(
-      sources.length
-        ? "it patterns more than one body, and the dump doesn't say which copy is which body's"
-        : "the dump doesn't say what it patterns",
-    );
-  const source = sources[0].name;
-  if (!bodies.has(source)) return skip(`its body ${source} was not imported`);
-  if ((f.suppressedElementsIds ?? []).length)
-    return skip("some of its instances are suppressed");
-  const count = f.quantity?.value;
-  const total = Math.abs(f.totalAngle?.value);
-  const line = f.axis?.geometry;
-  if (
-    !Number.isInteger(count) ||
-    count < 2 ||
-    !(total > 0) ||
-    !line?.origin?.array ||
-    !line?.direction?.array
-  )
-    return skip("the dump doesn't give its count, angle and axis line");
-  // PurpleCAD turns copy k by angle * k / count.  Fusion spaces a full turn
-  // the same way, and a part turn from end to end, angle / (count - 1) apart.
-  const full = Math.abs(total - 2 * Math.PI) < 1e-9;
-  const spacing = total / (full ? count : count - 1);
-  const o = new THREE.Vector3(...line.origin.array);
-  const axis = new THREE.Vector3(...line.direction.array).normalize();
-  const turn = (ang) =>
-    new THREE.Matrix4()
-      .makeTranslation(o.x, o.y, o.z)
-      .multiply(new THREE.Matrix4().makeRotationAxis(axis, ang))
-      .multiply(new THREE.Matrix4().makeTranslation(-o.x, -o.y, -o.z));
-  // Which way round a part turn goes, and that the spacing above is Fusion's
-  // (a symmetric pattern isn't), is read off the instances' own transforms.
-  // The probe may list fewer instances than there are; each listed one must
-  // be a copy this makes.
-  const placed = items(f.patternElements)
-    .filter((e) => e.transform?.array)
-    .map((e) => new THREE.Matrix4().set(...e.transform.array));
-  const fits = (sign) =>
-    placed.every((m) =>
-      Array.from({ length: count }, (_, k) => turn(sign * spacing * k)).some(
-        (t) => t.elements.every((v, i) => Math.abs(v - m.elements[i]) < 1e-9),
-      ),
-    );
-  if (!full && !placed.length)
-    return skip("the dump doesn't say where its instances are");
-  const sign = fits(1) ? 1 : fits(-1) ? -1 : 0;
-  if (!sign)
-    return skip("its instances aren't where a circular pattern puts them");
-  const copies = items(entry.entity.bodies)
-    .map((b) => b.name)
-    .filter((n) => n !== source);
-  if (copies.length !== count - 1)
-    return skip(`it makes ${copies.length} bodies for ${count - 1} copies`);
-  for (const c of copies) bodies.add(c);
-  const origin = o.clone().applyMatrix4(toScene);
-  const dir = axis.clone().transformDirection(toScene);
-  return {
-    kind: "pattern",
-    name,
-    source,
-    copies,
-    count,
-    angleRad: sign * spacing * count,
-    axisOrigin: { x: origin.x, y: origin.y, z: origin.z },
-    axisDir: { x: dir.x, y: dir.y, z: dir.z },
-  };
 }
 
 // A Fusion fillet's or chamfer's edge sets, one step each: a PurpleCAD

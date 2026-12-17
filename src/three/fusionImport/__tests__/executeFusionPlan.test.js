@@ -7,7 +7,8 @@ import fs from "fs";
 import { ensureOcc } from "../../occ/init.js";
 import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
-import { executeFusionPlan, edgeChains, partialBevel } from "../execute.js";
+import { executeFusionPlan } from "../execute.js";
+import { edgeChains, partialBevel } from "../bodyEdits.js";
 import { recalculateTimeline } from "../../regenerateOrchestrator.js";
 import { textRegions } from "../texts.js";
 import { polyArea } from "../../sceneObjects/polygonUtil.js";
@@ -60,6 +61,20 @@ function measure(item, then = (p) => p) {
       6;
   }
   return { volume: Math.abs(vol), lo, hi };
+}
+
+// The same off an item's OCC rebuild, placed where the recalculation places
+// it: a lone extrude has no baked mesh to measure.
+function measureRebuilt(item) {
+  const id = buildItemShapeLocal(
+    item,
+    useStore.getState().items,
+    activePrecision(),
+  );
+  const geometryData = occAddon.tessellate(id, 0.01);
+  occAddon.releaseShape(id);
+  const { position, rotation } = buildBrushTransform(item);
+  return measure({ geometryData, position, rotation });
 }
 
 // A Fusion design in the probe's shape: a 20 x 10 mm rectangle sketched on
@@ -1196,6 +1211,206 @@ describe("executeFusionPlan", () => {
     );
   }, 60000);
 
+  // A rectangular pattern of the plate, as the chess board's R-Pattern1 is
+  // written: two along Fusion's Y, 30 mm apart, and three along -X over 50
+  // mm, so 25 mm apart.  The five copies are one body beside the plate.
+  it("lays a body out in a grid along Fusion's directions as one body holding its copies", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const body = (n) => ({ type: "adsk::fusion::BRepBody", name: n });
+    const copies = [1, 2, 3, 4, 5].map((k) => `Plate (${k})`);
+    probe.timeline.push({
+      name: "R-Pattern1",
+      entityType: "adsk::fusion::RectangularPatternFeature",
+      entity: {
+        quantityOne: { value: 2 },
+        distanceOne: { value: 3 },
+        directionOne: { array: [0, 1, 0] },
+        quantityTwo: { value: 3 },
+        distanceTwo: { value: 5 },
+        directionTwo: { array: [-1, 0, 0] },
+        patternDistanceType: 0,
+        suppressedElementsIds: [],
+        bodies: { items: [...copies, "Plate"].map(body) },
+      },
+      inputs: { inputEntities: { items: [body("Plate")] } },
+    });
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const check = (when) => {
+      const plate = visible("Plate");
+      const grid = visible("R-Pattern1");
+      expect(plate.box, `Plate ${when}`).toEqual([0, 0, 0, 20, 10, 8]);
+      // Copies at (0, 30), (-25, 0), (-25, 30), (-50, 0) and (-50, 30).
+      expect(grid.box, `R-Pattern1 ${when}`).toEqual([-50, 0, 0, 20, 40, 8]);
+      expect(
+        Math.abs(grid.volume - 5 * plate.volume),
+        `R-Pattern1 ${grid.volume} mm3, plate ${plate.volume} ${when}`,
+      ).toBeLessThan(1e-6 * plate.volume);
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
+  // The plate built in a component Fusion places twice: turned 90 degrees
+  // about Z and 50 mm along X, and moved 30 mm down Y and 10 mm up.  Each
+  // placing is a component of the tree; the second holds a copy.
+  it("puts a component's bodies in a component of their own, where Fusion places them", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    probe.components = ["Design", "Part"];
+    probe.bodies = [{ component: "Part", name: "Plate" }];
+    probe.occurrences = [
+      {
+        name: "Part:1",
+        component: "Part",
+        transform: [0, -1, 0, 5, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      },
+      {
+        name: "Part:2",
+        component: "Part",
+        transform: [1, 0, 0, 0, 0, 1, 0, -3, 0, 0, 1, 1, 0, 0, 0, 1],
+      },
+    ];
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const check = (when) => {
+      const { folders, items } = useStore.getState();
+      const inside = (name) => {
+        const folder = folders.find((f) => f.name === name);
+        expect(folder, `no component ${name} ${when}`).toBeDefined();
+        const held = items.filter(
+          (i) => i.parentId === folder.id && i.visible !== false,
+        );
+        expect(
+          held.map((i) => i.name),
+          `${name} ${when}`,
+        ).toEqual(["Plate"]);
+        const { lo, hi, volume } = measure(held[0]);
+        return { box: [...lo, ...hi].map((v) => +v.toFixed(3) + 0), volume };
+      };
+      const [one, two] = [inside("Part:1"), inside("Part:2")];
+      // 20 x 10 mm turned a quarter about Z: x -10..0, y 0..20, then 50 on.
+      expect(one.box, `Part:1 ${when}`).toEqual([40, 0, 0, 50, 20, 8]);
+      expect(two.box, `Part:2 ${when}`).toEqual([0, -30, 10, 20, -20, 18]);
+      expect(Math.abs(one.volume - two.volume), when).toBeLessThan(
+        1e-6 * one.volume,
+      );
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
+  // Two components each with a sketch and a body named Plate, both sketches
+  // drawn before either is extruded, and a join in B of A's sketch.  Known
+  // by name, the two were one: A's extrude found B's sketch, B's built over
+  // A's body, and neither went in its component, as a name both use.
+  it("builds bodies and sketches of the same name in two components as their own", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-two-plates-probe.json", "utf8"),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const check = (when) => {
+      const { folders, items } = useStore.getState();
+      const sketches = items.filter((i) => i.type === "sketch");
+      expect(
+        sketches.map((i) => i.name),
+        `sketches ${when}`,
+      ).toEqual(["Plate", "Plate"]);
+      // A: 20 x 10 x 5 mm.  B: 10 x 30 x 5 mm, joined to A's rectangle.
+      for (const [name, volume, box] of [
+        ["A", 1000, [0, 0, 0, 20, 10, 5]],
+        ["B", 2500, [0, 0, 0, 40, 30, 5]],
+      ]) {
+        const folder = folders.find((f) => f.name === name);
+        const held = items.filter(
+          (i) => i.parentId === folder?.id && i.visible !== false,
+        );
+        expect(
+          held.map((i) => i.name),
+          `${name} ${when}`,
+        ).toEqual(["Plate"]);
+        const m = measureRebuilt(held[0]);
+        expect(
+          Math.abs(m.volume - volume),
+          `${name}: ${m.volume} mm3 ${when}`,
+        ).toBeLessThan(1e-6 * volume);
+        expect(
+          [...m.lo, ...m.hi].map((v) => +v.toFixed(3) + 0),
+          `${name} box ${when}`,
+        ).toEqual(box);
+      }
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
+  // The plate drawn in a component placed turned a quarter about Z and 50
+  // mm along X, and its holes and boss drawn in the root, where Fusion's
+  // root sketch sits in world coordinates over the placed plate.  A version
+  // 12 dump says which component each feature is in, so the plate is built
+  // where its placing puts it and the root's cut and join land on it: the
+  // same solid as the plate drawn in place, turned and moved.  Moved only at
+  // the end, as an older dump has to be, the cut would miss.
+  it("builds a component's body in place, so a step in the root lands on it", async () => {
+    const plate = () =>
+      JSON.parse(fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"));
+    useStore.getState().newDocument();
+    expect((await executeFusionPlan(planFromProbe(plate()))).ok).toBe(true);
+    const flat = measure(
+      useStore
+        .getState()
+        .items.find((i) => i.name === "Plate" && i.visible !== false),
+    );
+
+    useStore.getState().newDocument();
+    const placed = [0, -1, 0, 5, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const probe = plate();
+    probe.version = 12;
+    probe.components = ["Design", "Part"];
+    probe.bodies = [{ component: "Part", name: "Plate" }];
+    probe.occurrences = [
+      { name: "Part:1", component: "Part", transform: placed },
+    ];
+    for (const e of probe.timeline) {
+      e.component = ["Outline", "Extrude1"].includes(e.name)
+        ? "Part"
+        : "Design";
+      if (e.name === "Features") e.entity.transform = placed;
+    }
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const check = (when) => {
+      const { folders, items } = useStore.getState();
+      const part = folders.find((f) => f.name === "Part");
+      const body = items.find(
+        (i) => i.parentId === part?.id && i.visible !== false,
+      );
+      expect(body?.name, `the plate in Part ${when}`).toBe("Plate");
+      const { lo, hi, volume } = measure(body);
+      expect(
+        [...lo, ...hi].map((v) => +v.toFixed(3) + 0),
+        `box ${when}`,
+      ).toEqual([40, 0, 0, 50, 20, 8]);
+      expect(
+        Math.abs(volume - flat.volume),
+        `${volume} mm3 against ${flat.volume} drawn in place, ${when}`,
+      ).toBeLessThan(1e-6 * flat.volume);
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
   // A Combine whose tools are every copy of a pattern takes the one body
   // they are here, once.
   it("combines a pattern's copies as the one body they are", async () => {
@@ -1339,6 +1554,49 @@ describe("executeFusionPlan", () => {
     expect(visible("Plate").box).toEqual([-20, -20, 0, 20, 20, 8]);
     const ids = bodies[0].regenerator.inputIds;
     expect(ids.length, `inputs ${ids}`).toBe(2);
+  }, 60000);
+
+  // Fusion lists an extrude's bodies at the end of its timeline, so a join
+  // can name a lump split off its body (the Enclosure's Extrude10 lists Body11
+  // beside Body4).  The lump is that body here, and a cut of it cuts that
+  // body.  Taken for a body that was never made, the cut had no host and cut
+  // every body in the document, the copy beside it included.
+  it("cuts a lump Fusion lists beside a join's body as that body", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const body = (name) => ({ type: "adsk::fusion::BRepBody", name });
+    const step = (from, name, participants, bodies) => {
+      const s = structuredClone(probe.timeline.find((e) => e.name === from));
+      s.name = name;
+      s.inputs = { participantBodies: participants.map(body) };
+      s.entity.bodies.items = bodies.map(body);
+      return s;
+    };
+    probe.timeline.push(
+      {
+        name: "CopyPasteBodies1",
+        entityType: "adsk::fusion::CopyPasteBody",
+        entity: {
+          sourceBody: { items: [body("Plate")] },
+          bodies: { items: [body("Lid")] },
+        },
+      },
+      step("Extrude3", "Boss", ["Plate"], ["Plate", "Split"]),
+      step("Extrude2", "Hole", ["Split"], ["Split"]),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const { items } = useStore.getState();
+    const shown = items
+      .filter((i) => i.type !== "sketch" && i.visible !== false)
+      .map((i) => i.name)
+      .sort();
+    expect(shown).toEqual(["Lid", "Plate"]);
+    // Cut, the copy would be a second item of its name.
+    const lids = items.filter((i) => i.name === "Lid").map((i) => i.id);
+    expect(lids.length, `items named Lid: ${lids}`).toBe(1);
   }, 60000);
 
   // The coaster's Combine1: cut a copy out of a body and keep the copy.  The

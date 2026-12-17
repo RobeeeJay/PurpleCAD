@@ -6,6 +6,7 @@ import ComponentMotionButtons from "./ComponentMotionButtons.jsx";
 import "../styles/TreeView.css";
 import SvgIcon from "./icons/SvgIcon.jsx";
 import { canDuplicate, duplicateBody } from "../three/duplicateBody.js";
+import { soloShows } from "../three/componentMotion.js";
 
 const SketchObjectIcon = () => <SvgIcon name="tree-sketch" size={16} />;
 
@@ -84,6 +85,7 @@ const TreeViewItem = ({
   onDrop,
   editingFolderId,
   onConsumeEditingFolder,
+  inHiddenComponent = false,
 }) => {
   const selectItem = useStore((s) => s.selectItem);
   const addToSelection = useStore((s) => s.addToSelection);
@@ -102,26 +104,38 @@ const TreeViewItem = ({
   const setItemSolo = useStore((s) => s.setItemSolo);
   const switchItemSolo = useStore((s) => s.switchItemSolo);
   const clearItemSolo = useStore((s) => s.clearItemSolo);
+  const toggleFolderHidden = useStore((s) => s.toggleFolderHidden);
 
-  const isSoloed = node._kind !== "folder" && soloItemId === node.id;
+  const isSoloed = soloItemId === node.id;
 
   // Toggle solo: first solo snapshots the camera; ending it restores that view;
-  // switching to another item keeps the original snapshot.
+  // switching to another item or component keeps the original snapshot.
   const toggleSolo = (e) => {
     e.stopPropagation();
     const state = useStore.getState();
     const cc = state._cameraControls;
+    // A component frames its bodies; its sketches and planes would widen
+    // the view past them.
+    const framed = () => {
+      if (node._kind !== "folder") return node.id;
+      const shows = soloShows(node.id, state.items, state.folders);
+      const all = state.items.filter((i) => shows.has(i.id));
+      const solid = all.filter(
+        (i) => i.type !== "sketch" && i.type !== "plane",
+      );
+      return (solid.length ? solid : all).map((i) => i.id);
+    };
     if (state.soloItemId === node.id) {
       if (state.soloView) cc?.restoreView?.(state.soloView);
       clearItemSolo();
     } else if (state.soloItemId == null) {
       // First solo: remember where we are, then frame the soloed object.
       setItemSolo(node.id, cc?.snapshotView?.() ?? null);
-      cc?.frameObject?.(node.id);
+      cc?.frameObject?.(framed());
     } else {
       // Switching solo: keep the original snapshot, frame the new object.
       switchItemSolo(node.id);
-      cc?.frameObject?.(node.id);
+      cc?.frameObject?.(framed());
     }
   };
 
@@ -138,7 +152,7 @@ const TreeViewItem = ({
   const isDropTarget = dragState.dropTargetId === node.id;
   const isSecondarySelected =
     !isFolder && selectedId !== node.id && selectedIds.includes(node.id);
-  const isHidden = !isFolder && node.visible === false;
+  const isHidden = isFolder ? !!node.hidden : node.visible === false;
 
   const getIcon = (type) => {
     if (type === "sketch") return <SketchObjectIcon />;
@@ -193,7 +207,7 @@ const TreeViewItem = ({
           hoveredId === node.id ? "hovered" : "",
           isDragging ? "dragging" : "",
           isDropTarget ? "drop-target" : "",
-          isHidden ? "hidden-item" : "",
+          isHidden || inHiddenComponent ? "hidden-item" : "",
         ]
           .filter(Boolean)
           .join(" ")}
@@ -225,17 +239,13 @@ const TreeViewItem = ({
           <span className="expand-spacer" />
         )}
 
-        {isFolder ? (
-          <span className="expand-spacer" />
-        ) : (
-          <button
-            className={`tree-action-btn solo-btn ${isSoloed ? "always-visible active" : ""}`}
-            data-tooltip={isSoloed ? "Exit solo" : "Solo (show only this)"}
-            onClick={toggleSolo}
-          >
-            <SoloIcon />
-          </button>
-        )}
+        <button
+          className={`tree-action-btn solo-btn ${isSoloed ? "always-visible active" : ""}`}
+          data-tooltip={isSoloed ? "Exit solo" : "Solo (show only this)"}
+          onClick={toggleSolo}
+        >
+          <SoloIcon />
+        </button>
 
         <span className="tree-icon">
           {isFolder ? <ComponentIcon /> : getIcon(node.type)}
@@ -268,18 +278,25 @@ const TreeViewItem = ({
         {!editing && (
           <>
             {isFolder && <ComponentMotionButtons folder={node} />}
-            {!isFolder && (
-              <button
-                className={`tree-action-btn visibility-btn ${isHidden ? "always-visible" : ""}`}
-                data-tooltip={isHidden ? "Show" : "Hide"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleItemVisibility(node.id);
-                }}
-              >
-                {isHidden ? <HiddenIcon /> : <VisibleIcon />}
-              </button>
-            )}
+            <button
+              className={`tree-action-btn visibility-btn ${isHidden ? "always-visible" : ""}`}
+              data-tooltip={
+                isFolder
+                  ? isHidden
+                    ? "Show component"
+                    : "Hide component (its parts keep their own setting)"
+                  : isHidden
+                    ? "Show"
+                    : "Hide"
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isFolder) toggleFolderHidden(node.id);
+                else toggleItemVisibility(node.id);
+              }}
+            >
+              {isHidden ? <HiddenIcon /> : <VisibleIcon />}
+            </button>
             <button
               className="tree-action-btn rename-btn"
               data-tooltip="Rename"
@@ -317,6 +334,7 @@ const TreeViewItem = ({
               onDrop={onDrop}
               editingFolderId={editingFolderId}
               onConsumeEditingFolder={onConsumeEditingFolder}
+              inHiddenComponent={inHiddenComponent || (isFolder && isHidden)}
             />
           ))}
         </div>

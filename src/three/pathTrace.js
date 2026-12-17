@@ -17,6 +17,7 @@ import { useStore } from "../store";
 import { DEFAULT_MESH_COLOR } from "./theme.js";
 import { primitiveDimensions } from "./sceneObjects/dimensions.js";
 import { buildStudioEnvTexture } from "./pathTraceEnv.js";
+import { hiddenByComponents, soloShows } from "./componentMotion.js";
 
 let pathTracer = null;
 let renderScene = null;
@@ -125,18 +126,20 @@ const buildRenderScene = (objectsRef, itemsRef) => {
   const scene = new THREE.Scene();
   const items = itemsRef.current;
   const defaultMaterial = useStore.getState().defaultMaterial;
-  const soloId = useStore.getState().soloItemId;
+  const { soloItemId, folders } = useStore.getState();
+  const shows = soloShows(soloItemId, items, folders);
+  const inHiddenComponent = hiddenByComponents(items, folders);
 
   let minY = Infinity;
   Object.values(objectsRef.current).forEach((mesh) => {
     const item = items.find((i) => i.id === mesh.userData.itemId);
     // Sketches and reference Planes are construction aids — always excluded.
     if (!item || item.type === "sketch" || item.type === "plane") return;
-    // Solo: trace ONLY the soloed object (even if it's marked hidden);
-    // otherwise exclude hidden items as usual.
-    if (soloId != null) {
-      if (item.id !== soloId) return;
-    } else if (item.visible === false) {
+    // Solo: trace ONLY what the solo shows (an item even if it's marked
+    // hidden); otherwise exclude hidden items and hidden components' items.
+    if (shows) {
+      if (!shows.has(item.id)) return;
+    } else if (item.visible === false || inHiddenComponent.has(item.id)) {
       return;
     }
     const geometry = normalizeGeometry(renderGeometryFor(item, mesh));

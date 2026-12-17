@@ -28,6 +28,32 @@ Version 8 writes which way each face's surface faces, beside the outward normal
 it already wrote: whether Fusion reverses the face against its surface
 (isParamReversed), and a plane's own normal.  Which way a face extrude goes
 may follow the surface rather than the outside of the body.
+
+Version 9 writes the end and side faces an extrude of body faces made, as
+"made" beside its entity.  Version 8 showed the surface doesn't decide which
+way such an extrude goes, and nothing else Fusion reports about it does either:
+a join on a chess board's base added nothing at 4 mm and went outward at
+8 mm, every recorded input otherwise the same.  Where the faces it made are
+says which way it went, and no faces at all that it changed nothing.
+
+Version 10 writes them for an extrude whose face it used up.  Version 9 read
+the profile back after the feature to tell an extrude of faces from one of a
+sketch, and a face the extrude used up can't be read then, so 73 of the 80
+face extrudes in a hub came out without them.
+
+Version 11 writes which way an extrude of body faces went, as "sides": for
+points half its distance either side of where it starts, whether each of its
+bodies held them before the feature and after.  The faces it made settled
+the rule but not the exception: the chess board join went inward because of
+a direction stored on the feature, which the API has no getter for (set to
+8 mm and typed back to 4 mm, it goes outward).  Where material came or went
+is the direction, read off Fusion's own result.
+
+Version 12 writes which component each feature is in, by name.  A feature's
+geometry is in its component's own frame, and Fusion places the component by
+its occurrence's transform, so the importer needs the component to build the
+feature where Fusion shows it.  The component itself is still never walked
+(parentComponent is in SKIP); only its name is read.
 """
 import base64
 import json
@@ -37,7 +63,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 8
+VERSION = 12
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -438,6 +464,136 @@ def canvas_image(canvas):
     )
 
 
+def first_faces(coll):
+    return {
+        "count": coll.count,
+        "items": [face(coll.item(i)) for i in range(min(coll.count, MAX_ITEMS))],
+    }
+
+
+def made_faces(e):
+    """The end and side faces an extrude of body faces made, else None."""
+    # Read with the marker just after the feature: a later one can take them.
+    if kind_of(e) != "ExtrudeFeature":
+        return None
+    # A face the extrude used up can't be read back now, so only a profile
+    # that reads back as sketch profiles and text throughout is passed over.
+    try:
+        profile = e.profile
+        if is_collection(profile):
+            found = [profile.item(i) for i in range(profile.count)]
+        else:
+            found = [profile]
+        if found and all(
+            kind_of(downcast(p)) in ("Profile", "SketchText") for p in found
+        ):
+            return None
+    except Exception:
+        pass
+    out = {}
+    attempt(out, "endFaces", lambda: first_faces(e.endFaces))
+    attempt(out, "sideFaces", lambda: first_faces(e.sideFaces))
+    return out
+
+
+# BRepBody.pointContainment's answers, in the order of Fusion's enum.
+CONTAINMENT = ("inside", "on", "outside", "unknown")
+MAX_SIDE_FACES = 4
+
+
+def names_of(v):
+    found = [v.item(i) for i in range(v.count)] if is_collection(v) else list(v or [])
+    return [b.name for b in found]
+
+
+def side_points(e):
+    """For an extrude of body faces a distance from its start, points half
+    that distance either side of the start on each face's normal, else None."""
+    # Read with the marker before the feature, where its faces still exist.
+    if kind_of(e) != "ExtrudeFeature":
+        return None
+    profile = e.profile
+    if is_collection(profile):
+        found = [downcast(profile.item(i)) for i in range(profile.count)]
+    else:
+        found = [downcast(profile)]
+    if not found or any(kind_of(f) != "BRepFace" for f in found):
+        return None
+    extent = downcast(e.extentOne)
+    if kind_of(extent) != "DistanceExtentDefinition":
+        return None
+    half = abs(extent.distance.value) / 2
+    start = downcast(e.startExtent)
+    out = []
+    for f in found[:MAX_SIDE_FACES]:
+        p = arr(f.pointOnFace)
+        ok, n = f.evaluator.getNormalAtPoint(f.pointOnFace)
+        if not ok:
+            return None
+        n = arr(n)
+        # Where it starts along the normal, as the importer reads it.
+        k = kind_of(start)
+        if k == "ProfilePlaneStartDefinition":
+            at = 0.0
+        elif k == "OffsetStartDefinition":
+            at = start.offset.value
+        elif (
+            k == "FromEntityStartDefinition"
+            and kind_of(downcast(start.entity)) == "BRepFace"
+        ):
+            q = arr(downcast(start.entity).pointOnFace)
+            at = sum((a - b) * c for a, b, c in zip(q, p, n)) + start.offset.value
+        else:
+            return None
+        ts = (at + half, at - half)
+        points = [
+            adsk.core.Point3D.create(*[a + t * c for a, c in zip(p, n)])
+            for t in ts
+        ]
+        out.append({"point": p, "normal": n, "t": list(ts), "points": points})
+    return out
+
+
+def containment(component, names, points):
+    """Which of the named bodies of component hold each point, as it is now."""
+    out = []
+    for pt in points:
+        here = {}
+        for name in names:
+            b = component.bRepBodies.itemByName(name)
+            if b:
+                here[name] = CONTAINMENT[b.pointContainment(pt)]
+        out.append(here)
+    return out
+
+
+def sides(o, e, after_names):
+    """Whether the bodies of an extrude of body faces held points either side
+    of where it starts, before it and after it, else None."""
+    # Called with the marker before the feature; leaves it after.
+    found = side_points(e)
+    if found is None:
+        return None
+    names = list(after_names)
+    try:
+        names += [n for n in names_of(e.participantBodies) if n not in names]
+    except Exception:
+        pass
+    component = e.parentComponent
+    before = [containment(component, names, s["points"]) for s in found]
+    roll(o, False)
+    out = []
+    for s, was in zip(found, before):
+        now = containment(component, names, s["points"])
+        out.append({
+            "point": s["point"], "normal": s["normal"],
+            "samples": [
+                {"t": t, "before": b, "after": a} for t, b, a in zip(s["t"], was, now)
+            ],
+        })
+    return {"bodies": names, "faces": out}
+
+
 def timeline_entry(o, index):
     entry = {"index": index}
     for key in (
@@ -460,6 +616,11 @@ def timeline_entry(o, index):
         if not e:
             return entry
         entry["entityType"] = e.objectType
+        # By name only: walking the component re-walks every feature in it.
+        try:
+            entry["component"] = e.parentComponent.name
+        except Exception:
+            pass
         if e.objectType == "adsk::fusion::Sketch":
             entry["entity"] = sketch(e)
         elif e.objectType == "adsk::fusion::Canvas":
@@ -468,12 +629,24 @@ def timeline_entry(o, index):
         else:
             after = reflect(e, 0)
             entry["entity"] = after
-            before = reflect(roll(o, True), 0)
+            attempt(entry, "made", lambda: made_faces(e))
+            if entry.get("made") is None:
+                entry.pop("made", None)
+            after_names = []
+            try:
+                after_names = names_of(e.bodies)
+            except Exception:
+                pass
+            rolled_back = roll(o, True)
+            before = reflect(rolled_back, 0)
             # Only what differs: the inputs that exist solely before the
             # feature (edges it consumes, bodies it combines).
             entry["inputs"] = {
                 k: v for k, v in before.items() if after.get(k) != v
             }
+            attempt(entry, "sides", lambda: sides(o, rolled_back, after_names))
+            if entry.get("sides") is None:
+                entry.pop("sides", None)
     except Exception as e:
         entry["entityError"] = short_error(e)
     return entry

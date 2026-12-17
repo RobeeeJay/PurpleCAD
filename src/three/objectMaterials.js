@@ -9,6 +9,7 @@ import {
   sketchPlaneFillColorFor,
 } from "./theme.js";
 import { DEFAULT_MATERIAL } from "./materialPresets.js";
+import { hiddenByComponents, soloShows } from "./componentMotion.js";
 import { primitiveDimensions } from "./sceneObjects/dimensions.js";
 import { useStore } from "../store";
 
@@ -690,11 +691,20 @@ export function applyHiddenSelectionVisibility(
   objectsRef,
   itemsRef,
   selectedIds,
+  inHiddenComponent = new Set(),
 ) {
   const sel = new Set(selectedIds || []);
   Object.values(objectsRef.current).forEach((mesh) => {
     const item = itemsRef.current.find((i) => i.id === mesh.userData.itemId);
-    if (!item || item.visible !== false || item.type === "sketch") return;
+    if (!item) return;
+    const byComponent = inHiddenComponent.has(item.id);
+    if (item.visible !== false && !byComponent) return;
+    // A hidden sketch's lines are drawn elsewhere; one in a hidden component
+    // still has its own mesh to put away.
+    if (item.type === "sketch") {
+      if (byComponent) mesh.visible = false;
+      return;
+    }
     const selected = sel.has(item.id);
     mesh.visible = selected;
     if (!selected) return;
@@ -713,20 +723,34 @@ export function applyHiddenSelectionVisibility(
   });
 }
 
-// Final visibility pass.  When an item is soloed, show ONLY its mesh (even if
-// the item is marked hidden) and hide everything else; otherwise fall back to
-// the normal hidden/selected reveal.  Guards against a stale solo id (the soloed
-// item was deleted / the timeline moved) leaving the scene entirely blank.
-export function finalizeVisibility(objectsRef, itemsRef, selectedIds, soloId) {
+// Final visibility pass.  When an item or a component is soloed, show ONLY
+// what the solo shows (an item even if it is marked hidden) and hide
+// everything else; otherwise fall back to the normal hidden/selected reveal,
+// with hidden components' items counted hidden.  Guards against a stale solo
+// id (the soloed item was deleted / the timeline moved) leaving the scene
+// entirely blank.
+export function finalizeVisibility(
+  objectsRef,
+  itemsRef,
+  selectedIds,
+  soloId,
+  folders = [],
+) {
+  const items = itemsRef.current;
   if (soloId != null) {
+    const shows = soloShows(soloId, items, folders);
     const meshes = Object.values(objectsRef.current);
-    const hasSolo = meshes.some((m) => m.userData.itemId === soloId);
-    if (hasSolo) {
+    if (meshes.some((m) => shows.has(m.userData.itemId))) {
       meshes.forEach((mesh) => {
-        mesh.visible = mesh.userData.itemId === soloId;
+        mesh.visible = shows.has(mesh.userData.itemId);
       });
       return;
     }
   }
-  applyHiddenSelectionVisibility(objectsRef, itemsRef, selectedIds);
+  applyHiddenSelectionVisibility(
+    objectsRef,
+    itemsRef,
+    selectedIds,
+    hiddenByComponents(items, folders),
+  );
 }

@@ -16,7 +16,8 @@ the record survives Fusion crashing part way.  Run it again into the same
 folder and it carries on: a design whose probe is already there is skipped,
 unless an older version of PurpleCADProbe wrote it, and so is one that Fusion
 died on last time, unless PurpleCADProbe.py has changed since.  A summary of
-the run goes to batch-probe.txt.
+the run goes to batch-probe.txt.  A folder Fusion won't list is left out
+and named there.
 """
 import hashlib
 import importlib.util
@@ -64,16 +65,30 @@ def safe(name):
     return re.sub(r'[\\/:*?"<>|]', "_", name).strip(" .") or "_"
 
 
-def designs(folder, path):
-    """(folder path, data file) for every design under a Data Panel folder."""
+def designs(folder, path, unlisted):
+    """(folder path, data file) for every design under a Data Panel folder.
+
+    A folder whose files or subfolders Fusion won't list is added to
+    unlisted with the reason, and the rest of the run goes on without it.
+    Listing is a query to Fusion's cloud: offline, every folder refused with
+    "InternalValidationError : status.isOk() && files", and a run that
+    stopped at the first had nothing to show for it.
+    """
     found = []
-    for i in range(folder.dataFiles.count):
-        data_file = folder.dataFiles.item(i)
-        if data_file.fileExtension == "f3d":
-            found.append((path, data_file))
-    for i in range(folder.dataFolders.count):
-        sub = folder.dataFolders.item(i)
-        found += designs(sub, path + [safe(sub.name)])
+    where = "/".join(path)
+    for which, what in (("dataFiles", "designs"), ("dataFolders", "folders")):
+        try:
+            coll = getattr(folder, which)
+            items = [coll.item(i) for i in range(coll.count)]
+        except Exception as e:
+            reason = (str(e).strip().splitlines() or [type(e).__name__])[0]
+            unlisted.append("{} ({}): {}".format(where, what, reason))
+            continue
+        for item in items:
+            if which == "dataFolders":
+                found += designs(item, path + [safe(item.name)], unlisted)
+            elif item.fileExtension == "f3d":
+                found.append((path, item))
     return found
 
 
@@ -248,11 +263,26 @@ def run(context):
             return
         out = dlg.folder
 
-        todo = []
+        todo, unlisted = [], []
         for p in projects:
-            todo += designs(p.rootFolder, [safe(p.name)])
+            todo += designs(p.rootFolder, [safe(p.name)], unlisted)
+        unlisted_note = (
+            ["", "Fusion wouldn't list these, so their designs weren't "
+             "tried ({}):".format(len(unlisted))] + unlisted
+            if unlisted
+            else []
+        )
         if not todo:
-            ui.messageBox("No designs found.", TITLE)
+            # The Data Panel shows what Fusion has cached, so it can look
+            # fine while the API, offline, lists nothing at all.
+            offline = (
+                ["", "Is Fusion offline? It can't list anything then."]
+                if unlisted
+                else []
+            )
+            ui.messageBox(
+                "\n".join(["No designs found."] + offline + unlisted_note), TITLE
+            )
             return
         planned = plan(todo, out)
 
@@ -287,11 +317,12 @@ def run(context):
             ] + done["skipped"]
         if done["left_open"]:
             report += ["", "Already open, so left open:"] + done["left_open"]
+        report += unlisted_note
         with open(os.path.join(out, "batch-probe.txt"), "w") as f:
             f.write("\n".join(report) + "\n")
         ui.messageBox(
             "Probed {} of {} designs into\n{}\n\n{} failed, {} were already "
-            "there, {} skipped for crashing Fusion before{}. The list is in "
+            "there, {} skipped for crashing Fusion before{}.{} The list is in "
             "batch-probe.txt there.".format(
                 len(done["written"]),
                 len(planned),
@@ -300,6 +331,8 @@ def run(context):
                 len(done["skipped"]),
                 len(done["crashed"]),
                 "" if done["tried"] == len(planned) else ", and you stopped it",
+                " Fusion wouldn't list some folders ({}), so their designs "
+                "weren't tried.".format(len(unlisted)) if unlisted else "",
             ),
             TITLE,
         )

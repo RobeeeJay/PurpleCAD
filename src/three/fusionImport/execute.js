@@ -6,6 +6,7 @@ import { placeTexts, textRegions } from "./texts.js";
 import * as THREE from "three";
 import { useStore } from "../../store";
 import { maxItemId } from "../../store/internals.js";
+import { nextFolderId } from "../../store/folderSlice.js";
 import { buildExtrudeDef } from "../cameraControls/extrude.js";
 import {
   runCutExtrudes,
@@ -14,22 +15,9 @@ import {
 import { resolveItemDepth } from "../geometryParams.js";
 import { MOVED_AND_TURNED } from "../../store/uiToolReset.js";
 import { variablesToMap } from "../../utils/formulas.js";
-import {
-  buildChamferSourceAndSubGeo,
-  commitChamferResult,
-} from "../cameraControls/chamferCommit.js";
-import { commitPushPull } from "../cameraControls/pushPull.js";
-import {
-  chamferOrFilletItem,
-  loftItem,
-  withCommitGuard,
-} from "../occClient.js";
-import {
-  buildBrushTransform,
-  regionsAmong,
-  withLiveDepth,
-  withLivePolygons,
-} from "../csgUtils.js";
+import { loftItem, withCommitGuard } from "../occClient.js";
+import { addBevel, addPushPull, localSelection } from "./bodyEdits.js";
+import { regionsAmong, withLiveDepth, withLivePolygons } from "../csgUtils.js";
 import { readFaceProfile } from "../cameraControls/extrudeGeometry.js";
 import { activePrecision } from "../resolution.js";
 import { polyArea, polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
@@ -227,6 +215,7 @@ async function addExtrude(
   tainted,
 ) {
   const sketch = useStore.getState().items.find((i) => i.id === sketchId);
+  const shown = (n) => finished.names[n] ?? n;
   // A text Fusion extruded whole is every letter of it.  One that couldn't be
   // placed (its font isn't installed) leaves the extrude out, with the note
   // placeTexts already wrote, rather than building it without the letters.
@@ -264,13 +253,13 @@ async function addExtrude(
   const named = (id, name) => {
     if (!itemExists(id))
       throw new Error(`${step.name}: the ${step.op} produced nothing`);
-    useStore.getState().renameItem(id, name);
+    useStore.getState().renameItem(id, shown(name));
     bodies.set(name, id);
   };
 
   if (step.op === "new" && profiles.length === 1) {
     const id = maxItemId(store.history) + 1;
-    store.addItem({ ...defsFrom(id)[0], name: step.bodyNames[0] });
+    store.addItem({ ...defsFrom(id)[0], name: shown(step.bodyNames[0]) });
     bodies.set(step.bodyNames[0], id);
   } else if (step.op === "new" && step.bodyNames.length === 1) {
     const maxId = maxItemId(store.history);
@@ -309,9 +298,9 @@ async function addExtrude(
     });
     // Named before they are added: a group step keeps the names it was
     // created with, and renaming afterwards doesn't reach it.
-    const prisms = defs.map((def, i) => ({ ...def, name: names[i] }));
+    const prisms = defs.map((def, i) => ({ ...def, name: shown(names[i]) }));
     store.addItems(prisms, "Extruded");
-    for (const def of prisms) bodies.set(def.name, def.id);
+    prisms.forEach((def, i) => bodies.set(names[i], def.id));
     notes.push(
       `${step.name}: its ${defs.length} bodies were named by matching them to Fusion's by volume, then by position`,
     );
@@ -321,24 +310,26 @@ async function addExtrude(
     const hosts = [...new Set(step.targets.map((name) => bodies.get(name)))];
     await runExtrudeUnion(defsFrom(maxId + 2), hosts, maxId + 1);
     named(maxId + 1, step.bodyNames[0]);
+    // Every body Fusion lists is in it: lumps it named apart are one body
+    // here (features.js#extrudeLeaves).
+    for (const n of step.bodyNames) bodies.set(n, maxId + 1);
   } else {
-    // One cut step per body.  A pattern's copies are one body, cut once; it
-    // keeps its own name, and every copy's name follows it.
+    // One cut step per body.  A pattern's copies are one body, cut once, as
+    // are a body's lumps Fusion named apart; the cut keeps the body's name,
+    // and every name follows it.  So do the lumps Fusion lists after a cut
+    // of one body (features.js#extrudeLeaves).
     const hosts = new Map();
     for (const name of step.targets) {
       const id = bodies.get(name);
       hosts.set(id, [...(hosts.get(id) ?? []), name]);
     }
+    const lumps = step.targets.length === 1 ? step.bodyNames : [];
     for (const [host, names] of hosts) {
-      const now = useStore.getState();
-      const maxId = maxItemId(now.history);
-      const keep =
-        names.length === 1
-          ? names[0]
-          : now.items.find((i) => i.id === host).name;
+      const maxId = maxItemId(useStore.getState().history);
       await runCutExtrudes(defsFrom(maxId + 2), host, maxId + 1);
-      named(maxId + 1, keep);
-      for (const n of names) bodies.set(n, maxId + 1);
+      if (!itemExists(maxId + 1))
+        throw new Error(`${step.name}: the cut produced nothing`);
+      for (const n of [...names, ...lumps]) bodies.set(n, maxId + 1);
     }
   }
   await waitForSettled();
@@ -348,7 +339,7 @@ async function addExtrude(
 // #commitLoft): a body of its own, rebuilt from both sections' live regions.
 // The Loft tool only makes new bodies, so a join or a cut is a Boolean step
 // after it, as a person would do it.  Returns the ids it built, in order.
-async function addLoft(step, sketches, bodies) {
+async function addLoft(step, sketches, bodies, shown) {
   const store = useStore.getState();
   // The source the tool builds from a picked region, keeping the region's
   // loopShapes, which the tool's own copy drops: a section of several Fusion
@@ -407,7 +398,7 @@ async function addLoft(step, sketches, bodies) {
   const id = maxItemId(useStore.getState().history) + 1;
   useStore.getState().addItem({
     id,
-    name: step.op === "new" ? step.bodyNames[0] : step.name,
+    name: shown(step.op === "new" ? step.bodyNames[0] : step.name),
     type: "csg",
     children: [],
     regenerator: {
@@ -438,7 +429,7 @@ async function addLoft(step, sketches, bodies) {
   );
   if (done == null)
     throw new Error(`${step.name}: the ${step.op} produced nothing`);
-  bodies.set(target, done);
+  for (const n of [target, ...step.bodyNames]) bodies.set(n, done);
   await waitForSettled();
   return [id, done];
 }
@@ -473,257 +464,60 @@ function moveBody(id, elements) {
   store.recordTransformHistory(id, turned ? MOVED_AND_TURNED : "Moved");
 }
 
-// World-frame points and normals into the frame the fillet searches: the
-// body's OCC frame, which buildBrushTransform places in the world.  (A click
-// records the same frame off the mesh; this needs no mesh, so it also runs
-// under vitest.)
-function localSelection(item, step) {
-  const { position, rotation, scale } = buildBrushTransform(item);
-  const inv = new THREE.Matrix4()
-    .compose(
-      new THREE.Vector3(position.x, position.y, position.z),
-      new THREE.Quaternion().setFromEuler(
-        new THREE.Euler(rotation.x || 0, rotation.y || 0, rotation.z || 0),
-      ),
-      new THREE.Vector3(scale.x, scale.y, scale.z),
-    )
-    .invert();
-  const at = (p) => new THREE.Vector3(...p).applyMatrix4(inv);
-  const edges = step.edges.map(({ a, b }) => {
-    const pa = at(a);
-    const pb = at(b);
-    return { ax: pa.x, ay: pa.y, az: pa.z, bx: pb.x, by: pb.y, bz: pb.z };
-  });
-  const faces = step.faces.map(({ point, normal }) => {
-    const c = at(point);
-    const n = new THREE.Vector3(...normal).transformDirection(inv);
-    return { nx: n.x, ny: n.y, nz: n.z, cx: c.x, cy: c.y, cz: c.z };
-  });
-  return { itemId: item.id, edges, faces };
-}
-
-// The direction an edge leaves one of its ends (0 its start, 1 its end) in,
-// into the edge: exact for a line and an arc (the circle through its start,
-// middle and end), along the chord to its middle for any other curve.
-function leaving(edge, which) {
-  const sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
-  const cross = (p, q) => [
-    p[1] * q[2] - p[2] * q[1],
-    p[2] * q[0] - p[0] * q[2],
-    p[0] * q[1] - p[1] * q[0],
-  ];
-  const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
-  const unit = (p) => {
-    const l = Math.hypot(...p);
-    return l > 0 ? p.map((v) => v / l) : p;
-  };
-  const [s, t] = edge.ends;
-  const p = which ? t : s;
-  const m = edge.mid;
-  if (edge.curve === "Line3D" || !m) return unit(sub(which ? s : t, p));
-  if (edge.curve === "Arc3D") {
-    // Centre of the circle through s, m, t, in the plane they span.
-    const u = sub(m, s);
-    const v = sub(t, s);
-    const n = cross(u, v);
-    const nn = dot(n, n);
-    if (nn > 1e-24) {
-      const k1 = dot(u, u);
-      const k2 = dot(v, v);
-      const w = cross(n, u).map((x) => x * k2);
-      const z = cross(v, n).map((x) => x * k1);
-      const c = s.map((x, i) => x + (w[i] + z[i]) / (2 * nn));
-      const tangent = unit(cross(n, sub(p, c)));
-      return dot(tangent, sub(m, p)) >= 0 ? tangent : tangent.map((x) => -x);
+// Each planned component (components.js) as a component of the tree, holding
+// its bodies, each moved by its planned move (none when it was built where
+// Fusion places it).  A component's later placings hold copies, made before
+// the first placing's bodies move.  A body is put in one component only: a
+// pattern's copies are one body here.
+async function placeComponents(components, bodies, notes) {
+  const store = () => useStore.getState();
+  const taken = new Set();
+  const first = new Map();
+  const groups = [];
+  for (const c of components) {
+    // One move per body here, from the first of its names.
+    const moves = new Map();
+    c.bodyNames.forEach((n, k) => {
+      const id = bodies.get(n);
+      if (id !== undefined && !moves.has(id)) moves.set(id, c.moves[k]);
+    });
+    const of = first.get(c.component);
+    if (of) {
+      groups.push({ ...c, of, moves });
+      continue;
+    }
+    for (const id of moves.keys()) if (taken.has(id)) moves.delete(id);
+    if (!moves.size) continue;
+    for (const id of moves.keys()) taken.add(id);
+    first.set(c.component, moves);
+    groups.push({ ...c, moves, placed: [...moves] });
+  }
+  for (const g of groups) {
+    if (!g.of) continue;
+    g.placed = [];
+    for (const id of g.of.keys()) {
+      const name = store().items.find((i) => i.id === id).name;
+      const copy = await duplicateBody(id, name);
+      await waitForSettled();
+      // The copy moves as its source would to this placing.
+      const source = [...g.moves].find(([sid]) => sid === id);
+      g.placed.push([copy, source ? source[1] : null]);
     }
   }
-  return unit(sub(m, p));
-}
-
-// The edges of a Fusion fillet or chamfer in chains, as OCC groups them into
-// contours: edges that meet end to end AND run on into each other smoothly
-// (within 2 degrees).  Where two edges meet at an angle, OCC has to build a
-// corner, and that is where it can fail.  Indices into `edges`, chains in the
-// order their first edge comes.
-export function edgeChains(edges) {
-  const parent = edges.map((_, k) => k);
-  const root = (k) => (parent[k] === k ? k : (parent[k] = root(parent[k])));
-  const same = (p, q) =>
-    Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < 1e-6;
-  const smooth = Math.cos((2 * Math.PI) / 180);
-  for (let i = 0; i < edges.length; i++)
-    for (let j = i + 1; j < edges.length; j++)
-      for (const a of [0, 1])
-        for (const b of [0, 1]) {
-          if (!edges[i].ends || !edges[j].ends) continue;
-          if (!same(edges[i].ends[a], edges[j].ends[b])) continue;
-          const di = leaving(edges[i], a);
-          const dj = leaving(edges[j], b);
-          if (di[0] * dj[0] + di[1] * dj[1] + di[2] * dj[2] < -smooth)
-            parent[root(j)] = root(i);
-        }
-  const chains = new Map();
-  edges.forEach((_, k) => {
-    const r = root(k);
-    if (!chains.has(r)) chains.set(r, []);
-    chains.get(r).push(k);
-  });
-  return [...chains.values()];
-}
-
-// When OCC refuses a bevel whole, as much of it as OCC will build: its
-// chains added one at a time, each kept if the bevel still builds with it.
-// OCC can't join two fillets where they meet over an inside corner -- the
-// Fusion medal's rim and the outline of its hook, at the hook's legs -- though
-// it builds each on its own.  Returns null when no chain builds, or when
-// there is only one (nothing to split).
-export async function partialBevel(step, subGeo, run) {
-  const chains = edgeChains(step.edges);
-  if (chains.length < 2) return null;
-  let kept = [];
-  let result = null;
-  const left = [];
-  for (const chain of chains) {
-    const trying = [...kept, ...chain];
-    try {
-      const r = await run(false, {
-        edges: trying.map((k) => subGeo.edges[k]),
-        faces: [],
-      });
-      if (r) {
-        kept = trying;
-        result = r;
-      } else left.push(chain);
-    } catch {
-      left.push(chain);
+  for (const g of groups) {
+    const folder = nextFolderId(store().folders);
+    store().addFolder(null);
+    store().renameFolder(folder, g.name);
+    for (const [id, move] of g.placed) {
+      if (move) moveBody(id, move);
+      store().reparentItem(id, folder);
     }
+    await waitForSettled();
+    if (g.of)
+      notes.push(
+        `${g.name}: a second placing of ${g.component}, so its bodies are copies`,
+      );
   }
-  if (!result) return null;
-  return {
-    result,
-    picked: { edges: kept.map((k) => subGeo.edges[k]), faces: [] },
-    left: left.flat(),
-  };
-}
-
-// A fillet or chamfer the way the bevel tool commits it.  A chamfer is the
-// same op with one segment.  Returns a note for the alert when only part of
-// it could be built, else null.
-async function addBevel(step, itemId) {
-  const state = useStore.getState();
-  const item = state.items.find((i) => i.id === itemId);
-  const printPrecision = activePrecision();
-  const amount = step.size;
-  const chamfer = step.kind === "chamfer";
-  const segments = chamfer ? 1 : 3;
-  const { source, subGeo } = buildChamferSourceAndSubGeo({
-    item,
-    items: state.items,
-    selectedSubGeometry: localSelection(item, step),
-    amount,
-    segments,
-    printPrecision,
-    editing: false,
-    append: false,
-  });
-  const run = (fullRound, picked) =>
-    withCommitGuard(() =>
-      chamferOrFilletItem({
-        source,
-        subGeo: picked,
-        amount,
-        angleRad: null,
-        segments,
-        fullRound,
-        allItems: state.items,
-        printPrecision,
-      }),
-    );
-  let result;
-  let fullRound = false;
-  let picked = subGeo;
-  let note = null;
-  try {
-    result = await run(false, subGeo);
-  } catch (err) {
-    if (step.edges.length && !step.faces.length) {
-      const partial = await partialBevel(step, subGeo, run);
-      if (!partial) throw err;
-      ({ result, picked } = partial);
-      const what = chamfer ? "chamfer" : "fillet";
-      const left = partial.left.map((k) => step.edges[k]);
-      const mm = left.reduce((t, e) => t + (e.mm ?? 0), 0);
-      note =
-        `${step.name}: ${step.edges.length - left.length} of its ${step.edges.length} edges have the ${what}; ` +
-        `the other ${left.length} (${Number(mm.toPrecision(3))} mm of edge) are left sharp, because OCC ` +
-        `couldn't join their ${what} to the rest where they meet.`;
-    }
-    // Fusion fillets the faces it was given; when their width is twice the
-    // radius that rounds them off completely (the coaster holder's wall top),
-    // which OCC's fillet can't build.  The full round only accepts a radius
-    // of half the faces' width, so it can't stand in for any other fillet.
-    else if (chamfer || step.edges.length || !step.faces.length) throw err;
-    else {
-      // Grown along smooth edges: Fusion names each face by one point, and a
-      // face in Fusion can be many here (one per bezier of a
-      // converted spline), so the round finds the rest of its strip itself.
-      const grown = {
-        ...subGeo,
-        faces: subGeo.faces.map((f) => ({ ...f, smoothDeg: 1 })),
-      };
-      try {
-        result = await run(true, grown);
-        fullRound = true;
-        picked = grown;
-      } catch (round) {
-        throw new Error(`${err.message} As a full round: ${round.message}`);
-      }
-    }
-  }
-  if (!result)
-    throw new Error(
-      `${step.name}: the ${chamfer ? "chamfer" : "fillet"} was refused`,
-    );
-  commitChamferResult(
-    item,
-    source,
-    result,
-    picked,
-    {
-      kind: "chamfer",
-      amount,
-      segments,
-      angleRad: null,
-      ...(fullRound && { fullRound: true }),
-      regeneratedAt: printPrecision,
-    },
-    chamfer ? "Chamfered" : fullRound ? "Rounded off" : "Filleted",
-  );
-  await waitForSettled();
-  return note;
-}
-
-// Offset Faces, the way the push/pull tool commits it in its Offset mode.
-// Fusion's points lie on its faces, so they are matched onFace: only a face
-// the point is on will do, and a face that isn't there (it is on another
-// body, or this body came out different) fails the step instead of moving
-// the nearest face that faces the same way.
-async function addPushPull(step, itemId) {
-  const state = useStore.getState();
-  const item = state.items.find((i) => i.id === itemId);
-  const picks = localSelection(item, { edges: [], faces: step.faces });
-  const done = await commitPushPull({
-    item,
-    items: state.items,
-    selectedSubGeometry: {
-      faces: picks.faces.map((x) => ({ ...x, onFace: true })),
-    },
-    distanceMm: step.distanceMm,
-    offset: !!step.offset,
-    printPrecision: activePrecision(),
-  });
-  if (!done) throw new Error(`${step.name}: the push/pull was refused`);
-  await waitForSettled();
 }
 
 // Returns what was built, every note on the way, and the steps that failed.
@@ -745,6 +539,8 @@ export async function executeFusionPlan(plan) {
   ]);
   await waitForSettled();
 
+  // Items show Fusion's names; the plan's own tell apart what shares one.
+  const shown = (n) => plan.names[n] ?? n;
   const sketches = new Map();
   // Per sketch id, the shape each of its planned texts became (or null).
   const sketchTexts = new Map();
@@ -764,7 +560,7 @@ export async function executeFusionPlan(plan) {
     }
     try {
       if (step.kind === "sketch") {
-        const id = addSketch(step);
+        const id = addSketch({ ...step, name: shown(step.name) });
         sketches.set(step.name, id);
         // Its texts go in a sketch of their own on the same plane: in Fusion
         // a text doesn't divide the sketch's profiles, and in PurpleCAD its
@@ -776,7 +572,11 @@ export async function executeFusionPlan(plan) {
             notes,
           );
           const textSketch = placed.textShapes.some((i) => i != null)
-            ? addSketch({ ...step, name: `${step.name} text`, ...placed })
+            ? addSketch({
+                ...step,
+                name: `${shown(step.name)} text`,
+                ...placed,
+              })
             : null;
           sketchTexts.set(id, { sketchId: textSketch, ...placed });
           if (textSketch) built.push({ step: step.name, id: textSketch });
@@ -796,6 +596,7 @@ export async function executeFusionPlan(plan) {
           {
             centres: plan.bodyCentres ?? {},
             volumes: plan.bodyVolumes ?? {},
+            names: plan.names,
           },
           notes,
           tainted,
@@ -804,7 +605,7 @@ export async function executeFusionPlan(plan) {
           for (const id of new Set(step.bodyNames.map((n) => bodies.get(n))))
             built.push({ step: step.name, id });
       } else if (step.kind === "loft") {
-        for (const id of await addLoft(step, sketches, bodies))
+        for (const id of await addLoft(step, sketches, bodies, shown))
           built.push({ step: step.name, id });
       } else if (step.kind === "combine") {
         const store = useStore.getState();
@@ -823,7 +624,7 @@ export async function executeFusionPlan(plan) {
         await waitForSettled();
       } else if (step.kind === "copy") {
         // A copy in place, under the name Fusion gave it.
-        const id = await duplicateBody(bodies.get(step.from), step.to);
+        const id = await duplicateBody(bodies.get(step.from), shown(step.to));
         bodies.set(step.to, id);
         built.push({ step: step.name, id });
         await waitForSettled();
@@ -834,24 +635,38 @@ export async function executeFusionPlan(plan) {
         }
         await waitForSettled();
       } else if (step.kind === "pattern") {
-        // As the Pattern dialog commits a circular one.  Fusion's copies are
-        // separate bodies; here every copy's name stands for this one.
+        // As the Pattern dialog commits one.  Fusion's copies are separate
+        // bodies; here every copy's name stands for this one.
+        const label = shown(step.bodyName ?? step.name);
         const circle = {
           count: step.count,
           angleRad: step.angleRad,
           axialOffset: 0,
         };
-        const id = await patternBody(
-          bodies.get(step.source),
-          "circular",
-          { origin: step.axisOrigin, axis: step.axisDir, ...circle },
-          { axisOrigin: step.axisOrigin, axisDir: step.axisDir, ...circle },
-          step.name,
-        );
+        const id =
+          step.patternType === "rectangular"
+            ? await patternBody(
+                bodies.get(step.source),
+                "rectangular",
+                step.grid,
+                step.grid,
+                label,
+              )
+            : await patternBody(
+                bodies.get(step.source),
+                "circular",
+                { origin: step.axisOrigin, axis: step.axisDir, ...circle },
+                {
+                  axisOrigin: step.axisOrigin,
+                  axisDir: step.axisDir,
+                  ...circle,
+                },
+                label,
+              );
         for (const c of step.copies) bodies.set(c, id);
         built.push({ step: step.name, id });
         notes.push(
-          `${step.name}: Fusion's ${step.copies.length} copies (${step.copies[0]} to ${step.copies.at(-1)}) are one body here, "${step.name}"`,
+          `${step.name}: Fusion's ${step.copies.length} copies (${step.copies[0]} to ${step.copies.at(-1)}) are one body here, "${label}"`,
         );
         await waitForSettled();
       } else if (step.kind === "pushpull") {
@@ -877,6 +692,7 @@ export async function executeFusionPlan(plan) {
       await waitForSettled();
     }
   }
+  await placeComponents(plan.components ?? [], bodies, notes);
   // These are in the document and look finished, so the alert says they
   // aren't.
   const unfinished = [...tainted]

@@ -31,6 +31,7 @@ def install_adsk():
     core.MessageBoxButtonTypes = types.SimpleNamespace(YesNoCancelButtonType=3)
     core.MessageBoxIconTypes = types.SimpleNamespace(QuestionIconType=1)
     core.Application = types.SimpleNamespace(get=lambda: core.app)
+    core.Point3D = types.SimpleNamespace(create=lambda *xyz: Vec(*xyz))
     fusion.Design = types.SimpleNamespace(cast=lambda x: x)
     fusion.DesignTypes = types.SimpleNamespace(ParametricDesignType=1)
     adsk.core, adsk.fusion = core, fusion
@@ -74,6 +75,38 @@ class Folder:
         self.name = name
         self.dataFiles = Coll(files)
         self.dataFolders = Coll(folders)
+
+
+class Refusing:
+    """A listing Fusion's cloud refuses, as it does while Fusion is offline."""
+
+    @property
+    def count(self):
+        raise RuntimeError("2 : InternalValidationError : status.isOk() && files")
+
+
+class Vec:
+    def __init__(self, *xyz):
+        self.xyz = xyz
+
+    def asArray(self):
+        return self.xyz
+
+
+def fake_face(surface="Plane", reversed_=False, normal=None, at=(0, 0, 0)):
+    geometry = types.SimpleNamespace(objectType="adsk::core::" + surface)
+    if normal:
+        geometry.normal = Vec(*normal)
+    return types.SimpleNamespace(
+        objectType="adsk::fusion::BRepFace",
+        geometry=geometry,
+        area=1.0,
+        centroid=Vec(*at),
+        pointOnFace=Vec(*at),
+        # The face's evaluator: its normal points out of the body.
+        evaluator=types.SimpleNamespace(getNormalAtPoint=lambda p: (True, Vec(0, 0, 1))),
+        isParamReversed=reversed_,
+    )
 
 
 class Doc:
@@ -169,7 +202,9 @@ def fake_probe():
     )
 
 
-def run_batch(projects, active, answer, documents=None, progress=None, out=None):
+def run_batch(
+    projects, active, answer, documents=None, progress=None, out=None, summary=True
+):
     out = out or tempfile.mkdtemp()
     hub = types.SimpleNamespace(name="Hub", dataProjects=Coll(projects))
     app = types.SimpleNamespace(
@@ -190,6 +225,11 @@ def run_batch(projects, active, answer, documents=None, progress=None, out=None)
         for d, _, files in os.walk(out)
         for f in files
     )
+    if not summary:
+        return written, None, app, ui
+    # The run writes no summary when it stops on an error it didn't expect.
+    if "batch-probe.txt" not in written:
+        raise AssertionError("no batch-probe.txt; the batch said: " + ui.messages[-1])
     with open(os.path.join(out, "batch-probe.txt")) as f:
         report = f.read()
     return written, report, app, ui
@@ -230,6 +270,45 @@ class BatchProbe(unittest.TestCase):
         # probe rolls the timeline, which must never reach the user's file.
         closed = [d.closed for d in app.documents.opened]
         self.assertEqual(closed, ["discarded"] * 3, closed)
+
+    def test_a_folder_fusion_wont_list_is_reported_and_the_rest_still_run(self):
+        broken = Folder("Broken", folders=[Folder("Inner", [File("Deep")])])
+        broken.dataFiles = Refusing()
+        home = project(
+            "Home", Folder("root", [File("Top")], [broken, Folder("Parts", [File("Bolt")])])
+        )
+        written, report, _, ui = run_batch([home], home, Results.DialogNo)
+        # A hub run stopped whole on one such folder, before any design.
+        self.assertEqual(
+            written,
+            [
+                os.path.join("Home", "Broken", "Inner", "Deep v3-probe.json"),
+                os.path.join("Home", "Parts", "Bolt v3-probe.json"),
+                os.path.join("Home", "Top v3-probe.json"),
+                "batch-probe.log",
+                "batch-probe.txt",
+            ],
+            written,
+        )
+        self.assertIn(
+            "Home/Broken (designs): 2 : InternalValidationError : "
+            "status.isOk() && files",
+            report,
+        )
+        self.assertIn("Fusion wouldn't list some folders (1)", ui.messages[-1])
+
+    def test_a_hub_that_lists_nothing_asks_whether_fusion_is_offline(self):
+        # Offline, every folder of every project refused, while the Data
+        # Panel still showed its cached files.
+        root = Folder("root")
+        root.dataFiles = root.dataFolders = Refusing()
+        home = project("Home", root)
+        written, _, _, ui = run_batch([home], home, Results.DialogNo, summary=False)
+        self.assertEqual(written, [], written)
+        said = ui.messages[-1]
+        self.assertIn("No designs found.", said)
+        self.assertIn("Is Fusion offline?", said)
+        self.assertIn("Home (folders): 2 : InternalValidationError", said)
 
     def test_yes_takes_every_project_of_the_hub(self):
         a = project("A", Folder("root", [File("One")]))
@@ -572,30 +651,6 @@ class BatchProbe(unittest.TestCase):
     def test_the_probe_writes_which_way_a_faces_surface_faces(self):
         probe = batch.load_probe()
 
-        class Vec:
-            def __init__(self, *xyz):
-                self.xyz = xyz
-
-            def asArray(self):
-                return self.xyz
-
-        def fake_face(surface, reversed_, normal=None):
-            geometry = types.SimpleNamespace(objectType="adsk::core::" + surface)
-            if normal:
-                geometry.normal = Vec(*normal)
-            return types.SimpleNamespace(
-                objectType="adsk::fusion::BRepFace",
-                geometry=geometry,
-                area=1.0,
-                centroid=Vec(0, 0, 0),
-                pointOnFace=Vec(0, 0, 0),
-                # The face's evaluator: its normal points out of the body.
-                evaluator=types.SimpleNamespace(
-                    getNormalAtPoint=lambda p: (True, Vec(0, 0, 1))
-                ),
-                isParamReversed=reversed_,
-            )
-
         # A face extrude on a chess board's base joined INTO the body in
         # Fusion; the outward normal alone can't say whether its positive
         # direction follows the surface instead.
@@ -609,6 +664,225 @@ class BatchProbe(unittest.TestCase):
         self.assertFalse(
             [k for k in out if k.startswith("surfaceNormal")], out
         )
+
+    def test_the_probe_writes_the_faces_an_extrude_of_body_faces_made(self):
+        probe = batch.load_probe()
+        rolled = []
+
+        class Item:
+            name, isSuppressed, isGroup, parentGroup = "Extrude30", False, False, None
+
+            def __init__(self, entity):
+                self.entity = entity
+
+            def rollTo(self, before):
+                rolled.append(before)
+                return True
+
+        def extrude(profile, end, side):
+            def faces(made):
+                # Records whether the marker was before the feature when read.
+                return property(lambda self: (reads.append(rolled[-1]), Coll(made))[1])
+
+            props = {
+                "profile": property(lambda self: profile),
+                "endFaces": faces(end),
+                "sideFaces": faces(side),
+            }
+            x = type("ExtrudeFeature", (), props)()
+            x.objectType = "adsk::fusion::ExtrudeFeature"
+            return x
+
+        # Nothing Fusion reports says which way a face extrude goes: a chess
+        # board join added nothing at 4 mm and went outward at 8 mm.  Where
+        # the faces it made are says.
+        reads = []
+        cap = fake_face(at=(0, 0, -1.3))
+        walls = [fake_face(at=(0, 0, -0.9)) for _ in range(30)]
+        entry = probe.timeline_entry(Item(extrude(fake_face(at=(0, 0, -0.5)), [cap], walls)), 0)
+        self.assertIn("made", entry, "no made faces; entry has {}".format(sorted(entry)))
+        made = entry["made"]
+        self.assertEqual(made["endFaces"]["count"], 1, made)
+        self.assertEqual(made["endFaces"]["items"][0]["point"], [0, 0, -1.3], made)
+        # Capped like other lists, with the count kept.
+        self.assertEqual(
+            (made["sideFaces"]["count"], len(made["sideFaces"]["items"])),
+            (30, probe.MAX_ITEMS),
+        )
+        # Read just after the feature: a later one can take them.
+        self.assertEqual(reads, [False, False], reads)
+
+        # A face the extrude used up can't be read back after it; version 9
+        # lost the faces of 73 of a hub's 80 face extrudes that way.
+        class UsedUp(Coll):
+            def item(self, i):
+                raise RuntimeError("2 : InternalValidationError : res")
+
+        reads = []
+        entry = probe.timeline_entry(Item(extrude(UsedUp([None]), [cap], walls)), 0)
+        self.assertIn("made", entry, "no made faces; entry has {}".format(sorted(entry)))
+        self.assertEqual(entry["made"]["endFaces"]["count"], 1, entry["made"])
+
+        # An extrude of sketch profiles goes by its sketch: nothing written.
+        # Profiles and faces together still get theirs.
+        reads = []
+        sketch_profile = types.SimpleNamespace(objectType="adsk::fusion::Profile")
+        mixed = Coll([sketch_profile, fake_face()])
+        entry = probe.timeline_entry(Item(extrude(mixed, [cap], walls)), 0)
+        self.assertIn("made", entry, "no made faces; entry has {}".format(sorted(entry)))
+        reads = []
+        sketch_profile = Coll([sketch_profile, sketch_profile])
+        entry = probe.timeline_entry(Item(extrude(sketch_profile, [cap], walls)), 0)
+        self.assertNotIn("made", entry, entry)
+        self.assertNotIn("madeError", entry, entry)
+        self.assertEqual(reads, [], reads)
+
+    def test_the_probe_writes_which_component_a_feature_is_in_by_name(self):
+        probe = batch.load_probe()
+
+        class Item:
+            name, isSuppressed, isGroup, parentGroup = "Extrude5", False, False, None
+
+            def __init__(self, entity):
+                self.entity = entity
+
+            def rollTo(self, before):
+                return True
+
+        class Component:
+            # Walking a component re-walks its features; only the name may
+            # be read.
+            name = "Catch"
+
+            def __getattr__(self, key):
+                raise AssertionError("read {} of a component".format(key))
+
+        feature = types.SimpleNamespace(
+            objectType="adsk::fusion::ExtrudeFeature", parentComponent=Component()
+        )
+        entry = probe.timeline_entry(Item(feature), 0)
+        self.assertEqual(entry.get("component"), "Catch", entry)
+        self.assertNotIn("parentComponent", entry.get("entity", {}), entry)
+        # A timeline item with no component (an occurrence) has no key.
+        bare = types.SimpleNamespace(objectType="adsk::fusion::Occurrence")
+        self.assertNotIn("component", probe.timeline_entry(Item(bare), 0))
+
+    def test_the_probe_writes_where_material_came_or_went_beside_a_face_extrude(self):
+        probe = batch.load_probe()
+        rolled = []
+
+        class Item:
+            name, isSuppressed, isGroup, parentGroup = "Extrude30", False, False, None
+
+            def __init__(self, entity):
+                self.entity = entity
+
+            def rollTo(self, before):
+                rolled.append(before)
+                return True
+
+        class Body:
+            # Holds the points `held(z, rolled_before)` says, and records
+            # where the marker was each time it was asked.
+            def __init__(self, name, held):
+                self.name, self.held = name, held
+                self.objectType = "adsk::fusion::BRepBody"
+
+            def pointContainment(self, pt):
+                asked.append((self.name, rolled[-1]))
+                return 0 if self.held(pt.xyz[2], rolled[-1]) else 2
+
+        def extrude(face, distance, start, bodies, participants=()):
+            names = {b.name: b for b in bodies}
+            component = types.SimpleNamespace(
+                bRepBodies=types.SimpleNamespace(itemByName=lambda n: names.get(n))
+            )
+            return types.SimpleNamespace(
+                objectType="adsk::fusion::ExtrudeFeature",
+                profile=face,
+                extentOne=types.SimpleNamespace(
+                    objectType="adsk::fusion::DistanceExtentDefinition",
+                    distance=types.SimpleNamespace(value=distance),
+                ),
+                startExtent=start,
+                participantBodies=[names[n] for n in participants],
+                parentComponent=component,
+                bodies=Coll([b for b in bodies if b.name not in participants]),
+            )
+
+        plane_start = types.SimpleNamespace(
+            objectType="adsk::fusion::ProfilePlaneStartDefinition"
+        )
+
+        # The chess board join: 4 mm on the base's bottom face (outward
+        # normal down), which went INTO a pocket the base had above it,
+        # because of a direction stored on the feature that the API can't
+        # read.  Where the base gained material says so.
+        bottom = fake_face(at=(0, 0, -0.5))
+        bottom.evaluator = types.SimpleNamespace(
+            getNormalAtPoint=lambda p: (True, Vec(0, 0, -1))
+        )
+        base = Body("Base", lambda z, before: not before and -0.5 < z < -0.1)
+        asked = []
+        entry = probe.timeline_entry(
+            Item(extrude(bottom, 0.4, plane_start, [base])), 0
+        )
+        self.assertIn("sides", entry, "no sides; entry has {}".format(sorted(entry)))
+        face = entry["sides"]["faces"][0]
+        got = [
+            (round(x["t"], 9), x["before"], x["after"]) for x in face["samples"]
+        ]
+        self.assertEqual(
+            got,
+            [
+                (0.2, {"Base": "outside"}, {"Base": "outside"}),
+                (-0.2, {"Base": "outside"}, {"Base": "inside"}),
+            ],
+            entry["sides"],
+        )
+        self.assertEqual((face["point"], face["normal"]), ([0, 0, -0.5], [0, 0, -1]))
+        # Asked with the marker before the feature, then after it.
+        self.assertEqual(
+            asked, [("Base", True), ("Base", True), ("Base", False), ("Base", False)]
+        )
+
+        # A cut starting from another face is measured from that face, as
+        # the importer measures it: the cable guard's profile is the top at
+        # z 0.15 and its 0.5 mm cut runs up from the bottom at z 0.
+        top = fake_face(at=(0, 0, 0.15))
+        from_bottom = types.SimpleNamespace(
+            objectType="adsk::fusion::FromEntityStartDefinition",
+            entity=fake_face(at=(0, 0, 0)),
+            offset=types.SimpleNamespace(value=0.0),
+        )
+        guard = Body("Body1", lambda z, before: 0 <= z <= 0.15 and (before or z > 0.05))
+        tool = Body("Tool", lambda z, before: False)
+        asked = []
+        entry = probe.timeline_entry(
+            Item(extrude(top, 0.05, from_bottom, [guard, tool], participants=["Tool"])), 0
+        )
+        self.assertIn("sides", entry, "no sides; entry has {}".format(sorted(entry)))
+        self.assertEqual(entry["sides"]["bodies"], ["Body1", "Tool"], entry["sides"])
+        got = [
+            (round(x["t"], 9), x["before"]["Body1"], x["after"]["Body1"])
+            for x in entry["sides"]["faces"][0]["samples"]
+        ]
+        self.assertEqual(
+            got, [(-0.125, "inside", "outside"), (-0.175, "outside", "outside")], got
+        )
+
+        # Sketch profiles, and a distance that isn't one, get nothing.
+        asked = []
+        sketch_profile = types.SimpleNamespace(objectType="adsk::fusion::Profile")
+        entry = probe.timeline_entry(
+            Item(extrude(sketch_profile, 0.4, plane_start, [base])), 0
+        )
+        self.assertFalse([k for k in entry if k.startswith("sides")], entry)
+        to_face = extrude(bottom, 0.4, plane_start, [base])
+        to_face.extentOne.objectType = "adsk::fusion::ToEntityExtentDefinition"
+        entry = probe.timeline_entry(Item(to_face), 0)
+        self.assertFalse([k for k in entry if k.startswith("sides")], entry)
+        self.assertEqual(asked, [], asked)
 
     def test_loads_the_probe_beside_it_in_the_repo(self):
         probe = batch.load_probe()

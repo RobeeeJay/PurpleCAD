@@ -20,6 +20,10 @@ is the source of truth).
 | three-mesh-bvh | 0.9.18 | MIT | https://github.com/gkjohnson/three-mesh-bvh |
 | zustand | 5.1.0 | MIT | https://github.com/pmndrs/zustand |
 
+The Fusion importer unpacks Fusion's entity tokens with fflate 0.8.3 (MIT,
+https://github.com/101arrowz/fflate), the copy three ships as
+`three/examples/jsm/libs/fflate.module.js`; it is not a dependency of its own.
+
 ## Native geometry kernel
 
 | Component | Version | License | Source |

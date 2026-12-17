@@ -157,6 +157,49 @@ test.describe.serial("scene management", () => {
     expect(named).toContain("Parts");
   });
 
+  // Through the component row's own buttons.  The eye hides what's inside
+  // without touching the body's own visibility, so showing the component
+  // again can't unhide a body that was hidden for its own reasons; Solo shows
+  // only the component.
+  test("a component's eye hides its parts and its Solo shows only them", async () => {
+    const folder = await page.evaluate(() => {
+      const st = window.__store.getState();
+      const f = st.folders.find((x) => x.name === "Parts");
+      st.reparentItem(900, f.id);
+      return f.id;
+    });
+    const drawn = () =>
+      page.evaluate(() => {
+        const cc = window.__store.getState()._cameraControls;
+        return [900, 901].map((id) => cc.meshDisplayInfo(id)?.visible);
+      });
+    const row = page.locator(".tree-item", { hasText: "Parts" });
+    await row.hover();
+    await row.locator(".visibility-btn").click();
+    await expect.poll(drawn).toEqual([false, true]);
+    expect((await itemById(900)).visible).not.toBe(false);
+    expect(
+      await page.evaluate(
+        (id) =>
+          window.__store.getState().folders.find((f) => f.id === id).hidden,
+        folder,
+      ),
+    ).toBe(true);
+    await row.locator(".visibility-btn").click();
+    await expect.poll(drawn).toEqual([true, true]);
+
+    await row.locator(".solo-btn").click();
+    await expect
+      .poll(() => page.evaluate(() => window.__store.getState().soloItemId))
+      .toBe(folder);
+    await expect.poll(drawn).toEqual([true, false]);
+    await row.locator(".solo-btn").click();
+    await expect
+      .poll(() => page.evaluate(() => window.__store.getState().soloItemId))
+      .toBeNull();
+    await expect.poll(drawn).toEqual([true, true]);
+  });
+
   test("a per-object material is stored on the item", async () => {
     await page.evaluate(() =>
       window.__store.getState().setItemMaterial(900, {

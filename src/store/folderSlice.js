@@ -51,6 +51,17 @@ export const createFolderSlice = (set) => ({
       return { folders };
     }),
 
+  // The component's eye: hides everything inside it from the view, leaving
+  // each item's own visibility as it was (componentMotion.js#hiddenByComponents).
+  toggleFolderHidden: (id) =>
+    set((state) => {
+      const folders = state.folders.map((f) =>
+        f.id === id ? { ...f, hidden: !f.hidden } : f,
+      );
+      saveFolders(folders);
+      return { folders };
+    }),
+
   toggleFolderExpanded: (id) =>
     set((state) => {
       const folders = state.folders.map((f) =>
