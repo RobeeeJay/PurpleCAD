@@ -1,0 +1,437 @@
+{
+ "format": "purplecad-fusion-probe",
+ "version": 12,
+ "userParameters": [],
+ "components": [
+  "Design",
+  "A",
+  "B"
+ ],
+ "occurrences": [
+  {
+   "name": "A:1",
+   "component": "A",
+   "transform": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1
+   ]
+  },
+  {
+   "name": "B:1",
+   "component": "B",
+   "transform": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1
+   ]
+  }
+ ],
+ "timeline": [
+  {
+   "name": "Plate",
+   "component": "A",
+   "entityType": "adsk::fusion::Sketch",
+   "entity": {
+    "type": "adsk::fusion::Sketch",
+    "name": "Plate",
+    "token": "/v4BAAAARlJLZXkAH4sIAAAAAAAAEzNQsFAwUDBQMFQwUjCEsIwsFIzNFAygQBdMmIAICxgXChLB6kH6DQ0Bdm+biEgAAAA=",
+    "transform": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "curves": [
+     {
+      "type": "adsk::fusion::SketchLine",
+      "construction": false,
+      "start": {
+       "token": "0,0",
+       "xyz": [
+        0,
+        0,
+        0
+       ]
+      },
+      "end": {
+       "token": "2,0",
+       "xyz": [
+        2,
+        0,
+        0
+       ]
+      }
+     },
+     {
+      "type": "adsk::fusion::SketchLine",
+      "construction": false,
+      "start": {
+       "token": "2,0",
+       "xyz": [
+        2,
+        0,
+        0
+       ]
+      },
+      "end": {
+       "token": "2,1",
+       "xyz": [
+        2,
+        1,
+        0
+       ]
+      }
+     },
+     {
+      "type": "adsk::fusion::SketchLine",
+      "construction": false,
+      "start": {
+       "token": "2,1",
+       "xyz": [
+        2,
+        1,
+        0
+       ]
+      },
+      "end": {
+       "token": "0,1",
+       "xyz": [
+        0,
+        1,
+        0
+       ]
+      }
+     },
+     {
+      "type": "adsk::fusion::SketchLine",
+      "construction": false,
+      "start": {
+       "token": "0,1",
+       "xyz": [
+        0,
+        1,
+        0
+       ]
+      },
+      "end": {
+       "token": "0,0",
+       "xyz": [
+        0,
+        0,
+        0
+       ]
+      }
+     }
+    ],
+    "constraints": [],
+    "dimensions": []
+   }
+  },
+  {
+   "name": "Plate",
+   "component": "B",
+   "entityType": "adsk::fusion::Sketch",
+   "entity": {
+    "type": "adsk::fusion::Sketch",
+    "name": "Plate",
+    "token": "/v4BAAAARlJLZXkAH4sIAAAAAAAAEzNQsFAwUDBQMFQwUjCEsIwsFIzNFAygQBdMmIAICxgXCpLA6i3AegA87AxmSAAAAA==",
+    "transform": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "curves": [
+     {
+      "type": "adsk::fusion::SketchLine",
+      "construction": false,
+      "start": {
+       "token": "3,0",
+       "xyz": [
+        3,
+        0,
+        0
+       ]
+      },
+      "end": {
+       "token": "4,0",
+       "xyz": [
+        4,
+        0,
+        0
+       ]
+      }
+     },
+     {
+      "type": "adsk::fusion::SketchLine",
+      "construction": false,
+      "start": {
+       "token": "4,0",
+       "xyz": [
+        4,
+        0,
+        0
+       ]
+      },
+      "end": {
+       "token": "4,3",
+       "xyz": [
+        4,
+        3,
+        0
+       ]
+      }
+     },
+     {
+      "type": "adsk::fusion::SketchLine",
+      "construction": false,
+      "start": {
+       "token": "4,3",
+       "xyz": [
+        4,
+        3,
+        0
+       ]
+      },
+      "end": {
+       "token": "3,3",
+       "xyz": [
+        3,
+        3,
+        0
+       ]
+      }
+     },
+     {
+      "type": "adsk::fusion::SketchLine",
+      "construction": false,
+      "start": {
+       "token": "3,3",
+       "xyz": [
+        3,
+        3,
+        0
+       ]
+      },
+      "end": {
+       "token": "3,0",
+       "xyz": [
+        3,
+        0,
+        0
+       ]
+      }
+     }
+    ],
+    "constraints": [],
+    "dimensions": []
+   }
+  },
+  {
+   "name": "Extrude1",
+   "component": "A",
+   "entityType": "adsk::fusion::ExtrudeFeature",
+   "entity": {
+    "operation": 3,
+    "hasTwoExtents": false,
+    "isThinExtrude": false,
+    "extentOne": {
+     "type": "adsk::fusion::DistanceExtentDefinition",
+     "distance": {
+      "expression": "5 mm",
+      "value": 0.5
+     }
+    },
+    "taperAngleOne": {
+     "value": 0
+    },
+    "profile": {
+     "items": [
+      {
+       "type": "adsk::fusion::Profile",
+       "entityToken": "/v4BAAAARlJLZXkAH4sIAAAAAAAAEzNQsFAwUDBQMFQwUjCEsIwsFIzNFAygQBdMmIAICxgXChLB6kH6LS0BTG2ZTkgAAAA=",
+       "sketch": "Plate",
+       "area": 2,
+       "centroid": [
+        1,
+        0.5,
+        0
+       ]
+      }
+     ]
+    },
+    "bodies": {
+     "items": [
+      {
+       "type": "adsk::fusion::BRepBody",
+       "name": "Plate",
+       "entityToken": "/v4BAAAARlJLZXkAH4sIAAAAAAAAEzNQsFAwUDBQMFQwUjCEsIwsFIzNFAygQBdMmIAICxgXChLB6kH6TQ0MAUw5ICRJAAAA"
+      }
+     ]
+    },
+    "startExtent": {
+     "type": "adsk::fusion::ProfilePlaneStartDefinition"
+    }
+   }
+  },
+  {
+   "name": "Extrude1",
+   "component": "B",
+   "entityType": "adsk::fusion::ExtrudeFeature",
+   "entity": {
+    "operation": 3,
+    "hasTwoExtents": false,
+    "isThinExtrude": false,
+    "extentOne": {
+     "type": "adsk::fusion::DistanceExtentDefinition",
+     "distance": {
+      "expression": "5 mm",
+      "value": 0.5
+     }
+    },
+    "taperAngleOne": {
+     "value": 0
+    },
+    "profile": {
+     "items": [
+      {
+       "type": "adsk::fusion::Profile",
+       "entityToken": "/v4BAAAARlJLZXkAH4sIAAAAAAAAEzNQsFAwUDBQMFQwUjCEsIwsFIzNFAygQBdMmIAICxgXCpLA6kH6LS0BvL8HOUgAAAA=",
+       "sketch": "Plate",
+       "area": 3,
+       "centroid": [
+        3.5,
+        1.5,
+        0
+       ]
+      }
+     ]
+    },
+    "bodies": {
+     "items": [
+      {
+       "type": "adsk::fusion::BRepBody",
+       "name": "Plate",
+       "entityToken": "/v4BAAAARlJLZXkAH4sIAAAAAAAAEzNQsFAwUDBQMFQwUjCEsIwsFIzNFAygQBdMmIAICxgXCpLA6kH6TQ2MADgE4wBJAAAA"
+      }
+     ]
+    },
+    "startExtent": {
+     "type": "adsk::fusion::ProfilePlaneStartDefinition"
+    }
+   }
+  },
+  {
+   "name": "Extrude2",
+   "component": "B",
+   "entityType": "adsk::fusion::ExtrudeFeature",
+   "entity": {
+    "operation": 0,
+    "hasTwoExtents": false,
+    "isThinExtrude": false,
+    "extentOne": {
+     "type": "adsk::fusion::DistanceExtentDefinition",
+     "distance": {
+      "expression": "5 mm",
+      "value": 0.5
+     }
+    },
+    "taperAngleOne": {
+     "value": 0
+    },
+    "profile": {
+     "items": [
+      {
+       "type": "adsk::fusion::Profile",
+       "entityToken": "/v4BAAAARlJLZXkAH4sIAAAAAAAAEzNQsFAwUDBQMFQwUjCEsIwsFIzNFAygQBdMmIAICxgXChLB6kH6LS0BTG2ZTkgAAAA=",
+       "sketch": "Plate",
+       "area": 2,
+       "centroid": [
+        1,
+        0.5,
+        0
+       ]
+      }
+     ]
+    },
+    "bodies": {
+     "items": [
+      {
+       "type": "adsk::fusion::BRepBody",
+       "name": "Plate",
+       "entityToken": "/v4BAAAARlJLZXkAH4sIAAAAAAAAEzNQsFAwUDBQMFQwUjCEsIwsFIzNFAygQBdMmIAICxgXCpLA6kH6TQ2MADgE4wBJAAAA"
+      }
+     ]
+    },
+    "startExtent": {
+     "type": "adsk::fusion::ProfilePlaneStartDefinition"
+    }
+   }
+  }
+ ],
+ "bodies": [
+  {
+   "component": "A",
+   "name": "Plate",
+   "token": "/v4BAAAARlJLZXkAH4sIAAAAAAAAEzNQsFAwUDBQMFQwUjCEsIwsFIzNFAygQBdMmIAICxgXChLB6kH6TQ0MAUw5ICRJAAAA",
+   "volume": 1
+  },
+  {
+   "component": "B",
+   "name": "Plate",
+   "token": "/v4BAAAARlJLZXkAH4sIAAAAAAAAEzNQsFAwUDBQMFQwUjCEsIwsFIzNFAygQBdMmIAICxgXCpLA6kH6TQ2MADgE4wBJAAAA",
+   "volume": 2.5
+  }
+ ]
+}

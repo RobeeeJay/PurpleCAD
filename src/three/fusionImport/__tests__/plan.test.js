@@ -6,6 +6,8 @@ import { solveConstraints } from "../../sketchSolver.js";
 import { variablesToMap } from "../../../utils/formulas.js";
 import { applyDerivedShapes } from "../../sketchDerived.js";
 import { extrudeStep, loftStep } from "../features.js";
+import { tokenIdentity } from "../uniqueNames.js";
+import zlib from "zlib";
 
 const read = (name) =>
   JSON.parse(fs.readFileSync(`test-files/${name}`, "utf8"));
@@ -2432,5 +2434,138 @@ describe("offsets and points on circles", () => {
     const [L0, L1, C0, C1] = res.shapes;
     expect(L0.y1 - C0.y1, `C0 ${JSON.stringify(C0)}`).toBeCloseTo(1, 5);
     expect(C1.x1 - L1.x1, `C1 ${JSON.stringify(C1)}`).toBeCloseTo(1, 5);
+  });
+});
+
+// A Fusion entity token as the probe writes one: base64 of a short header and
+// gzipped text ending in the GUIDs of the occurrences it is seen through, the
+// GUID of its component and its number there.
+function fusionToken(component, number, through = []) {
+  const text = [
+    "0 8 0 0 1 2 1 0 0 128",
+    ...[...through, component].map((g) => `36 ${g}`),
+    `0 0 8 0 ${number}`,
+  ].join(" ");
+  return Buffer.concat([
+    Buffer.from("fefe0100000046524b657900", "hex"),
+    zlib.gzipSync(text),
+  ]).toString("base64");
+}
+
+// Fusion's names repeat: a sketch's or feature's across components, a body's
+// anywhere.  The importer knows them by name, so the plan gives each its own,
+// from the component and entity its token names, and keeps Fusion's to show.
+describe("names Fusion repeats", () => {
+  const A = "00000000-0000-4000-8000-00000000000a";
+  const B = "00000000-0000-4000-8000-00000000000b";
+  const ROOT = "00000000-0000-4000-8000-000000000001";
+  const OCC = "00000000-0000-4000-8000-000000000002";
+
+  it("reads the same body from its own token and from one seen through an occurrence", () => {
+    const own = tokenIdentity(fusionToken(A, 12964));
+    expect(own).toEqual({ component: A, entity: `${A}:12964` });
+    expect(tokenIdentity(fusionToken(A, 12964, [ROOT, OCC]))).toEqual(own);
+    expect(tokenIdentity(fusionToken(B, 12964)).entity).not.toBe(own.entity);
+    // The test dumps' made-up tokens name nothing.
+    expect(tokenIdentity("p1,0")).toBeNull();
+  });
+
+  // A rectangle sketch named Plate in each of components A and B, both drawn
+  // before either is extruded, so neither can be told from the other by
+  // when it was made; each extruded 5 mm into a body named Plate by an
+  // Extrude1 of its own component; and an Extrude2 in B joining A's
+  // rectangle onto B's Plate.  Its tokens are made by fusionToken.
+  const twoPlates = () => read("fusion-two-plates-probe.json");
+
+  it("labels a sketch, feature and body named as one in another component with its component", () => {
+    const plan = planFromProbe(twoPlates());
+    expect(plan.steps.map((s) => [s.name, s.sketch, s.bodyNames])).toEqual([
+      ["Plate [A]", undefined, undefined],
+      ["Plate [B]", undefined, undefined],
+      ["Extrude1 [A]", "Plate [A]", ["Plate [A]"]],
+      ["Extrude1 [B]", "Plate [B]", ["Plate [B]"]],
+      // In B, of A's sketch: its profile's token says whose.
+      ["Extrude2", "Plate [A]", ["Plate [B]"]],
+    ]);
+    expect(plan.names).toEqual({
+      "Plate [A]": "Plate",
+      "Plate [B]": "Plate",
+      "Extrude1 [A]": "Extrude1",
+      "Extrude1 [B]": "Extrude1",
+    });
+    expect(
+      plan.components.map((c) => [c.name, c.bodyNames]),
+      plan.report.join("\n"),
+    ).toEqual([
+      ["A", ["Plate [A]"]],
+      ["B", ["Plate [B]"]],
+    ]);
+  });
+
+  it("leaves a dump that repeats no name as it was", () => {
+    const probe = twoPlates();
+    probe.timeline.splice(1, 1);
+    probe.timeline.splice(2, 2);
+    probe.bodies.pop();
+    const plan = planFromProbe(probe);
+    expect(plan.names).toEqual({});
+    expect(plan.steps.map((s) => s.name)).toEqual(["Plate", "Extrude1"]);
+  });
+
+  // Cut and pasted into another component, a body comes back with a new
+  // token: the Enclosure's Left Hinge has three.  One body carried on, it
+  // keeps its name, and the component it ends in still finds it.
+  it("carries a body cut and pasted into another component on under its name", () => {
+    const probe = read("fusion-plate-probe.json");
+    const [before, after] = [fusionToken(A, 5), fusionToken(B, 6)];
+    probe.timeline[1].entity.bodies.items[0].entityToken = before;
+    probe.timeline.push({
+      name: "CutPasteBodies1",
+      component: "B",
+      entityType: "adsk::fusion::CutPasteBody",
+      inputs: {
+        sourceBody: {
+          items: [{ type: BODY, name: "Plate", entityToken: before }],
+        },
+      },
+      entity: {
+        bodies: { items: [{ type: BODY, name: "Plate", entityToken: after }] },
+      },
+    });
+    probe.components = ["Design", "B"];
+    probe.occurrences = [
+      {
+        name: "B:1",
+        component: "B",
+        transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      },
+    ];
+    probe.bodies = [{ ...probe.bodies[0], component: "B", token: after }];
+    const plan = planFromProbe(probe);
+    expect(plan.names).toEqual({});
+    expect(plan.components.map((c) => [c.name, c.bodyNames])).toEqual([
+      ["B", ["Plate"]],
+    ]);
+  });
+
+  // Benchy Balancer's pattern of its Anchor makes a second body named Anchor
+  // beside the first.  By name the copy was the source, and the pattern
+  // made "0 bodies for 1 copies".
+  it("patterns a body whose copy Fusion names as the body itself", () => {
+    const probe = read("fusion-plate-probe.json");
+    const source = fusionToken(A, 7);
+    const pattern = circularPattern("Twin", "Plate", ["Plate"], {
+      count: 2,
+      degrees: 360,
+    });
+    pattern.inputs.inputEntities.items[0].entityToken = source;
+    pattern.entity.bodies.items[0].entityToken = fusionToken(A, 8);
+    pattern.entity.bodies.items[1].entityToken = source;
+    probe.timeline.push(pattern);
+    const plan = planFromProbe(probe);
+    const step = plan.steps.find((s) => s.kind === "pattern");
+    expect(step, plan.report.join("\n")).toBeDefined();
+    expect([step.source, step.copies]).toEqual(["Plate", ["Plate [2]"]]);
+    expect(plan.names).toEqual({ "Plate [2]": "Plate" });
   });
 });

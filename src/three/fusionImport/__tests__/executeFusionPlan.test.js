@@ -63,6 +63,20 @@ function measure(item, then = (p) => p) {
   return { volume: Math.abs(vol), lo, hi };
 }
 
+// The same off an item's OCC rebuild, placed where the recalculation places
+// it: a lone extrude has no baked mesh to measure.
+function measureRebuilt(item) {
+  const id = buildItemShapeLocal(
+    item,
+    useStore.getState().items,
+    activePrecision(),
+  );
+  const geometryData = occAddon.tessellate(id, 0.01);
+  occAddon.releaseShape(id);
+  const { position, rotation } = buildBrushTransform(item);
+  return measure({ geometryData, position, rotation });
+}
+
 // A Fusion design in the probe's shape: a 20 x 10 mm rectangle sketched on
 // XY (Z up), extruded 5 mm by a variable, and its vertical edge at (20, 10)
 // filleted 2 mm.  Fusion's units are cm.  Shared with the e2e suite.
@@ -1287,6 +1301,53 @@ describe("executeFusionPlan", () => {
       expect(Math.abs(one.volume - two.volume), when).toBeLessThan(
         1e-6 * one.volume,
       );
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
+  // Two components each with a sketch and a body named Plate, both sketches
+  // drawn before either is extruded, and a join in B of A's sketch.  Known
+  // by name, the two were one: A's extrude found B's sketch, B's built over
+  // A's body, and neither went in its component, as a name both use.
+  it("builds bodies and sketches of the same name in two components as their own", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-two-plates-probe.json", "utf8"),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const check = (when) => {
+      const { folders, items } = useStore.getState();
+      const sketches = items.filter((i) => i.type === "sketch");
+      expect(
+        sketches.map((i) => i.name),
+        `sketches ${when}`,
+      ).toEqual(["Plate", "Plate"]);
+      // A: 20 x 10 x 5 mm.  B: 10 x 30 x 5 mm, joined to A's rectangle.
+      for (const [name, volume, box] of [
+        ["A", 1000, [0, 0, 0, 20, 10, 5]],
+        ["B", 2500, [0, 0, 0, 40, 30, 5]],
+      ]) {
+        const folder = folders.find((f) => f.name === name);
+        const held = items.filter(
+          (i) => i.parentId === folder?.id && i.visible !== false,
+        );
+        expect(
+          held.map((i) => i.name),
+          `${name} ${when}`,
+        ).toEqual(["Plate"]);
+        const m = measureRebuilt(held[0]);
+        expect(
+          Math.abs(m.volume - volume),
+          `${name}: ${m.volume} mm3 ${when}`,
+        ).toBeLessThan(1e-6 * volume);
+        expect(
+          [...m.lo, ...m.hi].map((v) => +v.toFixed(3) + 0),
+          `${name} box ${when}`,
+        ).toEqual(box);
+      }
     };
     check("after the import");
     await recalculateTimeline(true);

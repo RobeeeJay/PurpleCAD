@@ -215,6 +215,7 @@ async function addExtrude(
   tainted,
 ) {
   const sketch = useStore.getState().items.find((i) => i.id === sketchId);
+  const shown = (n) => finished.names[n] ?? n;
   // A text Fusion extruded whole is every letter of it.  One that couldn't be
   // placed (its font isn't installed) leaves the extrude out, with the note
   // placeTexts already wrote, rather than building it without the letters.
@@ -252,13 +253,13 @@ async function addExtrude(
   const named = (id, name) => {
     if (!itemExists(id))
       throw new Error(`${step.name}: the ${step.op} produced nothing`);
-    useStore.getState().renameItem(id, name);
+    useStore.getState().renameItem(id, shown(name));
     bodies.set(name, id);
   };
 
   if (step.op === "new" && profiles.length === 1) {
     const id = maxItemId(store.history) + 1;
-    store.addItem({ ...defsFrom(id)[0], name: step.bodyNames[0] });
+    store.addItem({ ...defsFrom(id)[0], name: shown(step.bodyNames[0]) });
     bodies.set(step.bodyNames[0], id);
   } else if (step.op === "new" && step.bodyNames.length === 1) {
     const maxId = maxItemId(store.history);
@@ -297,9 +298,9 @@ async function addExtrude(
     });
     // Named before they are added: a group step keeps the names it was
     // created with, and renaming afterwards doesn't reach it.
-    const prisms = defs.map((def, i) => ({ ...def, name: names[i] }));
+    const prisms = defs.map((def, i) => ({ ...def, name: shown(names[i]) }));
     store.addItems(prisms, "Extruded");
-    for (const def of prisms) bodies.set(def.name, def.id);
+    prisms.forEach((def, i) => bodies.set(names[i], def.id));
     notes.push(
       `${step.name}: its ${defs.length} bodies were named by matching them to Fusion's by volume, then by position`,
     );
@@ -338,7 +339,7 @@ async function addExtrude(
 // #commitLoft): a body of its own, rebuilt from both sections' live regions.
 // The Loft tool only makes new bodies, so a join or a cut is a Boolean step
 // after it, as a person would do it.  Returns the ids it built, in order.
-async function addLoft(step, sketches, bodies) {
+async function addLoft(step, sketches, bodies, shown) {
   const store = useStore.getState();
   // The source the tool builds from a picked region, keeping the region's
   // loopShapes, which the tool's own copy drops: a section of several Fusion
@@ -397,7 +398,7 @@ async function addLoft(step, sketches, bodies) {
   const id = maxItemId(useStore.getState().history) + 1;
   useStore.getState().addItem({
     id,
-    name: step.op === "new" ? step.bodyNames[0] : step.name,
+    name: shown(step.op === "new" ? step.bodyNames[0] : step.name),
     type: "csg",
     children: [],
     regenerator: {
@@ -538,6 +539,8 @@ export async function executeFusionPlan(plan) {
   ]);
   await waitForSettled();
 
+  // Items show Fusion's names; the plan's own tell apart what shares one.
+  const shown = (n) => plan.names[n] ?? n;
   const sketches = new Map();
   // Per sketch id, the shape each of its planned texts became (or null).
   const sketchTexts = new Map();
@@ -557,7 +560,7 @@ export async function executeFusionPlan(plan) {
     }
     try {
       if (step.kind === "sketch") {
-        const id = addSketch(step);
+        const id = addSketch({ ...step, name: shown(step.name) });
         sketches.set(step.name, id);
         // Its texts go in a sketch of their own on the same plane: in Fusion
         // a text doesn't divide the sketch's profiles, and in PurpleCAD its
@@ -569,7 +572,11 @@ export async function executeFusionPlan(plan) {
             notes,
           );
           const textSketch = placed.textShapes.some((i) => i != null)
-            ? addSketch({ ...step, name: `${step.name} text`, ...placed })
+            ? addSketch({
+                ...step,
+                name: `${shown(step.name)} text`,
+                ...placed,
+              })
             : null;
           sketchTexts.set(id, { sketchId: textSketch, ...placed });
           if (textSketch) built.push({ step: step.name, id: textSketch });
@@ -589,6 +596,7 @@ export async function executeFusionPlan(plan) {
           {
             centres: plan.bodyCentres ?? {},
             volumes: plan.bodyVolumes ?? {},
+            names: plan.names,
           },
           notes,
           tainted,
@@ -597,7 +605,7 @@ export async function executeFusionPlan(plan) {
           for (const id of new Set(step.bodyNames.map((n) => bodies.get(n))))
             built.push({ step: step.name, id });
       } else if (step.kind === "loft") {
-        for (const id of await addLoft(step, sketches, bodies))
+        for (const id of await addLoft(step, sketches, bodies, shown))
           built.push({ step: step.name, id });
       } else if (step.kind === "combine") {
         const store = useStore.getState();
@@ -616,7 +624,7 @@ export async function executeFusionPlan(plan) {
         await waitForSettled();
       } else if (step.kind === "copy") {
         // A copy in place, under the name Fusion gave it.
-        const id = await duplicateBody(bodies.get(step.from), step.to);
+        const id = await duplicateBody(bodies.get(step.from), shown(step.to));
         bodies.set(step.to, id);
         built.push({ step: step.name, id });
         await waitForSettled();
@@ -629,7 +637,7 @@ export async function executeFusionPlan(plan) {
       } else if (step.kind === "pattern") {
         // As the Pattern dialog commits one.  Fusion's copies are separate
         // bodies; here every copy's name stands for this one.
-        const label = step.bodyName ?? step.name;
+        const label = shown(step.bodyName ?? step.name);
         const circle = {
           count: step.count,
           angleRad: step.angleRad,

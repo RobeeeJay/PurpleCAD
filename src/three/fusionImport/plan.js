@@ -11,6 +11,7 @@
 import { planTexts } from "./texts.js";
 import { patternStep, rectangularPatternSteps } from "./patterns.js";
 import { builtFrames, componentFrames, planComponents } from "./components.js";
+import { uniqueNames } from "./uniqueNames.js";
 import {
   worldToScene,
   placement,
@@ -706,6 +707,9 @@ export function planFromProbe(probe, { up } = {}) {
     throw new Error("Not a PurpleCAD probe dump of version 2 or later.");
   const versionNote = probeVersionNote(probe.version);
   if (versionNote) report.push(versionNote);
+  // Every step below knows a body, sketch or feature by its name.
+  const unique = uniqueNames(probe);
+  probe = unique.probe;
 
   // Fusion makes a model parameter for every dimension and feature, named
   // like d36, and an expression can name one: four of the EMC probes' offsets
@@ -875,5 +879,7 @@ export function planFromProbe(probe, { up } = {}) {
     report,
     bodyCentres,
     bodyVolumes,
+    // Fusion's name for each name made unique, for the items to show.
+    names: unique.names,
   };
 }

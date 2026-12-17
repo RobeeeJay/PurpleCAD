@@ -198,13 +198,20 @@ export function rectangularPatternSteps(entry, bodies, toScene, report) {
   const count = dirs.reduce((n, { q }) => n * q, 1);
   const made = items(entry.entity.bodies).map((b) => b.name);
   const names = new Set(sources.map((s) => s.name));
+  // By Fusion's names, which uniqueNames.js may have changed.
+  const fusion = new Map(
+    [...sources, ...items(entry.entity.bodies)].map((b) => [
+      b.name,
+      b.fusionName ?? b.name,
+    ]),
+  );
   const copiesOf = (source) =>
     made.filter(
       (n) =>
-        n.startsWith(`${source} (`) &&
-        /^ \(\d+\)$/.test(n.slice(source.length)),
+        fusion.get(n).startsWith(`${source} (`) &&
+        /^ \(\d+\)$/.test(fusion.get(n).slice(source.length)),
     );
-  const groups = sources.map((s) => copiesOf(s.name));
+  const groups = sources.map((s) => copiesOf(fusion.get(s.name)));
   if (
     groups.some((g) => g.length !== count - 1) ||
     made.some((n) => !names.has(n) && !groups.some((g) => g.includes(n)))
