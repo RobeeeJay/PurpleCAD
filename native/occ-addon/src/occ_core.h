@@ -272,6 +272,8 @@ struct Unified {
   Handle(BRepTools_History) history;
 };
 Unified UnifyWithinATurn(const TopoDS_Shape& body);
+// Does a face go more than one period round its surface (occ_modify.cc)?
+bool WiderThanATurn(const TopoDS_Face& face);
 
 // A bevel that came back broken (occ_bevel.cc): its own type, so the retries
 // that fix sliver faces are skipped for a distance that is simply too big.
@@ -307,12 +309,13 @@ Val BooleanOp(Js& js);
 Val ChamferShape(Js& js);
 Val FilletShape(Js& js);
 Val FullRoundFaces(Js& js);
-Val PushPullFaces(Js& js);
 Val DraftFaces(Js& js);
 Val MakeShell(Js& js);
 Val MakeHole(Js& js);
 Val MakeThread(Js& js);
 Val EnrichSubGeo(Js& js);
+// occ_pushpull.cc
+Val PushPullFaces(Js& js);
 // occ_io.cc
 Val TessellateShape(Js& js);
 Val FaceNames(Js& js);

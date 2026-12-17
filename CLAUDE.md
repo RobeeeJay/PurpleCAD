@@ -497,8 +497,10 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   interface and register `occjs::Ops()`. The core is split by topic:
   `occ_kernel.cc` (shape store, cancel, tessellation), `occ_select.cc` (edge /
   face matching and persistent names), `occ_build.cc` (primitives, sweeps,
-  transforms), `occ_modify.cc` (boolean, chamfer/fillet, push/pull, draft,
-  shell, hole), `occ_io.cc` (STEP, mesh sewing, the op table), with
+  transforms), `occ_modify.cc` (boolean, draft, shell, hole, thread),
+  `occ_bevel.cc` (chamfer/fillet), `occ_round.cc` (full round),
+  `occ_pushpull.cc` (push/pull and Offset Faces), `occ_io.cc` (STEP, mesh
+  sewing, the op table), with
   `occ_core.h` declaring what they share. A new op is a function in the right
   topic file, a declaration in `occ_core.h` and a row in `Ops()` -- never an
   adapter change, and never `napi.h` in a core file (the iPad build compiles
