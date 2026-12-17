@@ -1495,6 +1495,49 @@ describe("executeFusionPlan", () => {
     expect(ids.length, `inputs ${ids}`).toBe(2);
   }, 60000);
 
+  // Fusion lists an extrude's bodies at the end of its timeline, so a join
+  // can name a lump split off its body (the Enclosure's Extrude10 lists Body11
+  // beside Body4).  The lump is that body here, and a cut of it cuts that
+  // body.  Taken for a body that was never made, the cut had no host and cut
+  // every body in the document, the copy beside it included.
+  it("cuts a lump Fusion lists beside a join's body as that body", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const body = (name) => ({ type: "adsk::fusion::BRepBody", name });
+    const step = (from, name, participants, bodies) => {
+      const s = structuredClone(probe.timeline.find((e) => e.name === from));
+      s.name = name;
+      s.inputs = { participantBodies: participants.map(body) };
+      s.entity.bodies.items = bodies.map(body);
+      return s;
+    };
+    probe.timeline.push(
+      {
+        name: "CopyPasteBodies1",
+        entityType: "adsk::fusion::CopyPasteBody",
+        entity: {
+          sourceBody: { items: [body("Plate")] },
+          bodies: { items: [body("Lid")] },
+        },
+      },
+      step("Extrude3", "Boss", ["Plate"], ["Plate", "Split"]),
+      step("Extrude2", "Hole", ["Split"], ["Split"]),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const { items } = useStore.getState();
+    const shown = items
+      .filter((i) => i.type !== "sketch" && i.visible !== false)
+      .map((i) => i.name)
+      .sort();
+    expect(shown).toEqual(["Lid", "Plate"]);
+    // Cut, the copy would be a second item of its name.
+    const lids = items.filter((i) => i.name === "Lid").map((i) => i.id);
+    expect(lids.length, `items named Lid: ${lids}`).toBe(1);
+  }, 60000);
+
   // The coaster's Combine1: cut a copy out of a body and keep the copy.  The
   // cut body keeps its name, and the tool is still there, unchanged.
   it("cuts with a Combine and keeps its tool body", async () => {

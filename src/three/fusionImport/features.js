@@ -157,6 +157,24 @@ export function sideDirection(sides, op, distance, start, participants = []) {
   return votes.size === 1 ? [...votes][0] : 0;
 }
 
+// The bodies an extrude leaves.  Fusion's list is read at the END of its
+// timeline, and can name lumps it split off a body as bodies of their own:
+// the Ventnor flag's cut into 174 pieces, the Enclosure's Extrude10, which
+// joins Body4 and lists Body11 beside it.  Here a body's lumps stay one body,
+// and the executor gives every name the step lists to the body it made
+// (execute.js#addExtrude) -- except for a cut of several bodies, which can't
+// say whose lump is whose.  Counted as made, such a name had no body behind
+// it, and a cut of it took every body in the document.
+function extrudeLeaves(bodies, op, bodyNames, targets) {
+  for (const b of bodyNames)
+    if (op !== "cut" || targets.length === 1 || targets.includes(b))
+      bodies.add(b);
+  // A join merges the bodies it takes into the one Fusion reports after it;
+  // the rest are gone (the cookie cutter's Extrude5 takes all 28 into Body2).
+  if (op === "join")
+    for (const t of targets) if (!bodyNames.includes(t)) bodies.delete(t);
+}
+
 // An extrude of flat faces of bodies, as the Extrude tool extrudes a picked
 // face: the face's own outline, read from the body PurpleCAD built, is the
 // profile, and the extrude goes along the face's outward normal -- Fusion's
@@ -249,9 +267,7 @@ function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
       `it makes ${bodyNames.length} bodies from ${faces.length} faces`,
     );
   if (depth.note) report.push(`${name}: ${depth.note}`);
-  for (const b of bodyNames) bodies.add(b);
-  if (op === "join")
-    for (const t of targets) if (!bodyNames.includes(t)) bodies.delete(t);
+  extrudeLeaves(bodies, op, bodyNames, targets);
   return {
     kind: "extrude",
     name,
@@ -351,11 +367,7 @@ export function extrudeStep(
       `it makes ${bodyNames.length} bodies from ${profiles.length} profiles`,
     );
   if (depth.note) report.push(`${name}: ${depth.note}`);
-  for (const b of bodyNames) bodies.add(b);
-  // A join merges the bodies it takes into the one Fusion reports after it;
-  // the rest are gone (the cookie cutter's Extrude5 takes all 28 into Body2).
-  if (op === "join")
-    for (const t of targets) if (!bodyNames.includes(t)) bodies.delete(t);
+  extrudeLeaves(bodies, op, bodyNames, targets);
   return {
     kind: "extrude",
     name,

@@ -309,24 +309,26 @@ async function addExtrude(
     const hosts = [...new Set(step.targets.map((name) => bodies.get(name)))];
     await runExtrudeUnion(defsFrom(maxId + 2), hosts, maxId + 1);
     named(maxId + 1, step.bodyNames[0]);
+    // Every body Fusion lists is in it: lumps it named apart are one body
+    // here (features.js#extrudeLeaves).
+    for (const n of step.bodyNames) bodies.set(n, maxId + 1);
   } else {
-    // One cut step per body.  A pattern's copies are one body, cut once; it
-    // keeps its own name, and every copy's name follows it.
+    // One cut step per body.  A pattern's copies are one body, cut once, as
+    // are a body's lumps Fusion named apart; the cut keeps the body's name,
+    // and every name follows it.  So do the lumps Fusion lists after a cut
+    // of one body (features.js#extrudeLeaves).
     const hosts = new Map();
     for (const name of step.targets) {
       const id = bodies.get(name);
       hosts.set(id, [...(hosts.get(id) ?? []), name]);
     }
+    const lumps = step.targets.length === 1 ? step.bodyNames : [];
     for (const [host, names] of hosts) {
-      const now = useStore.getState();
-      const maxId = maxItemId(now.history);
-      const keep =
-        names.length === 1
-          ? names[0]
-          : now.items.find((i) => i.id === host).name;
+      const maxId = maxItemId(useStore.getState().history);
       await runCutExtrudes(defsFrom(maxId + 2), host, maxId + 1);
-      named(maxId + 1, keep);
-      for (const n of names) bodies.set(n, maxId + 1);
+      if (!itemExists(maxId + 1))
+        throw new Error(`${step.name}: the cut produced nothing`);
+      for (const n of [...names, ...lumps]) bodies.set(n, maxId + 1);
     }
   }
   await waitForSettled();
@@ -426,7 +428,7 @@ async function addLoft(step, sketches, bodies) {
   );
   if (done == null)
     throw new Error(`${step.name}: the ${step.op} produced nothing`);
-  bodies.set(target, done);
+  for (const n of [target, ...step.bodyNames]) bodies.set(n, done);
   await waitForSettled();
   return [id, done];
 }

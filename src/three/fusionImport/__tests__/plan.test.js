@@ -876,6 +876,43 @@ describe("planFromProbe", () => {
       planFromProbe(probe).steps.find((s) => s.name === "Extrude2").targets,
     ).toEqual(["Plate"]);
   });
+
+  // Fusion lists an extrude's bodies at the END of its timeline, so it can
+  // name lumps a step split off a body as bodies of their own.  Here a body's
+  // lumps stay one body, which the executor gives every name -- unless a cut
+  // of several bodies made them, when nothing says whose lump is whose.
+  it("counts the lumps Fusion lists after a join as its body, but not after a cut of several", () => {
+    const probe = read("fusion-plate-probe.json");
+    const body = (name) => ({ type: BODY, name });
+    const step = (from, name, participants, bodies) => {
+      const s = structuredClone(probe.timeline.find((e) => e.name === from));
+      s.name = name;
+      s.inputs = { participantBodies: participants.map(body) };
+      s.entity.bodies.items = bodies.map(body);
+      return s;
+    };
+    probe.timeline.push(
+      {
+        name: "Copy1",
+        entityType: "adsk::fusion::CopyPasteBody",
+        entity: {
+          sourceBody: { items: [body("Plate")] },
+          bodies: { items: [body("Lid")] },
+        },
+      },
+      step("Extrude3", "Boss", ["Plate"], ["Plate", "Split"]),
+      step("Extrude2", "Hole", ["Split"], ["Split"]),
+      step("Extrude2", "Both", ["Plate", "Lid"], ["Plate", "Lid", "Shard"]),
+      step("Extrude2", "Last", ["Shard"], ["Shard"]),
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.map((s) => s.name)).toEqual(
+      expect.arrayContaining(["Boss", "Hole", "Both"]),
+    );
+    expect(plan.report).toContain(
+      "Last: not imported yet, because its body Shard was not imported",
+    );
+  });
 });
 
 // Fusion's CircularPatternFeature of one body as the probe writes it: what it
