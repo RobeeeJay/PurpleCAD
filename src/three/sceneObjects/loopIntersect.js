@@ -168,9 +168,10 @@ export function circleCircleIntersect(c1, c2) {
   if (d < 1e-10 || d > c1.r + c2.r + 1e-9 || d < Math.abs(c1.r - c2.r) - 1e-9)
     return [];
   const a = (d * d + c1.r * c1.r - c2.r * c2.r) / (2 * d);
-  const h2 = c1.r * c1.r - a * a;
-  if (h2 < 0) return [];
-  const h = Math.sqrt(h2);
+  // The distance test above admits circles that only touch, and for those
+  // h2 can round to a hair below zero -- with one circle first and not the
+  // other, so only one of the pair was divided where they touch.
+  const h = Math.sqrt(Math.max(0, c1.r * c1.r - a * a));
   const px = c1.cx + (a * dx) / d,
     py = c1.cy + (a * dy) / d;
   const pts = [];
