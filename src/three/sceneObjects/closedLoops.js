@@ -534,14 +534,21 @@ function searchLoops(shapes, curveSegments, precision) {
   // nothing to the search the limit exists to bound, and every cycle the old
   // rule found is found the same way.  MAX_CYCLE_EDGES only keeps the
   // per-step path copies affordable.
-  const dfs = (start, cur, path, visited, branches) => {
+  // The path, the edges on it and the nodes it visits are shared and
+  // backtracked, not copied at every step: copies made each step cost the
+  // path's length, and a spline's chain of a few hundred beziers, once its
+  // crossings were branch points, spent 150 ms of every region search there.
+  const path = [];
+  const onPath = new Set();
+  const visited = new Set();
+  const dfs = (start, cur, branches) => {
     if (branches > 24 || path.length > MAX_CYCLE_EDGES || overflow) return;
     if (--dfsBudget < 0) {
       overflow = true;
       return;
     }
     for (const { si, otherNode } of adj[cur] || []) {
-      if (path.some((e) => e.si === si)) continue;
+      if (onPath.has(si)) continue;
       if (otherNode === start && path.length >= 2) {
         const key = [...path.map((e) => e.si), si].sort().join(",");
         if (!cycleKeys.has(key)) {
@@ -555,13 +562,17 @@ function searchLoops(shapes, curveSegments, precision) {
         continue;
       }
       if (visited.has(otherNode)) continue;
+      path.push({ si, fromNode: cur, toNode: otherNode });
+      onPath.add(si);
+      visited.add(otherNode);
       dfs(
         start,
         otherNode,
-        [...path, { si, fromNode: cur, toNode: otherNode }],
-        new Set([...visited, otherNode]),
         branches + ((adj[otherNode] || []).length > 2 ? 1 : 0),
       );
+      path.pop();
+      onPath.delete(si);
+      visited.delete(otherNode);
     }
   };
   // A component with no branch point is one plain loop with one cycle: walk
@@ -598,7 +609,9 @@ function searchLoops(shapes, curveSegments, precision) {
       if (plainLoopDone.has(comp)) return;
       plainLoopDone.add(comp);
     }
-    dfs(ni, ni, [], new Set([ni]), 0);
+    visited.add(ni);
+    dfs(ni, ni, 0);
+    visited.delete(ni);
   });
 
   if (overflow) {
