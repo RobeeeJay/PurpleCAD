@@ -166,3 +166,110 @@ describe("a union's faces", () => {
     ).toBeLessThan(0.01);
   });
 });
+
+// A distance-and-angle chamfer measures its distance on one of the edge's two
+// faces and its angle from that face, so the other face takes d tan(angle).
+// Which face is the one whose boundary runs along the edge the way the pick's
+// `dir` points at its point b, as Fusion chooses it (fusionImport/README.md).
+describe("an angle chamfer's distance face", () => {
+  const d = 0.05;
+  const angle = Math.PI / 3;
+  const long = d * Math.tan(angle);
+
+  // A block 0.3 tall with a bore of radius 0.4 along y; the rim is the circle
+  // where the bore meets the top.  The removed ring's cross-section is a
+  // right triangle with legs a across the top and h down the bore, so by
+  // Pappus it takes pi a h (r + a / 3): which leg is d changes the volume.
+  const r = 0.4;
+  const bored = () =>
+    occ.booleanOp(
+      [occ.makeBox(-1, 0, -1, 1, 0.3, 1), occ.makeCylinder(-0.1, r, 0.6)],
+      "difference",
+    );
+  const ring = (a, h) => Math.PI * a * h * (r + a / 3);
+  // The pick starts at (r, 0.3, 0); b is a point further round, and dir the
+  // rim's direction there, counterclockwise about +y or clockwise.
+  const rim = (b, ccw) => {
+    const [x, z] = b;
+    const s = ccw ? 1 : -1;
+    const body = bored();
+    const edge = {
+      ax: r,
+      ay: 0.3,
+      az: 0,
+      bx: x,
+      by: 0.3,
+      bz: z,
+      dir: [(s * z) / r, 0, (-s * x) / r],
+    };
+    return removed(
+      body,
+      occ.chamferShape(body, { edges: [edge], faces: [] }, d, angle),
+    );
+  };
+
+  it("takes the distance down the bore when the rim runs counterclockwise about it", () => {
+    const want = ring(long, d);
+    for (const b of [
+      [-r, 0],
+      [0, r],
+    ]) {
+      const got = rim(b, true);
+      expect(got, `b at ${b}: removed ${got}, want ${want}`).toBeCloseTo(
+        want,
+        7,
+      );
+    }
+  });
+
+  it("takes the distance across the top when the rim runs clockwise", () => {
+    const want = ring(d, long);
+    for (const b of [
+      [-r, 0],
+      [0, -r],
+    ]) {
+      const got = rim(b, false);
+      expect(got, `b at ${b}: removed ${got}, want ${want}`).toBeCloseTo(
+        want,
+        7,
+      );
+    }
+  });
+
+  // A unit cube's edge along x where its top (y = 1) meets its front (z = 1).
+  // Running +x, the top's boundary runs with it, so the distance is on the
+  // top.  The removed triangle's volume can't tell its legs apart; a slab
+  // eps thick under the top can, since there the cut is the top's leg wide:
+  // it takes a (eps - eps^2 / 2h).
+  it("takes the distance on the top for a box edge running along +x, and on the front against it", () => {
+    const eps = 0.01;
+    const inSlab = (dirX) => {
+      const body = occ.makeBox(0, 0, 0, 1, 1, 1);
+      const edge = {
+        ax: 0,
+        ay: 1,
+        az: 1,
+        bx: 1,
+        by: 1,
+        bz: 1,
+        dir: [dirX, 0, 0],
+      };
+      const cut = occ.chamferShape(
+        body,
+        { edges: [edge], faces: [] },
+        d,
+        angle,
+      );
+      const slab = () => occ.makeBox(-1, 1 - eps, -1, 2, 2, 2);
+      return removed(
+        occ.booleanOp([body, slab()], "intersection"),
+        occ.booleanOp([cut, slab()], "intersection"),
+      );
+    };
+    const slab = (a, h) => a * (eps - (eps * eps) / (2 * h));
+    const along = inSlab(1);
+    const against = inSlab(-1);
+    expect(along, `along +x: ${along}`).toBeCloseTo(slab(d, long), 8);
+    expect(against, `against: ${against}`).toBeCloseTo(slab(long, d), 8);
+  });
+});

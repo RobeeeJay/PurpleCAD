@@ -2,6 +2,7 @@
 // persistent face/edge names that make the match survive a rebuild.
 
 #include "occ_core.h"
+#include <GeomAPI_ProjectPointOnCurve.hxx>
 
 #include <GeomLProp_SLProps.hxx>
 #include <ShapeAnalysis_Surface.hxx>
@@ -181,6 +182,8 @@ EdgeFaceSpec ParseSubGeo(Js& js, Val subGeo) {
       }
       if (js.has(e, "name") && js.isString(js.get(e, "name")))
         ep.name = js.string(js.get(e, "name"));
+      if (js.has(e, "dir"))
+        ep.hasDir = ReadVec3(js, js.get(e, "dir"), ep.dx, ep.dy, ep.dz);
       spec.edges.push_back(ep);
     }
   }
@@ -516,12 +519,45 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
     addedKeys.insert(key);
   };
 
+  // The face whose boundary runs along the edge the way `ep.dir` points at
+  // the pick's point b: a face's edges, explored with its orientation, run
+  // with the material on their left seen from outside, so of an edge's two
+  // faces one has it each way.  On every Fusion distance-and-angle chamfer
+  // whose result could be measured, that is the face Fusion took the
+  // distance on.  At b, not the curve's middle: a full circle's seam can be
+  // anywhere, and across the circle its direction is the opposite one.
+  auto faceRunningAlong = [&](const TopoDS_Edge& edge,
+                              const EdgeFaceSpec::EdgeEp& ep) -> TopoDS_Face {
+    if (!edgeFaceMap.Contains(edge)) return TopoDS_Face();
+    double first, last;
+    Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+    if (curve.IsNull()) return TopoDS_Face();
+    GeomAPI_ProjectPointOnCurve at(gp_Pnt(ep.bx, ep.by, ep.bz), curve, first,
+                                   last);
+    if (at.NbPoints() == 0) return TopoDS_Face();
+    gp_Pnt p;
+    gp_Vec tangent;
+    curve->D1(at.LowerDistanceParameter(), p, tangent);
+    const double along = tangent.Dot(gp_Vec(ep.dx, ep.dy, ep.dz));
+    if (std::abs(along) < 1e-12) return TopoDS_Face();
+    for (const auto& f : edgeFaceMap.FindFromKey(edge))
+      for (TopExp_Explorer ex(f, TopAbs_EDGE); ex.More(); ex.Next())
+        if (ex.Current().IsSame(edge) &&
+            (ex.Current().Orientation() == TopAbs_REVERSED) == (along < 0))
+          return TopoDS::Face(f);
+    return TopoDS_Face();
+  };
+
   for (const auto& ep : spec.edges) {
+    auto addEdgeFor = [&](const TopoDS_Edge& edge) {
+      addEdge(edge, ep.hasDir ? faceRunningAlong(edge, ep)
+                              : faceTouchingEdge(edge));
+    };
     // Persistent name wins: resolve the exact edge by its face-pair name,
     // skipping all coordinate/normal matching (survives a re-tessellation).
     TopoDS_Edge namedEdge = ResolveNamedEdge(shape, namedEdges, ep.name);
     if (!namedEdge.IsNull()) {
-      addEdge(namedEdge, faceTouchingEdge(namedEdge));
+      addEdgeFor(namedEdge);
       continue;
     }
     // Pass 1: precise endpoint match.  When the stored endpoints still lie on
@@ -556,10 +592,10 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
       }
     }
     if (!best.IsNull()) {
-      addEdge(best, faceTouchingEdge(best));
+      addEdgeFor(best);
       matched = true;
     } else {
-      for (const auto& edge : onCurve) addEdge(edge, faceTouchingEdge(edge));
+      for (const auto& edge : onCurve) addEdgeFor(edge);
       matched = !onCurve.empty();
     }
     // Pass 2: tessellation-robust proximity.  If the exact endpoints didn't
@@ -573,7 +609,7 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
         TopoDS_Edge edge = TopoDS::Edge(em.Current());
         if (EdgeMidpointOnSegment(edge, {ep.ax, ep.ay, ep.az},
                                   {ep.bx, ep.by, ep.bz}, 0.05)) {
-          addEdge(edge, faceTouchingEdge(edge));
+          addEdgeFor(edge);
           matched = true;
         }
       }
@@ -598,7 +634,7 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
           fits.push_back(edge);
       }
       if (fits.size() <= kMaxNormalMatches)
-        for (const auto& edge : fits) addEdge(edge, faceTouchingEdge(edge));
+        for (const auto& edge : fits) addEdgeFor(edge);
     }
   }
 

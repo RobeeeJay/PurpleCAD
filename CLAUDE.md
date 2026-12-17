@@ -497,8 +497,10 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   interface and register `occjs::Ops()`. The core is split by topic:
   `occ_kernel.cc` (shape store, cancel, tessellation), `occ_select.cc` (edge /
   face matching and persistent names), `occ_build.cc` (primitives, sweeps,
-  transforms), `occ_modify.cc` (boolean, chamfer/fillet, push/pull, draft,
-  shell, hole), `occ_io.cc` (STEP, mesh sewing, the op table), with
+  transforms), `occ_modify.cc` (boolean, draft, shell, hole, thread),
+  `occ_bevel.cc` (chamfer/fillet), `occ_round.cc` (full round),
+  `occ_pushpull.cc` (push/pull and Offset Faces), `occ_io.cc` (STEP, mesh
+  sewing, the op table), with
   `occ_core.h` declaring what they share. A new op is a function in the right
   topic file, a declaration in `occ_core.h` and a row in `Ops()` -- never an
   adapter change, and never `napi.h` in a core file (the iPad build compiles
@@ -725,6 +727,17 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   came back invalid from the offset) and unified, so the filled bottom is one
   face as in Fusion (`pushPull.test.js`). To check an op's result is usable,
   fuse it with a box far away: a volume or a closed mesh proves nothing.
+  **The refusal must not count a tolerance shortfall as a break.** BRepOffset
+  rebuilds every face, not only the moved ones, and on a Fusion label cog's
+  spline sides left two vertices 0.84 and 0.11 um further from their edges
+  than their tolerances: BRepCheck failed, and an offset that matched
+  Fusion's volume to 2e-7 was refused. `WithTolerancesMended` widens the
+  tolerances to the gaps (`BRepLib::UpdateTolerances`, on a copy) and checks
+  again; a missing edge stays invalid, and a mend wider than 10 um is still
+  refused, since the corner tab's 0.028 gap below was a real defect.
+  (Measure an OCC result's validity BEFORE fusing it with anything: a
+  boolean widens its arguments' tolerances in place, and a probe that fused
+  first read this solid as valid.)
   **BRepOffset can also hand back a solid that passes BRepCheck and is
   wrong.** A lid's corner tab, its two legs pushed in 0.2 mm under a
   45-degree side, came back with the edge between that side and the ceiling
@@ -737,6 +750,30 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   A face's vertex tolerance growing by orders of magnitude is the tell, but
   no synthetic case reproduces the pass-BRepCheck version (all came back
   invalid), so nothing checks for it yet.
+  **Such a solid passes BRepCheck only until its geometry is next copied.**
+  A Ryobi bit adapter's cross-shaped keyway, its 12 walls offset 0.1 mm
+  wider, came back with a 0.1 mm step missing at each of the 8 wall tops
+  where the bore above an arm meets the bore beside it, covered by a 52 um
+  vertex tolerance. Valid in memory; invalid after the recalc re-centred it
+  (`BRepBuilderAPI_Transform` with copy -- the same move without copy stayed
+  valid) or after a BREP round trip, so the step REFUSED was the next one,
+  the bore's own offset. (An earlier commit blamed the prism path's
+  unchecked unify fallback for this; wrong -- that offset never took the
+  prism path.) The bore runs across the walls, not along them, which kept
+  them off the prism. `PrismMatchesOffset` now takes two more cases and
+  records a column for each, cut away pushing in and fused on pulling out:
+  two moving faces meeting at an edge the prism leaves open (inside when
+  pushed, outside when pulled) get a d x d column along it; and a neighbour
+  beside a straight edge that leans AWAY from a pushed face (cosine at most
+  0.9) gets a thin column beyond the edge, deep enough to take the lip a
+  plain prism would leave. A column's ends must be clear of other moving
+  faces and of anything behind its end planes. On the adapter this matched
+  BRepOffset's volume to the last digit with every tolerance at 1e-7. The
+  bore is then one face all the way round, which BRepOffset can't offset at
+  all ("could not be offset together"); pushed in, a full-turn cylinder is
+  cut away as a ring (`RingMatchingOffset`) and checked by volume against
+  the band it should take. `pushPull.test.js` checks both against the block
+  cut that much wider.
   **Offset Faces carries a chamfer along with the face it bevels, as Fusion
   does.** A chess board base's countersinks, its bottom offset 1 mm down,
   came out in Fusion 1 mm lower and no wider, the bores run on down to meet
@@ -867,7 +904,34 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   length, so rounds meeting at a sharp corner come out mitred, as Fusion's
   do (`bevelThroughFace.test.js` checks the corner's volume to 1e-6).
   Straight edges between flat faces only, and a fillet's taken face must end
-  square to the edge; anything else is still refused.
+  square to the edge; anything else is still refused. A chamfer at an angle
+  goes the same way, `d` on its distance face and the corner triangle's third
+  side on the other: a TV signal generator's surround takes its 1.5 mm
+  underside whole at 30 degrees.
+- **A pick is rebuilt field by field before a bevel matches it**
+  (`EnrichSubGeo`, occ_modify.cc), so a new field on an edge or face pick has
+  to be copied there too, or it reaches `SelectSubGeoEdges` missing and
+  nothing says so. The angle chamfer's `dir` was dropped that way: the
+  import's chamfer measured its distance on whichever face came first, and
+  only a test of the two legs' lengths saw it. That direction names the
+  distance face -- the one whose boundary runs along it, as Fusion's does
+  (`fusionImport/README.md`) -- and the face-rim retry, which bevels a rim
+  equally, is skipped for an angle.
+- **A chamfer step's flag has to reach the addon on every path that builds
+  it.** `fusionAngle` (Fusion's distance-and-angle rule: the angle where it
+  fits, d and d tan(a) where it doesn't, `fusionImport/README.md`) is read in
+  eight places: the op and the recipe rebuild in both OCC implementations,
+  the recalc (`regenerators/modify.js`), the import, and the chamfer dialog's
+  preview, Confirm and preview-cache key, seeded from the step being edited.
+  Each missing one passes every test that doesn't go through it: left out of
+  the recalc, an imported chamfer was refused on the first Recalculate and
+  kept its old geometry, flagged `regenFailed`; left out of the dialog, an
+  Edit of it was refused. `bridgeParity.test.js` (a later step rebuilding the
+  chamfered body included) and `fusion-import.spec.js` cover them all.
+  `amount2` (a two-distance chamfer's second distance) takes the same eight
+  places, plus the scene sync's edit key (`useSceneSync.js`), and it fails
+  QUIETLY where `fusionAngle` was refused: dropped anywhere, the step still
+  builds, as an equal chamfer. Its tests therefore measure both legs.
 - **A hook placed after a component's early `return null` blanks the whole
   app.** The chamfer dialog's bevel-limit `useMemo` went below its "tool
   closed" return; opening the tool added a hook, React threw, and six e2e

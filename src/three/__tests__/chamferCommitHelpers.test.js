@@ -81,6 +81,9 @@ describe("chamfer preview cache", () => {
   it("key changes when any geometry-relevant input changes", () => {
     const base = chamferPreviewKey(recipe);
     expect(chamferPreviewKey({ ...recipe, segments: 3 })).not.toBe(base);
+    // An imported chamfer's rule and second distance change its geometry too.
+    expect(chamferPreviewKey({ ...recipe, fusionAngle: true })).not.toBe(base);
+    expect(chamferPreviewKey({ ...recipe, amount2: 0.5 })).not.toBe(base);
     expect(chamferPreviewKey({ ...recipe, printPrecision: 0.01 })).not.toBe(
       base,
     );

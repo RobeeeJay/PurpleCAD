@@ -647,6 +647,12 @@ function stretchSelection(sel, s, back = false) {
     [out.bx, out.by, out.bz] = pt(e.bx, e.by, e.bz);
     if (Array.isArray(e.n1)) out.n1 = dir(...e.n1);
     if (Array.isArray(e.n2)) out.n2 = dir(...e.n2);
+    // The way the edge runs stretches as the edge does, unlike a normal.
+    if (Array.isArray(e.dir)) {
+      const t = pt(...e.dir);
+      const len = Math.hypot(t[0], t[1], t[2]) || 1;
+      out.dir = t.map((c) => c / len);
+    }
     return out;
   };
   return {
@@ -890,7 +896,7 @@ function buildItemShapeLocal(item, allItems, precision) {
       let resultId;
       try {
         resultId = regen.segments === 1
-          ? occ.chamferShape(sourceId, subGeo, amount, regen.angleRad ?? null)
+          ? occ.chamferShape(sourceId, subGeo, amount, regen.angleRad ?? null, !!regen.fusionAngle, regen.amount2 ?? null)
           : regen.fullRound
             ? occ.fullRoundFaces(sourceId, subGeo, amount)
             : occ.filletShape(sourceId, subGeo, amount);
@@ -1245,7 +1251,7 @@ function performCsg({ selectedItems, allItems, operation, printPrecision }) {
   };
 }
 
-function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amount, angleRad, segments, fullRound, allItems, printPrecision }) {
+function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amount, angleRad, fusionAngle, amount2, segments, fullRound, allItems, printPrecision }) {
   // JIT-timeline model (mirrors occOps.js): chamfer a CACHED input solid when
   // one is handed in, and retain the result solid for the next op to chain off.
   const { id: sourceId, owns: ownsSource, s } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
@@ -1270,7 +1276,7 @@ function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amou
       resolvedSubGeo = subGeo;
     }
     resultId = segments === 1
-      ? occ.chamferShape(sourceId, drawnSubGeo, amount, angleRad ?? null)
+      ? occ.chamferShape(sourceId, drawnSubGeo, amount, angleRad ?? null, !!fusionAngle, amount2 ?? null)
       : fullRound
         ? occ.fullRoundFaces(sourceId, drawnSubGeo, amount)
         : occ.filletShape(sourceId, drawnSubGeo, amount);

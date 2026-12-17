@@ -969,10 +969,19 @@ describe("executeFusionPlan", () => {
     expect(hi.map((v) => +v.toFixed(3) + 0)).toEqual([20, 10, 5]);
   }, 60000);
 
-  // Only equal-distance chamfers have a PurpleCAD match yet.
-  it("skips a chamfer of two distances, saying so", async () => {
+  // The block's top front edge, chamfered 1 mm at `deg` by a Fusion
+  // distance-and-angle set.  It runs along +x, so the top's boundary runs
+  // with it: Fusion puts the distance on the top and the angle's long side,
+  // d tan(a), down the front -- unless the set is flipped.
+  const angledChamfer = (deg, isFlipped = false, edges = null) => {
     const probe = blockProbe();
     const fillet = probe.timeline.findIndex((e) => e.name === "Fillet1");
+    const plane = (normal, point) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      normal,
+      point,
+    });
     probe.timeline[fillet] = {
       name: "Chamfer1",
       entityType: "adsk::fusion::ChamferFeature",
@@ -981,14 +990,365 @@ describe("executeFusionPlan", () => {
       },
       inputs: {
         edgeSets: {
-          items: [{ type: "adsk::fusion::TwoDistancesChamferEdgeSet" }],
+          items: [
+            {
+              type: "adsk::fusion::DistanceAndAngleChamferEdgeSet",
+              distance: { expression: "1 mm", value: 0.1 },
+              angle: { expression: `${deg} deg`, value: (deg * Math.PI) / 180 },
+              isFlipped,
+              edges: {
+                items: edges ?? [
+                  {
+                    type: "adsk::fusion::BRepEdge",
+                    curve: "Line3D",
+                    start: [0, 0, 0.5],
+                    end: [2, 0, 0.5],
+                    mid: [1, 0, 0.5],
+                    length: 2,
+                    faces: [
+                      plane([0, -1, 0], [1, 0, 0.25]),
+                      plane([0, 0, 1], [1, 0.5, 0.5]),
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
         },
       },
     };
+    return probe;
+  };
+  // How far the chamfer reaches across the top (from the front, y = 0) and
+  // down the front (from the top, z = 5), in mm, off the block's mesh.
+  const legs = () => {
+    const block = useStore
+      .getState()
+      .items.filter((i) => i.name === "Block" && i.visible !== false)
+      .at(-1);
+    const pts = [];
+    const { volume } = measure(block, (p) => (pts.push(p), p));
+    const near = (a, b) => Math.abs(a - b) < 1e-6;
+    const top = Math.min(...pts.filter((p) => near(p[2], 5)).map((p) => p[1]));
+    const front =
+      5 - Math.max(...pts.filter((p) => near(p[1], 0)).map((p) => p[2]));
+    return { top, front, volume, block };
+  };
+
+  // Fusion's face order puts the front first here, so taking the first face
+  // as the distance face, as the chamfer tool does, would put it down the
+  // front.  The recalculation rebuilds it from the stored picks, which carry
+  // the edge's direction.
+  it("chamfers at an angle with the distance on the face the edge runs along", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(planFromProbe(angledChamfer(60)));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.built.map((b) => b.step)).toContain("Chamfer1");
+    const long = Math.tan(Math.PI / 3);
+    const check = (when) => {
+      const { top, front, volume, block } = legs();
+      expect(block.regenerator.angleRad, when).toBeCloseTo(Math.PI / 3, 12);
+      expect(top, `${when}: across the top`).toBeCloseTo(1, 6);
+      expect(front, `${when}: down the front`).toBeCloseTo(long, 6);
+      expect(volume, `${when}: volume`).toBeCloseTo(1000 - (20 * long) / 2, 4);
+    };
+    check("imported");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
+  // Fusion's isFlipped puts the distance on the other face.  No sample dump
+  // sets it, so this pins what the import does with it, not what Fusion was
+  // seen to do.
+  it("puts a flipped angle chamfer's distance on the other face", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(angledChamfer(60, true)),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const { top, front } = legs();
+    expect(top, "across the top").toBeCloseTo(Math.tan(Math.PI / 3), 6);
+    expect(front, "down the front").toBeCloseTo(1, 6);
+  }, 60000);
+
+  // At 45 degrees the distance goes both ways: the chamfer tool's own equal
+  // chamfer, whichever face Fusion measured it on.
+  it("imports a 45-degree angle chamfer as an equal one", () => {
+    const plan = planFromProbe(angledChamfer(45));
+    const step = plan.steps.find((s) => s.kind === "chamfer");
+    expect(step, plan.report.join("\n")).toBeDefined();
+    expect(step.angle).toBeUndefined();
+    expect(step.size).toBeCloseTo(0.1, 12);
+  });
+
+  // The block with its right side leaned out 20 degrees, so the front meets
+  // it at 110 degrees, and the front's vertical edge there chamfered `mm`
+  // along the front at `deg`.  The edge runs up, with the front's boundary.
+  const t20 = Math.tan(Math.PI / 9);
+  const wedgeChamfer = (deg, mm) => {
+    const probe = angledChamfer(deg, false, [
+      {
+        type: "adsk::fusion::BRepEdge",
+        curve: "Line3D",
+        start: [2, 0, 0],
+        end: [2, 0, 0.5],
+        mid: [2, 0, 0.25],
+        length: 0.5,
+        faces: [
+          { surface: "Plane", normal: [0, -1, 0], point: [1, 0, 0.25] },
+          {
+            surface: "Plane",
+            normal: [Math.cos(Math.PI / 9), -Math.sin(Math.PI / 9), 0],
+            point: [2 + t20 / 2, 0.5, 0.25],
+          },
+        ],
+      },
+    ]);
+    const [sketch, extrude, chamfer] = probe.timeline;
+    sketch.entity.curves[1].end.xyz = [2 + t20, 1, 0];
+    sketch.entity.curves[2].start.xyz = [2 + t20, 1, 0];
+    // The trapezoid's area and centroid, which pick its profile.
+    const area = 2 + t20 / 2;
+    const cx = (1 * 2 + (2 + t20 / 3) * (t20 / 2)) / area;
+    const cy = (0.5 * 2 + (2 / 3) * (t20 / 2)) / area;
+    extrude.entity.profile.items[0].area = area;
+    extrude.entity.profile.items[0].centroid = [cx, cy, 0];
+    chamfer.inputs.edgeSets.items[0].distance = {
+      expression: `${mm} mm`,
+      value: mm / 10,
+    };
+    return probe;
+  };
+  // The chamfer's two legs, in mm: along the front from the corner (20, 0),
+  // and along the leaning side; and the volume it took off the 5 mm block.
+  const wedgeLegs = () => {
+    const block = useStore
+      .getState()
+      .items.filter((i) => i.name === "Block" && i.visible !== false)
+      .at(-1);
+    const pts = [];
+    const { volume } = measure(block, (p) => (pts.push(p), p));
+    const [s, c] = [Math.sin(Math.PI / 9), Math.cos(Math.PI / 9)];
+    const front =
+      20 -
+      Math.max(...pts.filter((p) => Math.abs(p[1]) < 1e-6).map((p) => p[0]));
+    const side = Math.min(
+      ...pts
+        .filter((p) => Math.abs((p[0] - 20) * c - p[1] * s) < 1e-6)
+        .map((p) => (p[0] - 20) * s + p[1] * c)
+        .filter((along) => along > 1e-6),
+    );
+    return { front, side, taken: (200 + 50 * t20) * 5 - volume, block };
+  };
+  const sin110 = Math.sin((110 * Math.PI) / 180);
+
+  // Where the angle fits, Fusion builds it (the rule and the designs it was
+  // read off are in fusionImport/README.md).  Across a 110-degree corner the
+  // side takes d sin(a) / sin(180 - 110 - a), the triangle's.
+  it("chamfers at its angle on a corner that isn't square, where it fits", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(wedgeChamfer(65, 0.5)),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const side =
+      (0.5 * Math.sin((65 * Math.PI) / 180)) / Math.sin(Math.PI / 36);
+    const { front, side: got, taken } = wedgeLegs();
+    expect(front, "along the front").toBeCloseTo(0.5, 6);
+    expect(got, "along the side").toBeCloseTo(side, 6);
+    expect(taken, "volume taken off").toBeCloseTo(
+      0.5 * 0.5 * side * sin110 * 5,
+      4,
+    );
+  }, 60000);
+
+  // Where it doesn't, Fusion takes d and d tan(a).  Here the side is 10.6 mm
+  // and the angle would need 15.6; the recalculation must keep the rule, or
+  // it refuses the step.
+  it("chamfers d and d tan(a) where the angle doesn't fit, as Fusion does", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(wedgeChamfer(65, 1.5)),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const side = 1.5 * Math.tan((65 * Math.PI) / 180);
+    const check = (when) => {
+      const { front, side: got, taken, block } = wedgeLegs();
+      expect(block.regenerator.fusionAngle, when).toBe(true);
+      expect(block.regenerator.regenFailed, `${when}: refused`).toBeFalsy();
+      expect(front, `${when}: along the front`).toBeCloseTo(1.5, 6);
+      expect(got, `${when}: along the side`).toBeCloseTo(side, 6);
+      expect(taken, `${when}: volume taken off`).toBeCloseTo(
+        0.5 * 1.5 * side * sin110 * 5,
+        4,
+      );
+    };
+    check("imported");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
+  // Chamfered by a face, the distance side would be decided edge by edge.
+  it("leaves out an angle chamfer of a face's edges", () => {
+    const probe = angledChamfer(60, false, [
+      {
+        type: "adsk::fusion::BRepFace",
+        surface: "Plane",
+        point: [1, 0.5, 0],
+        normal: [0, 0, -1],
+      },
+    ]);
     const plan = planFromProbe(probe);
     expect(plan.steps.some((s) => s.kind === "chamfer")).toBe(false);
-    expect(plan.report).toContain(
-      "Chamfer1: a TwoDistancesChamferEdgeSet is not imported yet",
+    expect(plan.report.join("\n")).toMatch(
+      /Chamfer1: edge set 1 not imported, because it chamfers a face's edges at an angle/,
+    );
+  });
+
+  // The block's top front edge chamfered by a Fusion two-distance set, `one`
+  // and `two` mm.  The first goes on the face whose boundary runs with the
+  // edge (the top here), unless the set is flipped: measured in Fusion on a
+  // design made for it, as fusionImport/README.md describes.
+  const twoDistanceChamfer = (one, two, isFlipped = false, edges = null) => {
+    const probe = angledChamfer(60, isFlipped, edges);
+    const chamfer = probe.timeline.find((e) => e.name === "Chamfer1");
+    const { angle, distance, ...set } = chamfer.inputs.edgeSets.items[0];
+    chamfer.inputs.edgeSets.items[0] = {
+      ...set,
+      type: "adsk::fusion::TwoDistancesChamferEdgeSet",
+      distanceOne: { expression: `${one} mm`, value: one / 10 },
+      distanceTwo: { expression: `${two} mm`, value: two / 10 },
+    };
+    return probe;
+  };
+
+  it("chamfers two distances, the first on the face the edge runs along", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(twoDistanceChamfer(1, 2)),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.built.map((b) => b.step)).toContain("Chamfer1");
+    const check = (when) => {
+      const { top, front, volume, block } = legs();
+      expect(block.regenerator.amount2, when).toBeCloseTo(0.2, 12);
+      expect(block.regenerator.regenFailed, `${when}: refused`).toBeFalsy();
+      expect(top, `${when}: across the top`).toBeCloseTo(1, 6);
+      expect(front, `${when}: down the front`).toBeCloseTo(2, 6);
+      expect(volume, `${when}: volume`).toBeCloseTo(1000 - (20 * 2) / 2, 4);
+    };
+    check("imported");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
+  it("puts a flipped two-distance chamfer's first distance on the other face", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(twoDistanceChamfer(1, 2, true)),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const { top, front } = legs();
+    expect(top, "across the top").toBeCloseTo(2, 6);
+    expect(front, "down the front").toBeCloseTo(1, 6);
+  }, 60000);
+
+  // Five down the front takes the whole 5 mm front face, which OCC's chamfer
+  // refuses; the bevel is then built as a piece cut away, and that has to
+  // take the two distances too, not an equal one.
+  it("chamfers two distances that take a whole face", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(twoDistanceChamfer(1, 5)),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const { top, front, volume } = legs();
+    expect(top, "across the top").toBeCloseTo(1, 6);
+    expect(front, "down the front").toBeCloseTo(5, 6);
+    expect(volume, "volume").toBeCloseTo(1000 - (20 * 5) / 2, 4);
+  }, 60000);
+
+  // Along the bottom, running the same way, the face that runs with the edge
+  // is the front: Fusion put 1 mm up the front and 2 mm across the bottom
+  // there, so it is the edge's direction that decides, not which face is on
+  // top.
+  it("puts the first distance up the front on the bottom front edge", async () => {
+    useStore.getState().newDocument();
+    const plane = (normal, point) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      normal,
+      point,
+    });
+    const probe = twoDistanceChamfer(1, 2, false, [
+      {
+        type: "adsk::fusion::BRepEdge",
+        curve: "Line3D",
+        start: [0, 0, 0],
+        end: [2, 0, 0],
+        mid: [1, 0, 0],
+        length: 2,
+        faces: [
+          plane([0, -1, 0], [1, 0, 0.25]),
+          plane([0, 0, -1], [1, 0.5, 0]),
+        ],
+      },
+    ]);
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const block = useStore
+      .getState()
+      .items.filter((i) => i.name === "Block" && i.visible !== false)
+      .at(-1);
+    const pts = [];
+    measure(block, (p) => (pts.push(p), p));
+    const near = (a, b) => Math.abs(a - b) < 1e-6;
+    const bottom = Math.min(
+      ...pts.filter((p) => near(p[2], 0)).map((p) => p[1]),
+    );
+    const front = Math.min(
+      ...pts.filter((p) => near(p[1], 0)).map((p) => p[2]),
+    );
+    expect(front, "up the front").toBeCloseTo(1, 6);
+    expect(bottom, "across the bottom").toBeCloseTo(2, 6);
+  }, 60000);
+
+  // Equal distances are the chamfer tool's own equal chamfer.
+  it("imports a two-distance chamfer with equal distances as an equal one", () => {
+    const plan = planFromProbe(twoDistanceChamfer(1, 1));
+    const step = plan.steps.find((s) => s.kind === "chamfer");
+    expect(step, plan.report.join("\n")).toBeDefined();
+    expect(step.size2).toBeUndefined();
+    expect(step.size).toBeCloseTo(0.1, 12);
+  });
+
+  it("leaves out a two-distance chamfer of a face's edges", () => {
+    const probe = twoDistanceChamfer(1, 2, false, [
+      {
+        type: "adsk::fusion::BRepFace",
+        surface: "Plane",
+        point: [1, 0.5, 0],
+        normal: [0, 0, -1],
+      },
+    ]);
+    const plan = planFromProbe(probe);
+    expect(plan.steps.some((s) => s.kind === "chamfer")).toBe(false);
+    expect(plan.report.join("\n")).toMatch(
+      /Chamfer1: edge set 1 not imported, because it chamfers a face's edges by two distances/,
+    );
+  });
+
+  // The probe writes a property it couldn't read as an error object, which
+  // is truthy: taken as "flipped" it would swap the distances unannounced.
+  it("leaves out a chamfer whose flip the dump couldn't read", () => {
+    const probe = twoDistanceChamfer(1, 2);
+    probe.timeline.find(
+      (e) => e.name === "Chamfer1",
+    ).inputs.edgeSets.items[0].isFlipped = { error: "RuntimeError: 2" };
+    const plan = planFromProbe(probe);
+    expect(plan.steps.some((s) => s.kind === "chamfer")).toBe(false);
+    expect(plan.report.join("\n")).toMatch(
+      /Chamfer1: edge set 1 not imported, because the dump doesn't say whether it is flipped/,
     );
   });
 

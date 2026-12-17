@@ -152,7 +152,9 @@ test.describe.serial("Fusion import", () => {
     await page.getByRole("button", { name: "Import Fusion design" }).click();
     await second;
     await expect(help).toHaveCount(0);
-    await page.getByRole("button", { name: "How to install the Fusion add-in" }).click();
+    await page
+      .getByRole("button", { name: "How to install the Fusion add-in" })
+      .click();
     await expect(help.getByLabel("Don't show this again")).toBeChecked();
     await help.getByLabel("Don't show this again").uncheck();
     await help.getByRole("button", { name: "Cancel" }).click();
@@ -174,7 +176,8 @@ test.describe.serial("Fusion import", () => {
     await page.evaluate(
       (notes) =>
         window.__store.getState().showImportReport({
-          title: "Rebuilt 12 steps of the Fusion design. 3 steps failed, and what was built on them was left out.",
+          title:
+            "Rebuilt 12 steps of the Fusion design. 3 steps failed, and what was built on them was left out.",
           notes,
         }),
       notes,
@@ -274,6 +277,241 @@ test.describe.serial("Fusion import", () => {
       contentType: "image/png",
     });
     await page.evaluate(() => window.__store.getState().selectItem(null));
+  });
+
+  // The block with its right side leaned out 20 degrees and the front's edge
+  // there chamfered 1.5 mm at 65 degrees: the angle would need 15.6 mm of a
+  // 10.6 mm side, so the import takes Fusion's d and d tan(a).  The chamfer
+  // dialog's Edit has to keep that rule, or the edited chamfer is refused.
+  test("an imported angle chamfer that doesn't fit keeps Fusion's rule through an Edit", async () => {
+    await call("document.new", { discardCurrent: true });
+    const wedge = JSON.parse(probe);
+    const t = Math.tan(Math.PI / 9);
+    const [sketch, extrude] = wedge.timeline;
+    sketch.entity.curves[1].end.xyz = [2 + t, 1, 0];
+    sketch.entity.curves[2].start.xyz = [2 + t, 1, 0];
+    const area = 2 + t / 2;
+    extrude.entity.profile.items[0].area = area;
+    extrude.entity.profile.items[0].centroid = [
+      (2 + (2 + t / 3) * (t / 2)) / area,
+      (1 + (2 / 3) * (t / 2)) / area,
+      0,
+    ];
+    wedge.timeline[2] = {
+      name: "Chamfer1",
+      entityType: "adsk::fusion::ChamferFeature",
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Block" }] },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::DistanceAndAngleChamferEdgeSet",
+              distance: { expression: "1.5 mm", value: 0.15 },
+              angle: { expression: "65 deg", value: (65 * Math.PI) / 180 },
+              isFlipped: false,
+              edges: {
+                items: [
+                  {
+                    type: "adsk::fusion::BRepEdge",
+                    curve: "Line3D",
+                    start: [2, 0, 0],
+                    end: [2, 0, 0.5],
+                    mid: [2, 0, 0.25],
+                    length: 0.5,
+                    faces: [
+                      {
+                        surface: "Plane",
+                        normal: [0, -1, 0],
+                        point: [1, 0, 0.25],
+                      },
+                      {
+                        surface: "Plane",
+                        normal: [
+                          Math.cos(Math.PI / 9),
+                          -Math.sin(Math.PI / 9),
+                          0,
+                        ],
+                        point: [2 + t / 2, 0.5, 0.25],
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    };
+    const r = await call("document.importFusion", { probe: wedge });
+    expect(r.ok, JSON.stringify(r.error)).toBe(true);
+    expect(r.result.ok, r.result.notes.join("\n")).toBe(true);
+
+    await page
+      .locator(
+        tip("Edit chamfer — reopens the creation overlay", { exact: false }),
+      )
+      .click();
+    const overlay = page.locator(".sketch-distance-input-overlay");
+    await expect(overlay).toBeVisible();
+    await expect(overlay.locator("input").first()).toHaveValue("1.5");
+    await overlay.locator("input").first().fill("1.4");
+    await page.locator(tip("Confirm — apply the chamfer")).click();
+
+    const regen = () =>
+      page.evaluate(() => {
+        const r = window.__store
+          .getState()
+          .items.filter((i) => i.name === "Block" && i.visible !== false)
+          .at(-1)?.regenerator;
+        return {
+          amount: r?.amount,
+          fusionAngle: r?.fusionAngle,
+          error: window.__store.getState().toolError,
+        };
+      });
+    // Refused, the dialog stays open on its error line and the timeline on
+    // the step before the chamfer.
+    await expect
+      .poll(async () => {
+        const now = await regen();
+        return !!now.error || Math.abs((now.amount ?? 0) - 0.14) < 1e-9;
+      })
+      .toBe(true);
+    const done = await regen();
+    expect(done.error, "the dialog refused the edit").toBeNull();
+    expect(done.amount).toBeCloseTo(0.14, 9);
+    expect(done.fusionAngle).toBe(true);
+  });
+
+  // The block's top front edge chamfered 1 mm across the top and 2 mm down
+  // the front by a two-distance set.  The dialog has no such chamfer of its
+  // own, so its Edit shows a second distance in place of the angle; dropping
+  // it would turn the edit into an equal chamfer without saying so.
+  test("an imported two-distance chamfer edits as two distances", async () => {
+    await call("document.new", { discardCurrent: true });
+    const block = JSON.parse(probe);
+    const plane = (normal, point) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      normal,
+      point,
+    });
+    block.timeline[2] = {
+      name: "Chamfer1",
+      entityType: "adsk::fusion::ChamferFeature",
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Block" }] },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::TwoDistancesChamferEdgeSet",
+              distanceOne: { expression: "1 mm", value: 0.1 },
+              distanceTwo: { expression: "2 mm", value: 0.2 },
+              isFlipped: false,
+              edges: {
+                items: [
+                  {
+                    type: "adsk::fusion::BRepEdge",
+                    curve: "Line3D",
+                    start: [0, 0, 0.5],
+                    end: [2, 0, 0.5],
+                    mid: [1, 0, 0.5],
+                    length: 2,
+                    faces: [
+                      plane([0, -1, 0], [1, 0, 0.25]),
+                      plane([0, 0, 1], [1, 0.5, 0.5]),
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    };
+    const r = await call("document.importFusion", { probe: block });
+    expect(r.ok, JSON.stringify(r.error)).toBe(true);
+    expect(r.result.ok, r.result.notes.join("\n")).toBe(true);
+
+    // The chamfer's legs in mm, off the body's mesh in the user's Z-up frame
+    // (internal x, -z, y): across the top from the front, and down the front
+    // from the top.  The mesh is local to the body, which is turned.
+    const regen = () =>
+      page.evaluate(() => {
+        const body = window.__store
+          .getState()
+          .items.filter((i) => i.name === "Block" && i.visible !== false)
+          .at(-1);
+        const r = body?.regenerator;
+        const p = Array.from(body?.geometryData?.positions ?? []);
+        const e = body.rotation;
+        const [cx, sx, cy, sy, cz, sz] = [e.x, e.y, e.z].flatMap((a) => [
+          Math.cos(a),
+          Math.sin(a),
+        ]);
+        const pts = [];
+        for (let i = 0; i < p.length; i += 3) {
+          let [x, y, z] = [p[i], p[i + 1], p[i + 2]];
+          [y, z] = [y * cx - z * sx, y * sx + z * cx];
+          [x, z] = [x * cy + z * sy, -x * sy + z * cy];
+          [x, y] = [x * cz - y * sz, x * sz + y * cz];
+          pts.push([x * 10, -z * 10, y * 10]);
+        }
+        const yMin = Math.min(...pts.map((q) => q[1]));
+        const zMax = Math.max(...pts.map((q) => q[2]));
+        const near = (a, b) => Math.abs(a - b) < 1e-6;
+        const top =
+          Math.min(...pts.filter((q) => near(q[2], zMax)).map((q) => q[1])) -
+          yMin;
+        const front =
+          zMax -
+          Math.max(...pts.filter((q) => near(q[1], yMin)).map((q) => q[2]));
+        return {
+          amount: r?.amount,
+          amount2: r?.amount2,
+          top,
+          front,
+          error: window.__store.getState().toolError,
+        };
+      });
+    const before = await regen();
+    expect(before.top, "imported, across the top").toBeCloseTo(1, 6);
+    expect(before.front, "imported, down the front").toBeCloseTo(2, 6);
+
+    await page
+      .locator(
+        tip("Edit chamfer — reopens the creation overlay", { exact: false }),
+      )
+      .click();
+    const overlay = page.locator(".sketch-distance-input-overlay");
+    await expect(overlay).toBeVisible();
+    const second = overlay.getByLabel(
+      "How far the chamfer reaches across the other face.",
+    );
+    await expect(overlay.locator("input").first()).toHaveValue("1");
+    await expect(second).toHaveValue("2");
+    await second.fill("3");
+    await page.locator(tip("Confirm — apply the chamfer")).click();
+
+    // Stops at the first sign either way; the asserts below then say what
+    // landed, with the values, where a timed-out poll would only say false.
+    await expect
+      .poll(async () => {
+        const now = await regen();
+        return !!now.error || Math.abs((now.amount2 ?? 0) - 0.3) < 1e-9;
+      })
+      .toBe(true)
+      .catch(() => {});
+    const done = await regen();
+    expect(done.error, "the dialog refused the edit").toBeNull();
+    expect(done.amount).toBeCloseTo(0.1, 9);
+    expect(done.amount2).toBeCloseTo(0.3, 9);
+    expect(done.top, "edited, across the top").toBeCloseTo(1, 6);
+    expect(done.front, "edited, down the front").toBeCloseTo(3, 6);
   });
 
   test("the saved part reopens", async () => {

@@ -103,3 +103,52 @@ describe("a fillet as wide as the face beside it", () => {
     );
   });
 });
+
+// A chamfer at an angle whose distance is on a face that wide: the TV signal
+// generator's surround chamfers its 1.5 mm underside by 1.5 mm at 30 degrees,
+// leaving 1 - 1.5 tan 30 = 0.134 mm of the 1 mm wall above it -- the height
+// of the faces Fusion's next fillet picks.  The edge's direction names the
+// face the distance is on (filletPicks.test.js): on the plate, running -x
+// puts it on the side, and under the lip it puts it on the lip's underside.
+// The wedge's volume can't tell its legs apart; a slab eps thick along the
+// face that has the short leg can, since there the wedge is that leg wide:
+// it takes b (eps - eps^2 / 2a), b the slab face's leg and a the other.
+describe("an angled chamfer whose distance is the whole face", () => {
+  const angle = Math.PI / 6;
+  const short = d * Math.tan(angle);
+  const eps = 0.01;
+  const wedge = (d * short * length) / 2;
+  const inSlab = (b, a) => length * b * (eps - (eps * eps) / (2 * a));
+  const meet = (shape, slab) =>
+    volume(occ.booleanOp([shape, slab()], "intersection"));
+  const runningBack = (edge) => ({ ...edge, dir: [-1, 0, 0] });
+
+  it("cuts the wedge away at an outside edge, the short leg across the top", () => {
+    const body = plate();
+    const out = occ.chamferShape(
+      body,
+      pick([runningBack(plateEdge)]),
+      d,
+      angle,
+    );
+    near(volume(body) - volume(out), wedge, "removed");
+    const top = () => occ.makeBox(-1, -1, d - eps, length + 1, 3, d + 1);
+    near(
+      meet(body, top) - meet(out, top),
+      inSlab(short, d),
+      "removed under the top",
+    );
+  });
+
+  it("fuses the wedge on at an inside corner, the short leg down the wall", () => {
+    const body = lipped();
+    const out = occ.chamferShape(body, pick([runningBack(underLip)]), d, angle);
+    near(volume(out) - volume(body), wedge, "added");
+    const underside = () => occ.makeBox(-1, 0.5, 2.5 - eps, length + 1, 3, 2.5);
+    near(
+      meet(out, underside) - meet(body, underside),
+      inSlab(d, short),
+      "added under the lip",
+    );
+  });
+});

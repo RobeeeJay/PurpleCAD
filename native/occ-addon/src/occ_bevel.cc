@@ -129,11 +129,16 @@ static void RequireAllPicked(const std::vector<SelectedEdge>& selected,
 // end points, so they meet the body's end faces only where those contain the
 // direction across the other face (a prismatic part's do); a fillet's are
 // square to the edge, and it needs the face it takes to end square too.
+// A chamfer at an angle is `d` on its edge's reference face and, across the
+// other, the third side of the corner's triangle whose angle at d's end is
+// `angle` -- AddDA's chamfer; either face may be the one it takes.  One of
+// two distances is `d` on the reference face and `other` across the other.
 // Straight edges between flat faces only; null for anything else, and the
 // caller reports the original refusal.
 static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
                                      const std::vector<SelectedEdge>& picked,
-                                     double d, bool round) {
+                                     double d, bool round, double angle = 0,
+                                     double other = 0) {
   if (picked.empty() || !(d > 0)) return TopoDS_Shape();
   TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
   TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
@@ -151,17 +156,39 @@ static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
     if (k == 0 || edgeFaces(k).Extent() != 2) return TopoDS_Shape();
     std::vector<TopoDS_Face> faces;
     for (const TopoDS_Shape& f : edgeFaces(k)) faces.push_back(TopoDS::Face(f));
+    for (const auto& f : faces)
+      if (BRepAdaptor_Surface(f).GetType() != GeomAbs_Plane)
+        return TopoDS_Shape();
 
-    // The face it takes: every vertex on the edge's line or `d` from it.
+    // How far the bevel reaches across each face.
+    double reach[2] = {d, d};
+    if (angle > 0 || other > 0) {
+      const int ref = faces[0].IsSame(se.refFace)   ? 0
+                      : faces[1].IsSame(se.refFace) ? 1
+                                                    : -1;
+      if (ref < 0) return TopoDS_Shape();
+      auto outward = [](const TopoDS_Face& f) {
+        gp_Dir n = BRepAdaptor_Surface(f).Plane().Axis().Direction();
+        return f.Orientation() == TopAbs_REVERSED ? n.Reversed() : n;
+      };
+      // The corner's angle between the faces, inside an outside corner and
+      // outside an inside one: the triangle's angle at the edge.
+      const double corner = M_PI - outward(faces[0]).Angle(outward(faces[1]));
+      const double third = M_PI - corner - angle;
+      if (other <= 0 && !(std::sin(third) > 1e-9)) return TopoDS_Shape();
+      reach[ref] = d;
+      reach[1 - ref] =
+          other > 0 ? other : d * std::sin(angle) / std::sin(third);
+    }
+
+    // The face it takes: every vertex on the edge's line or its reach from it.
     int taken = -1;
     for (int i = 0; i < 2 && taken < 0; i++) {
-      if (BRepAdaptor_Surface(faces[i]).GetType() != GeomAbs_Plane)
-        return TopoDS_Shape();
       bool far = false, onlyNearOrFar = true;
       for (TopExp_Explorer v(faces[i], TopAbs_VERTEX); v.More(); v.Next()) {
         const double r =
             line.Distance(BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
-        if (std::abs(r - d) <= tol) far = true;
+        if (std::abs(r - reach[i]) <= tol) far = true;
         else if (r > tol) onlyNearOrFar = false;
       }
       if (far && onlyNearOrFar) taken = i;
@@ -169,6 +196,7 @@ static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
     if (taken < 0) return TopoDS_Shape();
     const TopoDS_Face& taker = faces[taken];
     const TopoDS_Face& across = faces[1 - taken];
+    const double dTaken = reach[taken], dAcross = reach[1 - taken];
 
     // The taken face's far corners, the one nearest each end of the edge.
     auto farCorner = [&](const gp_Pnt& end) {
@@ -176,7 +204,7 @@ static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
       double bestAlong = RealLast();
       for (TopExp_Explorer v(taker, TopAbs_VERTEX); v.More(); v.Next()) {
         const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(v.Current()));
-        if (std::abs(line.Distance(p) - d) > tol) continue;
+        if (std::abs(line.Distance(p) - dTaken) > tol) continue;
         const double along = std::abs(gp_Vec(end, p).Dot(gp_Vec(line.Direction())));
         if (along < bestAlong) bestAlong = along, best = p;
       }
@@ -195,18 +223,20 @@ static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
       BRepClass_FaceClassifier fc(across, mid.Translated(u * s), tol);
       return fc.State() != TopAbs_OUT;
     };
-    if (!onAcross(0.01 * d)) u.Reverse();
-    // The other face has to reach `d` across, or the wedge would leave it.
-    if (!onAcross(0.01 * d) || !onAcross(d * (1 - 1e-3))) return TopoDS_Shape();
+    if (!onAcross(0.01 * dAcross)) u.Reverse();
+    // The other face has to reach that far across, or the wedge would leave
+    // it.
+    if (!onAcross(0.01 * dAcross) || !onAcross(dAcross * (1 - 1e-3)))
+      return TopoDS_Shape();
 
     TopoDS_Shape piece;
     if (!round) {
       BRepOffsetAPI_ThruSections loft(Standard_True, Standard_True);
-      loft.AddWire(BRepBuilderAPI_MakePolygon(a, farA, a.Translated(u * d),
-                                              Standard_True)
+      loft.AddWire(BRepBuilderAPI_MakePolygon(
+                       a, farA, a.Translated(u * dAcross), Standard_True)
                        .Wire());
-      loft.AddWire(BRepBuilderAPI_MakePolygon(b, farB, b.Translated(u * d),
-                                              Standard_True)
+      loft.AddWire(BRepBuilderAPI_MakePolygon(
+                       b, farB, b.Translated(u * dAcross), Standard_True)
                        .Wire());
       loft.Build();
       if (!loft.IsDone()) return TopoDS_Shape();
@@ -270,7 +300,8 @@ static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
 // Exported functions — chamfer / fillet
 // ════════════════════════════════════════════════════════════════════════
 
-// chamferShape(id, subGeo, amount, angleRad) → newShapeId
+// chamferShape(id, subGeo, amount, angleRad, fusionAngle, amount2)
+//   → newShapeId
 // subGeo: { edges?: [{ax,ay,az,bx,by,bz}], faces?: [{nx,ny,nz,cx?,cy?,cz?}] }
 // Mirrors chamferShapeBy() from operations.js exactly.
 Val ChamferShape(Js& js) {
@@ -280,6 +311,19 @@ Val ChamferShape(Js& js) {
   bool useAngle   = !js.isNull(js[3]) && !js.isUndefined(js[3]) &&
                     js.isNumber(js[3]) && std::isfinite(js.num(js[3]));
   double angleRad = useAngle ? js.num(js[3]) : 0.0;
+  // Fusion's distance-and-angle rule: the chamfer at that angle where it can
+  // be built, and where it can't, the two distances d and d tan(angle), the
+  // second measured straight from the edge.  Fusion's own results fit it: a
+  // Benchy hook's 60 degree chamfer meets its spline side 2.598 mm from the
+  // edge, at 53.1 degrees, because no 60 degree chamfer fits there; a blind
+  // rail's 75 degree one, which fits, is 75.0 degrees to five digits.
+  const bool fusionAngle = useAngle && js.argc() > 4 &&
+                           js.isBoolean(js[4]) && js.boolean(js[4]);
+  // Two distances: `amount` on the face the pick's direction names, `amount2`
+  // on the other.
+  const bool twoDistances = js.argc() > 5 && js.isNumber(js[5]) &&
+                            std::isfinite(js.num(js[5])) && js.num(js[5]) > 0;
+  const double amount2 = twoDistances ? js.num(js[5]) : 0.0;
 
   ShapeRecord rec = FetchRecord(id);
   const TopoDS_Shape& shape = rec.shape;
@@ -293,13 +337,20 @@ Val ChamferShape(Js& js) {
   // matched (sentinel); a throw means a genuine computation failure.
   std::map<std::string, TopoDS_Shape> resultFaces;
   double firstLength = -1;
-  auto attempt = [&](const TopoDS_Shape& s) -> TopoDS_Shape {
+  auto attempt = [&](const TopoDS_Shape& s,
+                     bool distances = false) -> TopoDS_Shape {
     BRepFilletAPI_MakeChamfer mk(s);
     auto selected = SelectSubGeoEdges(s, spec, &rec.faces, &rec.edges);
     if (selected.empty()) return TopoDS_Shape();
     RequireAllPicked(selected, firstLength);
     for (const auto& se : selected) {
-      if (useAngle && !se.refFace.IsNull())
+      if (twoDistances && se.refFace.IsNull())
+        throw std::runtime_error("no face to measure the first distance on");
+      if (twoDistances)
+        mk.Add(amount, amount2, se.edge, se.refFace);
+      else if (useAngle && !se.refFace.IsNull() && distances)
+        mk.Add(amount, amount * std::tan(angleRad), se.edge, se.refFace);
+      else if (useAngle && !se.refFace.IsNull())
         mk.AddDA(amount, angleRad, se.edge, se.refFace);
       else
         mk.Add(amount, se.edge);
@@ -328,6 +379,9 @@ Val ChamferShape(Js& js) {
   // face's edges bevelled the never-selected inner rim too (the "high-res
   // chamfers both rings" bug).
   auto attemptFaceRim = [&](const TopoDS_Shape& s) -> TopoDS_Shape {
+    // It bevels the rim equally, so for an angle or two distances it would
+    // hand back another chamfer than the one asked for.
+    if (useAngle || twoDistances) return TopoDS_Shape();
     auto selected = SelectSubGeoEdges(s, spec, &rec.faces, &rec.edges);
     if (selected.empty()) return TopoDS_Shape();
     RequireAllPicked(selected, firstLength);
@@ -410,16 +464,24 @@ Val ChamferShape(Js& js) {
     // The user sees one short line under the dialog; OCC's own reason goes
     // to the log for whoever debugs it.
     fprintf(stderr, "[occ] chamfer failed: %s\n", e.what());
-    if (!useAngle) {
-      TopoDS_Shape through;
+    TopoDS_Shape through;
+    try {
+      through = BevelThroughFace(
+          shape, SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges),
+          amount, false, useAngle ? angleRad : 0, amount2);
+    } catch (const std::exception&) { /* report the original refusal */ }
+    if (!through.IsNull())
+      return js.makeNumber(
+          StoreNamedSolid(through, std::map<std::string, TopoDS_Shape>{}));
+    if (fusionAngle) {
       try {
-        through = BevelThroughFace(
-            shape, SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges),
-            amount, false);
-      } catch (const std::exception&) { /* report the original refusal */ }
-      if (!through.IsNull())
-        return js.makeNumber(
-            StoreNamedSolid(through, std::map<std::string, TopoDS_Shape>{}));
+        TopoDS_Shape result = attempt(shape, true);
+        if (!result.IsNull())
+          return js.makeNumber(StoreNamedSolid(result, resultFaces));
+      } catch (const std::exception& e2) {
+        fprintf(stderr, "[occ] chamfer by two distances failed: %s\n",
+                e2.what());
+      }
     }
     throw std::runtime_error(
         "Chamfer failed — try a smaller distance, fewer edges, or the whole "

@@ -1,0 +1,10 @@
+{
+	"autodeskProduct": "Fusion360",
+	"type": "script",
+	"author": "PurpleCAD",
+	"description": {
+		"": "Build one block per chamfer case whose rule PurpleCAD can't read off the sample designs, then probe it into the repo's fusion-exports/rule-probes. Repo only; run it from tools/fusion-probe."
+	},
+	"supportedOS": "windows|mac",
+	"editEnabled": true
+}

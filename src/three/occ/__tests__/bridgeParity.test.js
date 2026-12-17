@@ -109,6 +109,177 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     }
   }, 60000);
 
+  // A 65-degree chamfer 0.15 along the front of a 110-degree corner would
+  // need 1.56 of a side 1.06 long; Fusion's rule (`fusionAngle`) takes 0.15
+  // and 0.15 tan(65) instead.  The flag has to reach the addon through both.
+  it("chamfer at an angle that doesn't fit, by Fusion's rule", async () => {
+    const t = Math.tan(Math.PI / 9);
+    const poly = [
+      { x: 0, y: 0 },
+      { x: 2, y: 0 },
+      { x: 2 + t, y: 1 },
+      { x: 0, y: 1 },
+    ];
+    // Area centroid, which the extrude is built about.
+    let a = 0;
+    let cx = 0;
+    let cy = 0;
+    poly.forEach((p, i) => {
+      const q = poly[(i + 1) % poly.length];
+      const w = p.x * q.y - q.x * p.y;
+      a += w / 2;
+      cx += ((p.x + q.x) * w) / 6;
+      cy += ((p.y + q.y) * w) / 6;
+    });
+    cx /= a;
+    cy /= a;
+    const wedge = cube(8, {
+      type: "extrude",
+      depth: 0.5,
+      profile: { type: "face", polygon2D: poly, holes: [] },
+    });
+    const x = 2 - cx;
+    const y = -cy;
+    const args = (fusionAngle) => ({
+      source: wedge,
+      subGeo: {
+        edges: [{ ax: x, ay: y, az: 0, bx: x, by: y, bz: 0.5, dir: [0, 0, 1] }],
+        faces: [],
+      },
+      amount: 0.15,
+      angleRad: (65 * Math.PI) / 180,
+      fusionAngle,
+      segments: 1,
+      allItems: [wedge],
+      printPrecision: 0.1,
+    });
+    // The bridge's op throws where occOps' rejects.
+    for (const impl of [ops, bridge])
+      await expect(
+        (async () => impl.chamferOrFilletItem(args(false)))(),
+      ).rejects.toThrow(/Chamfer failed/);
+    const made = await parity("chamferOrFilletItem", args(true));
+    // A later step rebuilds the chamfered body from its recipe, which has to
+    // keep the rule too or the rebuild is refused.
+    const { source, subGeo, amount, angleRad } = args(true);
+    const chamfered = {
+      ...wedge,
+      type: "csg",
+      geometryData: made.geometryData,
+      regenerator: {
+        kind: "chamfer",
+        source,
+        subGeo,
+        amount,
+        angleRad,
+        fusionAngle: true,
+        segments: 1,
+        centerOffset: made.centerOffset,
+      },
+    };
+    await parity("shellItem", {
+      source: chamfered,
+      thickness: 0.05,
+      allItems: [chamfered],
+      printPrecision: 0.1,
+    });
+  }, 60000);
+
+  // A chamfer of two distances: the first on the face the edge's direction
+  // names, the second on the other.  Each implementation's result is
+  // measured, since the summaries `parity` compares are the same for an
+  // equal chamfer: a path that dropped the second distance would agree.
+  it("chamfer of two distances", async () => {
+    // How far the bevel reaches across the top (y max) and the front (z max).
+    const reaches = ({ geometryData: { positions: p } }) => {
+      let maxY = -Infinity;
+      let maxZ = -Infinity;
+      for (let i = 0; i < p.length; i += 3) {
+        maxY = Math.max(maxY, p[i + 1]);
+        maxZ = Math.max(maxZ, p[i + 2]);
+      }
+      let topZ = -Infinity;
+      let frontY = -Infinity;
+      for (let i = 0; i < p.length; i += 3) {
+        if (Math.abs(p[i + 1] - maxY) < 1e-6) topZ = Math.max(topZ, p[i + 2]);
+        if (Math.abs(p[i + 2] - maxZ) < 1e-6)
+          frontY = Math.max(frontY, p[i + 1]);
+      }
+      return { top: maxZ - topZ, front: maxY - frontY };
+    };
+    const c = cube(1);
+    const args = (dir) => ({
+      source: c,
+      subGeo: { edges: [{ ...edgeYZ.edges[0], dir }], faces: [] },
+      amount: 0.2,
+      amount2: 0.5,
+      segments: 1,
+      allItems: [c],
+      printPrecision: 0.1,
+    });
+    const along = await parity("chamferOrFilletItem", args([1, 0, 0]));
+    await parity("chamferOrFilletItem", args([-1, 0, 0]));
+    const one = reaches(along);
+    expect(
+      [one.top, one.front].sort(),
+      `reaches ${JSON.stringify(one)}`,
+    ).toEqual([expect.closeTo(0.2, 6), expect.closeTo(0.5, 6)]);
+    // A later step rebuilds the chamfered body from its recipe.
+    const { source, subGeo, amount, amount2 } = args([1, 0, 0]);
+    const chamfered = {
+      ...c,
+      type: "csg",
+      geometryData: along.geometryData,
+      regenerator: {
+        kind: "chamfer",
+        source,
+        subGeo,
+        amount,
+        amount2,
+        segments: 1,
+        centerOffset: along.centerOffset,
+      },
+    };
+    const shell = {
+      source: chamfered,
+      thickness: 0.05,
+      allItems: [chamfered],
+      printPrecision: 0.1,
+    };
+    await parity("shellItem", shell);
+    const clone = (v) => JSON.parse(JSON.stringify(v));
+    for (const [name, impl] of [
+      ["occOps", ops],
+      ["bridge", bridge],
+    ]) {
+      const made = reaches(
+        await impl.chamferOrFilletItem(clone(args([1, 0, 0]))),
+      );
+      expect(made.top, `${name}: across the top`).toBeCloseTo(one.top, 6);
+      expect(made.front, `${name}: down the front`).toBeCloseTo(one.front, 6);
+      const turned = reaches(
+        await impl.chamferOrFilletItem(clone(args([-1, 0, 0]))),
+      );
+      expect(turned.top, `${name}: edge turned round`).toBeCloseTo(
+        one.front,
+        6,
+      );
+      expect(turned.front, `${name}: edge turned round`).toBeCloseTo(
+        one.top,
+        6,
+      );
+      const rebuilt = reaches(await impl.shellItem(clone(shell)));
+      expect(rebuilt.top, `${name}: rebuilt, across the top`).toBeCloseTo(
+        one.top,
+        6,
+      );
+      expect(rebuilt.front, `${name}: rebuilt, down the front`).toBeCloseTo(
+        one.front,
+        6,
+      );
+    }
+  }, 60000);
+
   it("fillet", async () => {
     const c = cube(2);
     await parity("chamferOrFilletItem", {
