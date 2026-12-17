@@ -395,6 +395,30 @@ static TopoDS_Shape OffsetColumn(
   return run(cutter, prism, fill);
 }
 
+// BRepOffset rebuilds every face of the body, not only the moved ones, and
+// where it meets two spline sides again it can leave a vertex a hair further
+// from the new edge than the tolerance it gave it: a Fusion label cog came
+// back with two vertices 0.84 and 0.11 um off, BRepCheck called the solid
+// invalid, and the offset was refused although it matched Fusion's volume to
+// 2e-7.  Widening tolerances to their gaps mends exactly that and nothing
+// else -- a missing edge stays invalid -- but it would cover a gap of any
+// width, and a lid's 0.28 mm gap was a real defect (PrismMatchesOffset), so a
+// mend needing more than 10 um is refused.  Null when it can't be mended.
+static TopoDS_Shape WithTolerancesMended(const TopoDS_Shape& shape) {
+  // On a copy: the offset may share faces with the stored body it came from.
+  TopoDS_Shape s = BRepBuilderAPI_Copy(shape).Shape();
+  BRepLib::UpdateTolerances(s, true);
+  if (!BRepCheck_Analyzer(s).IsValid()) return TopoDS_Shape();
+  const double kMaxGap = 1.0e-3;  // scene units (cm): 10 um
+  for (TopExp_Explorer ex(s, TopAbs_VERTEX); ex.More(); ex.Next())
+    if (BRep_Tool::Tolerance(TopoDS::Vertex(ex.Current())) > kMaxGap)
+      return TopoDS_Shape();
+  for (TopExp_Explorer ex(s, TopAbs_EDGE); ex.More(); ex.Next())
+    if (BRep_Tool::Tolerance(TopoDS::Edge(ex.Current())) > kMaxGap)
+      return TopoDS_Shape();
+  return s;
+}
+
 // pushPullFaces(id, subGeo, distance[, offset]) → newShapeId
 // Moves each selected planar face along its OUTWARD normal by `distance`
 // (signed: +pull grows the solid, -push shrinks it).  Each face is swept into
@@ -488,8 +512,11 @@ Val PushPullFaces(Js& js) {
       moved = solid;
       // An invalid result looks fine drawn and breaks every boolean after
       // it, which then reads as that later step failing.
-      if (!BRepCheck_Analyzer(moved).IsValid())
-        throw std::runtime_error("the offset came out as a broken solid");
+      if (!BRepCheck_Analyzer(moved).IsValid()) {
+        moved = WithTolerancesMended(moved);
+        if (moved.IsNull())
+          throw std::runtime_error("the offset came out as a broken solid");
+      }
       return js.makeNumber(StoreShape(moved));
     } catch (const std::exception& e) {
       throw std::runtime_error(

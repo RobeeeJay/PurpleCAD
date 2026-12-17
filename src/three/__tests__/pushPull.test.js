@@ -737,4 +737,80 @@ describe("an Offset Faces result is a solid later steps can build on", () => {
       );
     }
   });
+
+  // BRepOffset rebuilds every face of the body, and where it meets two
+  // spline sides again it can leave a vertex a micron or so further from the
+  // new edge than the tolerance it gave it.  BRepCheck then calls the solid
+  // invalid, and a Fusion label cog's offset was refused although its volume
+  // matched Fusion's to 2e-7.  A flower of cubic beziers with a stadium boss
+  // on it does the same: the boss's flat is pushed in, its round ends follow
+  // (they meet it tangentially), and the result comes back valid.
+  it("offsets a flat on a body whose spline sides the offset rebuilds a hair off", () => {
+    const flower = (n) => {
+      const pts = [];
+      const runs = [];
+      const at = (a, r) => [r * Math.cos(a), r * Math.sin(a)];
+      for (let i = 0; i < n; i++) {
+        const a0 = (2 * Math.PI * i) / n;
+        const a1 = (2 * Math.PI * (i + 1)) / n;
+        const q = (a1 - a0) / 4;
+        const b = [at(a0, 2), at(a0 + q, 2.3), at(a1 - q, 2.3), at(a1, 2)];
+        for (let k = 0; k < 8; k++) {
+          const t = k / 8;
+          const w = [(1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t];
+          w.push(t ** 3);
+          for (const c of [0, 1])
+            pts.push(w.reduce((s, wj, j) => s + wj * b[j][c], 0));
+        }
+        runs.push(i * 8, 8, 2, ...b.flat());
+      }
+      return addon.makeExtrude(
+        new Float64Array(pts),
+        [],
+        0,
+        0,
+        1.2,
+        new Float64Array(runs),
+      );
+    };
+    // Flats from x = -1 to 1 at y = +-r, half circles of radius r at the ends.
+    const area = (r) => 4 * r + Math.PI * r * r;
+    const stadium = () => {
+      const pts = [];
+      const runs = [];
+      for (const side of [1, -1]) {
+        runs.push(pts.length / 2, 8, 1, side, 0, 0.5, 0, 0, 0, 0, 0);
+        for (let k = 0; k <= 8; k++) {
+          const a = (side > 0 ? -Math.PI / 2 : Math.PI / 2) + (Math.PI * k) / 8;
+          pts.push(side + 0.5 * Math.cos(a), 0.5 * Math.sin(a));
+        }
+      }
+      return addon.makeExtrude(
+        new Float64Array(pts),
+        [],
+        0,
+        0,
+        2.4,
+        new Float64Array(runs),
+      );
+    };
+    const flat = {
+      faces: [{ nx: 0, ny: 1, nz: 0, cx: 0, cy: 0.5, cz: 1.8, onFace: true }],
+    };
+    for (const n of [5, 7]) {
+      const body = addon.booleanOp([flower(n), stadium()], "union");
+      const before = addon.shapeVolume(body);
+      const moved = addon.pushPullFaces(body, flat, -0.01, true);
+      // The boss stands 1.2 clear of the flower, all round it 0.01 thinner.
+      // Not to 1e-9 as above: the offset re-approximates the spline sides,
+      // which moves them by 1.3e-5 and 1.6e-5 here.
+      const want = (area(0.5) - area(0.49)) * 1.2;
+      const lost = before - addon.shapeVolume(moved);
+      expect(
+        Math.abs(lost - want),
+        `${n} petals: lost ${lost}, want ${want}`,
+      ).toBeLessThan(1e-4);
+      expect(takesBoolean(moved), `${n} petals: a boolean takes it`).toBe(true);
+    }
+  });
 });

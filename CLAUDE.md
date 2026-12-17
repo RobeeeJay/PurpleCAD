@@ -725,6 +725,17 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   came back invalid from the offset) and unified, so the filled bottom is one
   face as in Fusion (`pushPull.test.js`). To check an op's result is usable,
   fuse it with a box far away: a volume or a closed mesh proves nothing.
+  **The refusal must not count a tolerance shortfall as a break.** BRepOffset
+  rebuilds every face, not only the moved ones, and on a Fusion label cog's
+  spline sides left two vertices 0.84 and 0.11 um further from their edges
+  than their tolerances: BRepCheck failed, and an offset that matched
+  Fusion's volume to 2e-7 was refused. `WithTolerancesMended` widens the
+  tolerances to the gaps (`BRepLib::UpdateTolerances`, on a copy) and checks
+  again; a missing edge stays invalid, and a mend wider than 10 um is still
+  refused, since the corner tab's 0.028 gap below was a real defect.
+  (Measure an OCC result's validity BEFORE fusing it with anything: a
+  boolean widens its arguments' tolerances in place, and a probe that fused
+  first read this solid as valid.)
   **BRepOffset can also hand back a solid that passes BRepCheck and is
   wrong.** A lid's corner tab, its two legs pushed in 0.2 mm under a
   45-degree side, came back with the edge between that side and the ceiling
