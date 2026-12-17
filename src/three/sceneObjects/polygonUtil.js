@@ -241,6 +241,26 @@ export function packWorldCurveRuns(runs, toWorld) {
   return out;
 }
 
+// How far `pt` is from the nearest edge of closed polygon `poly`.
+function outlineDistance(poly, pt) {
+  let best = Infinity;
+  poly.forEach((a, k) => {
+    const b = poly[(k + 1) % poly.length];
+    const dx = b.x - a.x,
+      dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy;
+    const t =
+      len2 > 0
+        ? Math.max(
+            0,
+            Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / len2),
+          )
+        : 0;
+    best = Math.min(best, Math.hypot(pt.x - a.x - t * dx, pt.y - a.y - t * dy));
+  });
+  return best;
+}
+
 // Returns [{ polygon, holes, entries }, ...] where:
 //   polygon  – boundary polygon of this region
 //   holes    – direct child polygons carved out of this region (for
@@ -269,18 +289,20 @@ export function groupLoopsWithHoles(loops) {
   // hover.
   //
   // Because polyContainsPoint uses strict ray-casting (boundary →
-  // false), we nudge each candidate point 1e-4 of the way toward the
-  // parent's centroid before testing.  The nudge is negligible for
-  // points genuinely inside but pushes exact-boundary points (e.g.
-  // shared vertices like a triangle corner on a rectangle edge) to a
-  // clearly-interior position while leaving truly-outside points
-  // outside.
+  // false), a point on the parent's outline counts as inside.  It used to
+  // be nudged 1e-4 of the way toward the parent's vertex centroid instead,
+  // which for a concave parent can point OUTSIDE: a PCB outline's corner,
+  // with the centroid above the edge beside it, rejected the strip inside
+  // it, which then took the outline around both as its parent -- two
+  // overlapping holes in that region.  The nudge stays for what it
+  // accepted before.
   const isFullyContained = (childIdx, parentIdx) => {
     const parent = loops[parentIdx];
     const pc = polyCentroid(parent);
     const EPS = 1e-4;
     return loops[childIdx].every((pt) => {
       if (polyContainsPoint(parent, pt)) return true;
+      if (outlineDistance(parent, pt) < EPS) return true;
       const nudged = {
         x: pt.x + (pc.x - pt.x) * EPS,
         y: pt.y + (pc.y - pt.y) * EPS,
@@ -321,26 +343,8 @@ export function groupLoopsWithHoles(loops) {
   // edges.  OCC built that into a broken prism, and fusing it with the parts
   // lost the strip from the extrude.  Holes are only children strictly inside;
   // the touching ones stay nested entries, regions of their own.
-  const touchesOutline = (childIdx, parentIdx) => {
-    const parent = loops[parentIdx];
-    const TOUCH = 1e-4;
-    return loops[childIdx].some((pt) =>
-      parent.some((a, k) => {
-        const b = parent[(k + 1) % parent.length];
-        const dx = b.x - a.x,
-          dy = b.y - a.y;
-        const len2 = dx * dx + dy * dy;
-        const t =
-          len2 > 0
-            ? Math.max(
-                0,
-                Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / len2),
-              )
-            : 0;
-        return Math.hypot(pt.x - a.x - t * dx, pt.y - a.y - t * dy) < TOUCH;
-      }),
-    );
-  };
+  const touchesOutline = (childIdx, parentIdx) =>
+    loops[childIdx].some((pt) => outlineDistance(loops[parentIdx], pt) < 1e-4);
   const buildEntry = (idx) => ({
     polygon: loops[idx],
     holes: childIdxs[idx]

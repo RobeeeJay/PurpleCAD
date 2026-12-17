@@ -171,3 +171,53 @@ describe("curves that end on or cross other curves", () => {
     expectRegion(shapes, 0.5 * Math.sqrt(99.75) + 100 * Math.asin(0.05));
   });
 });
+
+describe("loops nested inside a concave outline", () => {
+  const lines = (pts) =>
+    pts.map((p, k) => {
+      const q = pts[(k + 1) % pts.length];
+      return { type: "line", x1: p[0], y1: p[1], x2: q[0], y2: q[1] };
+    });
+  const netAreas = (shapes) =>
+    regionsWithShapes(shapes, 32, 0.0001).map(
+      (r) =>
+        Math.abs(polyArea(r.polygon)) -
+        r.holes.reduce((s, h) => s + Math.abs(polyArea(h)), 0),
+    );
+
+  it("a frame around a stepped outline has the outline as its one hole", () => {
+    // A base 10 x 1 with a 6 x 2 step on top, in a 12 x 5 frame, and a
+    // 1 x 0.5 notch cut off its top-left corner.  The step lifts the
+    // outline's vertex centroid above the corner, and boundary points used
+    // to be tested by nudging them toward it -- out of the outline, at the
+    // corner.  So the notch and the rest were not inside the outline, and
+    // the frame took them as holes beside it: overlapping, and the frame's
+    // region came out 22 smaller than it is.  A PCB's outline did this.
+    const shapes = [
+      ...lines([
+        [-1, -1],
+        [11, -1],
+        [11, 4],
+        [-1, 4],
+      ]),
+      ...lines([
+        [0, 0],
+        [10, 0],
+        [10, 1],
+        [8, 1],
+        [8, 3],
+        [2, 3],
+        [2, 1],
+        [0, 1],
+      ]),
+      { type: "line", x1: 0, y1: 0.5, x2: 1, y2: 0.5 },
+      { type: "line", x1: 1, y1: 0.5, x2: 1, y2: 1 },
+    ];
+    const found = netAreas(shapes);
+    for (const area of [60 - 22, 0.5, 22 - 0.5])
+      expect(
+        found.some((a) => Math.abs(a - area) < 1e-9),
+        `no region of area ${area}; found ${found.map((a) => a.toFixed(4))}`,
+      ).toBe(true);
+  });
+});
