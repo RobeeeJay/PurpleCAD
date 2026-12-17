@@ -508,6 +508,51 @@ describe("executeFusionPlan", () => {
     );
   }, 60000);
 
+  // A circle that a line dips 62 nm into makes a lens Fusion offers as a
+  // profile.  Extruded with the square beside it, its prism is thinner than
+  // the union's fuzzy value, and the fuse came back with NOTHING: a filament
+  // clip's whole join of 28 profiles added 0.3 mm3 of its 72.
+  it("leaves out a profile too thin to build and keeps the rest", async () => {
+    useStore.getState().newDocument();
+    const r = 0.25;
+    const dip = 6.2e-6;
+    const half = Math.acos((r - dip) / r);
+    const lens = r * r * (half - Math.sin(half) * Math.cos(half));
+    const probe = plateProbe(
+      [
+        line("0,0", "1,0"),
+        line("1,0", "1,1"),
+        line("1,1", "0,1"),
+        line("0,1", "0,0"),
+        {
+          type: "adsk::fusion::SketchCircle",
+          token: "dipping",
+          construction: false,
+          center: { token: "pc", xyz: [1 + r - dip, 0.5, 0] },
+          radius: r,
+        },
+      ],
+      1 - lens,
+      [0.5, 0.5, 0],
+    );
+    probe.timeline[1].entity.profile.items.push({
+      type: "adsk::fusion::Profile",
+      sketch: "Plate",
+      area: lens,
+      centroid: [1 - dip / 2.5, 0.5, 0],
+    });
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.notes).toContainEqual(
+      "Extrude1: left out 1 of its 2 profiles, slivers thinner than 0.1 um that hold no volume",
+    );
+    const volume = plateVolume();
+    expect(volume, `volume ${volume} cm3, the square's 0.5`).toBeCloseTo(
+      0.5,
+      6,
+    );
+  }, 60000);
+
   // Fusion writes a closed spline in a periodic form whose knots, read as a
   // clamped curve's, ran off the end, and planning threw on seven of the
   // sample designs.  Its fit points don't repeat the start at the end either,

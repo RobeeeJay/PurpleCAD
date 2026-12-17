@@ -44,6 +44,22 @@ const VOLUME_MATCH = 1e-4;
 const regionArea = (r) =>
   polyArea(r.polygon) - r.holes.reduce((s, h) => s + polyArea(h), 0);
 
+// A region narrower on average than the union's fuzzy value (1e-5, scene
+// units: BooleanOp in occ_modify.cc) can't come through a fuse, and spoils
+// the rest of it: a 62 nm lens where a line dips into a circle took a
+// filament clip's whole join down to nothing.  Fusion offers such lenses as
+// profiles; they hold no volume to speak of.
+const SLIVER_WIDTH = 1e-5;
+const perimeter = (poly) =>
+  poly.reduce((s, p, k) => {
+    const q = poly[(k + 1) % poly.length];
+    return s + Math.hypot(q.x - p.x, q.y - p.y);
+  }, 0);
+const isSliver = (r) =>
+  (2 * regionArea(r)) /
+    [r.polygon, ...r.holes].reduce((s, h) => s + perimeter(h), 0) <
+  SLIVER_WIDTH;
+
 // The centroid of what a region leaves once its holes are out, as Fusion
 // measures a profile's: the outline's alone sat a plate's bore-side centroid
 // 1.68 mm from Fusion's, past the match tolerance.
@@ -227,12 +243,19 @@ async function addExtrude(
   const textSketch = useStore
     .getState()
     .items.find((i) => i.id === texts?.sketchId);
+  const matched = step.faces
+    ? []
+    : step.profiles.map((p) => matchRegion(sketch, p, step.name));
+  const kept = matched.filter((r) => !isSliver(r));
+  const regions = kept.length ? kept : matched;
+  if (regions.length < matched.length)
+    notes.push(
+      `${step.name}: left out ${matched.length - regions.length} of its ${matched.length} profiles, slivers thinner than 0.1 um that hold no volume`,
+    );
   const profiles = step.faces
     ? await faceProfiles(step, bodies, tainted)
     : [
-        ...step.profiles.map((p) =>
-          extrudeProfile(sketch, matchRegion(sketch, p, step.name)),
-        ),
+        ...regions.map((r) => extrudeProfile(sketch, r)),
         ...textIdx.flatMap((i) =>
           textRegions(textSketch, i).map((r) => extrudeProfile(textSketch, r)),
         ),
