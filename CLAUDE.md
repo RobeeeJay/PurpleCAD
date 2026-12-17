@@ -903,11 +903,17 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   corner or cuts it away at an outside one. Each edge's piece runs its whole
   length, so rounds meeting at a sharp corner come out mitred, as Fusion's
   do (`bevelThroughFace.test.js` checks the corner's volume to 1e-6).
-  Straight edges between flat faces only, and a fillet's taken face must end
-  square to the edge; anything else is still refused. A chamfer at an angle
-  goes the same way, `d` on its distance face and the corner triangle's third
-  side on the other: a TV signal generator's surround takes its 1.5 mm
-  underside whole at 30 degrees.
+  Straight edges between flat faces, where a fillet's taken face must end
+  square to the edge, and ARCS between a flat face square to their axis and
+  the cylinder round it (`ArcPiece`: the section turned through the arc, ends
+  square to it -- a wire guide chamfers a 1 mm groove's mouth by 1 mm);
+  anything else is still refused. Tell an arc's inside corner from an outside
+  one by a point INSIDE the piece: a ring's centre of mass is on its axis,
+  outside the ring, so the first try cut away a piece it should have fused
+  (it added 0). A chamfer at an angle goes the same way on straight edges,
+  `d` on its distance face and the corner triangle's third side on the
+  other: a TV signal generator's surround takes its 1.5 mm underside whole at
+  30 degrees.
 - **A pick is rebuilt field by field before a bevel matches it**
   (`EnrichSubGeo`, occ_modify.cc), so a new field on an edge or face pick has
   to be copied there too, or it reaches `SelectSubGeoEdges` missing and

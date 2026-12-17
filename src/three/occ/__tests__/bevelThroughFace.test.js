@@ -152,3 +152,57 @@ describe("an angled chamfer whose distance is the whole face", () => {
     );
   });
 });
+
+// The same round an arc: a bevel of d on the rim of a ring d wide takes the
+// ring.  The wire guide chamfers the mouth of a 1 mm groove round a 20 mm
+// cylinder by 1 mm, and OCC refused it at exactly 1 mm (0.9999 built).  The
+// body is a disc with one d narrower on it, so the ring between them is d
+// wide: its rim is an outside edge, and where it meets the upper wall an
+// inside one.  The piece is the corner's section turned about the axis, so by
+// Pappus it is the section's area times 2 pi times its centroid's radius.
+describe("a bevel as wide as the ring beside an arc", () => {
+  const R = 2;
+  const ringed = () =>
+    occ.booleanOp(
+      [occ.makeCylinder(0, R, 1), occ.makeCylinder(1, R - d, 1)],
+      "union",
+    );
+  const circle = (r) => ({ ax: r, ay: 1, az: 0, bx: -r, by: 1, bz: 0 });
+
+  it("cuts a chamfer away round the rim", () => {
+    const body = ringed();
+    const out = occ.chamferShape(body, pick([circle(R)]), d, null);
+    // The triangle's centroid is d / 3 in from the rim.
+    const want = Math.PI * d * d * (R - d / 3);
+    near(volume(body) - volume(out), want, "removed");
+  });
+
+  it("fills a chamfer in round the inside corner", () => {
+    const body = ringed();
+    const out = occ.chamferShape(body, pick([circle(R - d)]), d, null);
+    const want = Math.PI * d * d * (R - d + d / 3);
+    near(volume(out) - volume(body), want, "added");
+  });
+
+  it("rounds the rim down to the ring's inner edge", () => {
+    const body = ringed();
+    const out = occ.filletShape(body, pick([circle(R)]), d);
+    // A square less a quarter disc has its centroid d / (6 (1 - pi / 4))
+    // out from the disc's centre, which is d in from the rim.
+    const want = 2 * Math.PI * d * d * ((R - d) * (1 - Math.PI / 4) + d / 6);
+    near(volume(body) - volume(out), want, "removed");
+  });
+
+  // Half the ring, cut through the axis: the piece turns through half a turn,
+  // from the arc's start, and its ends lie on the cut faces.
+  it("cuts a chamfer along half the rim", () => {
+    const body = occ.booleanOp(
+      [ringed(), occ.makeBox(0, -1, -5, 5, 5, 5)],
+      "intersection",
+    );
+    const half = { ax: 0, ay: 1, az: R, bx: R, by: 1, bz: 0 };
+    const out = occ.chamferShape(body, pick([half]), d, null);
+    const want = (Math.PI * d * d * (R - d / 3)) / 2;
+    near(volume(body) - volume(out), want, "removed");
+  });
+});
