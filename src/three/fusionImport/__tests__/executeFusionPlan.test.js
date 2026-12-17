@@ -462,6 +462,63 @@ describe("executeFusionPlan", () => {
     );
   }, 60000);
 
+  // A Fusion SketchEllipse used to be left out, and a surfboard whose
+  // outline is one had no profile at all.  Turned 30 degrees and off the
+  // origin, its width and depth say whether the turn came across: an
+  // ellipse of radii a and b turned by t is 2 sqrt(a^2 cos^2 t + b^2
+  // sin^2 t) wide.
+  it("extrudes a turned ellipse", async () => {
+    useStore.getState().newDocument();
+    const t = Math.PI / 6;
+    const [a, b] = [1, 0.5];
+    const probe = plateProbe(
+      [
+        {
+          type: "adsk::fusion::SketchEllipse",
+          token: "oval",
+          construction: false,
+          center: { token: "pc", xyz: [0.3, 0.2, 0] },
+          majorRadius: a,
+          minorRadius: b,
+          majorAxis: [a * Math.cos(t), a * Math.sin(t), 0],
+        },
+      ],
+      Math.PI * a * b,
+      [0.3, 0.2, 0],
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const items = useStore.getState().items;
+    const plate = items.find((i) => i.name === "Plate" && i.type !== "sketch");
+    // Read at 1e-9: the adaptive volume reads an elliptic wall 2e-5 high at
+    // plateVolume's 1e-6 (a circle drawn as an ellipse too), 4e-7 here.
+    const volume = Math.abs(
+      occAddon.shapeVolume(
+        buildItemShapeLocal(plate, items, activePrecision()),
+        1e-9,
+      ),
+    );
+    expect(volume, `volume ${volume} cm3`).toBeCloseTo(
+      Math.PI * a * b * 0.5,
+      6,
+    );
+    const { lo, hi } = measureRebuilt(plate);
+    const half = [
+      Math.hypot(a * Math.cos(t), b * Math.sin(t)),
+      Math.hypot(a * Math.sin(t), b * Math.cos(t)),
+    ].map((v) => v * 10);
+    const got = [0, 1].map((k) => (hi[k] - lo[k]) / 2);
+    const mid = [0, 1].map((k) => (hi[k] + lo[k]) / 2);
+    expect(
+      Math.max(...got.map((g, k) => Math.abs(g - half[k]))),
+      `half-sizes ${got} mm, ${half} expected`,
+    ).toBeLessThan(0.02);
+    expect(
+      Math.hypot(mid[0] - 3, mid[1] - 2),
+      `centre ${mid} mm, (3, 2) expected`,
+    ).toBeLessThan(0.02);
+  }, 60000);
+
   // A disc touching a band's outline at one point leaves the band one
   // piece, pinched there -- Fusion's profile -- so the region has the disc
   // as a hole that meets its outline, and OCC has to extrude that face.

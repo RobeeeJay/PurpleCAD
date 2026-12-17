@@ -290,6 +290,27 @@ function curveShapes(c, report, sketchName) {
         shapes: [{ type: "circle", ...cxy(c.center), r: c.radius, ...dashed }],
         ends: [{ pt: c.center, offset: 0, key: "center" }],
       };
+    case "SketchEllipse": {
+      // A whole ellipse; its major axis is a vector in the sketch's plane.
+      const [cx, cy] = c.center.xyz;
+      const [ax, ay] = c.majorAxis;
+      return {
+        type: "ellipse",
+        deviation: 0,
+        shapes: [
+          {
+            type: "ellipse",
+            cx,
+            cy,
+            rx: c.majorRadius,
+            ry: c.minorRadius,
+            rotation: Math.atan2(ay, ax),
+            ...dashed,
+          },
+        ],
+        ends: [{ pt: c.center, offset: 0, key: "center" }],
+      };
+    }
     case "SketchArc": {
       // Fusion's sketch arcs run counter-clockwise about the sketch normal
       // from start to end (checked against every profile area in the
