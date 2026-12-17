@@ -239,10 +239,14 @@ function searchLoops(shapes, curveSegments, precision) {
     }
 
     if (shape.type === "line") {
+      // By distance, as the curve it crosses is divided: in parameter, a
+      // crossing 6 um from a long line's end was taken for the end, and the
+      // line stopped short of the node the curve was divided at.
+      const len = Math.hypot(shape.x2 - shape.x1, shape.y2 - shape.y1);
       const ts = uniqueSortedNums(
         pts.map((p) => p.value),
-        EPS,
-      ).filter((t) => t > EPS && t < 1 - EPS);
+        EPS / len,
+      ).filter((t) => t * len > EPS && (1 - t) * len > EPS);
       if (ts.length === 0) {
         subEntries.push({ shape, origIdx });
         continue;

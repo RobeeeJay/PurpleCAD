@@ -153,4 +153,21 @@ describe("curves that end on or cross other curves", () => {
     expectRegion(shapes, 0.4 * t - 0.02 * Math.PI);
     expectRegion(shapes, 0.4 * (Math.PI - t) - 0.02 * Math.PI);
   });
+
+  it("a long line crossing a circle just short of its end divides at the crossing", () => {
+    // Two 10-long legs standing on a base line run 5 um past a circle of
+    // radius 10.  The circle was divided where they cross it, but the legs
+    // were not: a crossing within 1e-4 of the end IN PARAMETER was taken for
+    // the end, and on a 10-long line that is 1 um, not 0.1 um -- so the legs
+    // stopped 5 um short of the circle's nodes and the cell under the arc
+    // never closed.  A Fusion clip's spokes overshot its rim by 6 um.
+    const y = Math.sqrt(100 - 0.25) + 5e-4;
+    const shapes = [
+      { type: "circle", cx: 0, cy: 0, r: 10 },
+      { type: "line", x1: -0.5, y1: 0, x2: 0.5, y2: 0 },
+      { type: "line", x1: -0.5, y1: 0, x2: -0.5, y2: y },
+      { type: "line", x1: 0.5, y1: 0, x2: 0.5, y2: y },
+    ];
+    expectRegion(shapes, 0.5 * Math.sqrt(99.75) + 100 * Math.asin(0.05));
+  });
 });
