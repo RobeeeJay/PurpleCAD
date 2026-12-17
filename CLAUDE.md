@@ -748,6 +748,30 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   A face's vertex tolerance growing by orders of magnitude is the tell, but
   no synthetic case reproduces the pass-BRepCheck version (all came back
   invalid), so nothing checks for it yet.
+  **Such a solid passes BRepCheck only until its geometry is next copied.**
+  A Ryobi bit adapter's cross-shaped keyway, its 12 walls offset 0.1 mm
+  wider, came back with a 0.1 mm step missing at each of the 8 wall tops
+  where the bore above an arm meets the bore beside it, covered by a 52 um
+  vertex tolerance. Valid in memory; invalid after the recalc re-centred it
+  (`BRepBuilderAPI_Transform` with copy -- the same move without copy stayed
+  valid) or after a BREP round trip, so the step REFUSED was the next one,
+  the bore's own offset. (An earlier commit blamed the prism path's
+  unchecked unify fallback for this; wrong -- that offset never took the
+  prism path.) The bore runs across the walls, not along them, which kept
+  them off the prism. `PrismMatchesOffset` now takes two more cases and
+  records a column for each, cut away pushing in and fused on pulling out:
+  two moving faces meeting at an edge the prism leaves open (inside when
+  pushed, outside when pulled) get a d x d column along it; and a neighbour
+  beside a straight edge that leans AWAY from a pushed face (cosine at most
+  0.9) gets a thin column beyond the edge, deep enough to take the lip a
+  plain prism would leave. A column's ends must be clear of other moving
+  faces and of anything behind its end planes. On the adapter this matched
+  BRepOffset's volume to the last digit with every tolerance at 1e-7. The
+  bore is then one face all the way round, which BRepOffset can't offset at
+  all ("could not be offset together"); pushed in, a full-turn cylinder is
+  cut away as a ring (`RingMatchingOffset`) and checked by volume against
+  the band it should take. `pushPull.test.js` checks both against the block
+  cut that much wider.
   **Offset Faces carries a chamfer along with the face it bevels, as Fusion
   does.** A chess board base's countersinks, its bottom offset 1 mm down,
   came out in Fusion 1 mm lower and no wider, the bores run on down to meet

@@ -194,6 +194,43 @@ describe("push/pull faces", () => {
     expect(topWidth(offset.geometryData.positions)).toBeCloseTo(0.5, 4);
   });
 
+  // Pushed in, the same top's sides lean away from it, and the offset trims
+  // them where they meet it lower down: the top widens from 1 to 1.5 as it
+  // sinks 0.5, and 0.625 goes, where a prism would leave a lip on each side
+  // and take 0.5.  It is the prism plus a thin column beyond each edge, cut
+  // from the body, so all the column takes is the lip.
+  it("offset mode trims the sloping sides to meet a pushed top", async () => {
+    const trapezoid = {
+      id: 3,
+      type: "extrude",
+      position: { x: 0, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0 },
+      scale: { x: 1, y: 1, z: 1 },
+      depth: 1,
+      profile: {
+        type: "face",
+        polygon2D: [
+          { x: -1, y: 0 },
+          { x: 1, y: 0 },
+          { x: 0.5, y: 1 },
+          { x: -0.5, y: 1 },
+        ],
+        holes: [],
+      },
+    };
+    const pushed = await pushPullFaces({
+      source: trapezoid,
+      subGeo: { faces: [{ nx: 0, ny: 1, nz: 0 }] },
+      distance: -0.5,
+      offset: true,
+      allItems: [trapezoid],
+      printPrecision: 0.01,
+    });
+    const v = meshVolume(pushed.geometryData);
+    expect(v, `volume ${v}`).toBeCloseTo(0.875, 6);
+    expect(topWidth(pushed.geometryData.positions)).toBeCloseTo(1.5, 6);
+  });
+
   // A per-axis scale rebuilds a body through a general transform, which hands
   // back its flat faces as planar B-spline surfaces and its circles as B-spline
   // curves; a boolean bakes its inputs' scales in.  Push/pull swept a prism
@@ -812,5 +849,111 @@ describe("an Offset Faces result is a solid later steps can build on", () => {
       ).toBeLessThan(1e-4);
       expect(takesBoolean(moved), `${n} petals: a boolean takes it`).toBe(true);
     }
+  });
+
+  // How far apart two solids are: the volume either has that the other
+  // hasn't.
+  const apart = (a, b) =>
+    [
+      addon.booleanOp([a, b], "difference"),
+      addon.booleanOp([b, a], "difference"),
+    ]
+      .map((id) => (id ? addon.shapeVolume(id) : 0))
+      .reduce((x, y) => x + y);
+
+  // A block with a bore and a cross-shaped keyway cut part way down it, the
+  // bore carrying on above the keyway, as a Ryobi bit adapter's does.
+  // Offsetting the keyway's 12 walls widens it, and BRepOffset either failed
+  // ("could not be offset together", here) or, on the adapter, left out a
+  // 0.1 mm step at the top of each wall where the bore above an arm meets the
+  // bore beside it, papered over by a 52 um vertex tolerance: a solid that
+  // passed BRepCheck and broke at the next copy of its geometry, so the
+  // adapter's next offset, of the bore, failed.  The walls are prisms, with a
+  // column at each inside corner and a thin one beyond each wall where the
+  // bore leans away.  The bore, one face all round once the keyway's walls
+  // are unified, is a face BRepOffset can't offset at all; pushed in, it is a
+  // ring cut from the body.  Each must match the block cut with the keyway,
+  // then the bore, that much wider, and the bore's offset is made after a
+  // move, as the recalculation re-centres a body before the next step.
+  it("widens a bore's keyway and then the bore as if both were cut wider", () => {
+    // Half-width, arm length and bore radius; the keyway is 0.2 deep in a
+    // block 0.3 thick.
+    const [w, l, r, d] = [0.1, 0.5, 0.4, 0.01];
+    const keyed = (w, l, r) => {
+      let b = addon.booleanOp(
+        [addon.makeBox(-1, 0, -1, 1, 0.3, 1), addon.makeCylinder(-0.1, r, 0.6)],
+        "difference",
+      );
+      b = addon.booleanOp(
+        [b, addon.makeBox(-l, -0.1, -w, l, 0.2, w)],
+        "difference",
+      );
+      return addon.booleanOp(
+        [b, addon.makeBox(-w, -0.1, -l, w, 0.2, l)],
+        "difference",
+      );
+    };
+    // Each wall by a point on it beyond the bore, its normal into the keyway.
+    const mid = (Math.sqrt(r * r - w * w) + l) / 2;
+    const walls = [];
+    for (const s of [1, -1]) {
+      for (const x of [mid, -mid])
+        walls.push({ nx: 0, ny: 0, nz: -s, cx: x, cy: 0.1, cz: s * w });
+      for (const z of [mid, -mid])
+        walls.push({ nx: -s, ny: 0, nz: 0, cx: s * w, cy: 0.1, cz: z });
+      walls.push({ nx: -s, ny: 0, nz: 0, cx: s * l, cy: 0.1, cz: 0 });
+      walls.push({ nx: 0, ny: 0, nz: -s, cx: 0, cy: 0.1, cz: s * l });
+    }
+    const keyway = { faces: walls.map((f) => ({ ...f, onFace: true })) };
+    const widened = addon.pushPullFaces(keyed(w, l, r), keyway, -d, true);
+    const gap = apart(widened, keyed(w + d, l + d, r));
+    expect(gap, `keyway: volume apart ${gap}`).toBeLessThan(1e-9);
+    expect(takesBoolean(widened), "a boolean takes the widened keyway").toBe(
+      true,
+    );
+
+    const [tx, ty, tz] = [0.4, -1.7, 0.3];
+    const moved = addon.transformShape(widened, tx, ty, tz, 0, 0, 0);
+    const a = r * Math.SQRT1_2;
+    const bore = {
+      faces: [
+        {
+          nx: -Math.SQRT1_2,
+          ny: 0,
+          nz: -Math.SQRT1_2,
+          cx: tx + a,
+          cy: ty + 0.1,
+          cz: tz + a,
+          onFace: true,
+        },
+      ],
+    };
+    const wider = addon.pushPullFaces(moved, bore, -d, true);
+    const want = keyed(w + d, l + d, r + d);
+    const boreGap = apart(
+      wider,
+      addon.transformShape(want, tx, ty, tz, 0, 0, 0),
+    );
+    expect(boreGap, `bore: volume apart ${boreGap}`).toBeLessThan(1e-9);
+    expect(takesBoolean(wider), "a boolean takes the widened bore").toBe(true);
+  });
+
+  // Two sides of a block pulled out meet past the corner between them, which
+  // neither side's prism covers: a column along that edge fills it.
+  it("pulls two sides of a block out to meet at their corner", () => {
+    const sides = {
+      faces: [
+        { nx: 1, ny: 0, nz: 0, cx: 1, cy: 0.5, cz: 0.5, onFace: true },
+        { nx: 0, ny: 0, nz: 1, cx: 0.5, cy: 0.5, cz: 1, onFace: true },
+      ],
+    };
+    const grown = addon.pushPullFaces(
+      addon.makeBox(0, 0, 0, 1, 1, 1),
+      sides,
+      0.2,
+      true,
+    );
+    const gap = apart(grown, addon.makeBox(0, 0, 0, 1.2, 1, 1.2));
+    expect(gap, `volume apart ${gap}`).toBeLessThan(1e-9);
   });
 });
