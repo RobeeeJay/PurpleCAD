@@ -79,6 +79,30 @@ describe("a 3 x 3 grid of crossing lines", () => {
     expect(areas[9]).toBeCloseTo(9, 6);
   });
 
+  // A piece that is one plain loop is its own face and its own outline, the
+  // same cycle twice.  Both were offered, so a letter beside the grid came
+  // back twice and its counter was two holes in it: a flag's lettering
+  // matched none of Fusion's profiles.
+  it("offers a plain loop beside it once, its counter one hole", () => {
+    const square = (lo, hi) => [
+      line(lo, lo, hi, lo),
+      line(hi, lo, hi, hi),
+      line(hi, hi, lo, hi),
+      line(lo, hi, lo, lo),
+    ];
+    const shapes = [...grid(), ...square(10, 12), ...square(10.5, 11.5)];
+    const areas = findClosedLoopsWithShapes(shapes, 32, null)
+      .map((l) => +polyArea(l.polygon).toFixed(6))
+      .sort((a, b) => a - b);
+    expect(areas, `${areas.length} loops: ${areas}`).toEqual([
+      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 9,
+    ]);
+    const letter = regionsWithShapes(shapes, 32, null).find(
+      (r) => Math.abs(polyArea(r.polygon) - 4) < 1e-6,
+    );
+    expect(letter.holes.map((h) => +polyArea(h).toFixed(6))).toEqual([1]);
+  });
+
   it("leaves the overhanging stubs out of every region", () => {
     // The stubs bound nothing; a face traced round one would carry a
     // zero-width spike that OCC's wire builder rejects.

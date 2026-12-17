@@ -147,16 +147,29 @@ export function arrangementFaces(
       const shapeIndices = [
         ...new Set(walk.map((e) => subEntries[e >> 1].origIdx)),
       ];
+      const edges = walk
+        .map((e) => e >> 1)
+        .sort((p, q) => p - q)
+        .join(",");
       // Counter-clockwise: a bounded face.  Clockwise: a piece's outline, kept
       // (reversed) when it is a simple loop, as the cycle search offered it.
-      if (area > 1e-12) faces.push({ polygon, shapeIndices, curves });
+      if (area > 1e-12) faces.push({ polygon, shapeIndices, curves, edges });
       else if (area < -1e-12 && new Set(walk.map(tail)).size === walk.length)
         faces.push({
           polygon: polygon.slice().reverse(),
           shapeIndices,
           curves: reverseEdgeCurves(curves, polygon.length),
+          edges,
+          outline: true,
         });
     }
   });
-  return faces;
+  // A piece that is one plain loop -- a letter's outline, the counter inside
+  // it -- has that loop as its face AND as its outline.  Kept twice, the
+  // counter was two holes in the letter, and a flag's lettering matched none
+  // of Fusion's profiles.  The cycle search offers each loop once.
+  const bounded = new Set(faces.filter((f) => !f.outline).map((f) => f.edges));
+  return faces
+    .filter((f) => !f.outline || !bounded.has(f.edges))
+    .map(({ edges, outline, ...loop }) => loop);
 }
