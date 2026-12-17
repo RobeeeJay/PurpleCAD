@@ -163,6 +163,11 @@ export default function ChamferOverlay() {
         segments === 1 && Math.abs(angVal - 45) > 0.1
           ? (angVal * Math.PI) / 180
           : null;
+      // An imported chamfer keeps Fusion's angle rule through an Edit.
+      const fusionAngle =
+        angleRad != null &&
+        !!editEntryId &&
+        !!chamferEditTarget.prior?.fusionAngle;
 
       const { source, subGeo } = buildChamferSourceAndSubGeo({
         item,
@@ -184,6 +189,7 @@ export default function ChamferOverlay() {
         subGeo,
         amount,
         angleRad,
+        fusionAngle,
         segments,
         fullRound,
         printPrecision,
@@ -208,6 +214,7 @@ export default function ChamferOverlay() {
             subGeo,
             amount,
             angleRad,
+            fusionAngle,
             segments,
             fullRound,
             allItems: items,
@@ -233,6 +240,7 @@ export default function ChamferOverlay() {
           amount,
           segments,
           angleRad,
+          ...(fusionAngle && { fusionAngle: true }),
           ...(fullRound && { fullRound: true }),
           regeneratedAt: printPrecision,
         },

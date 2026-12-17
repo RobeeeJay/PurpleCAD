@@ -297,7 +297,7 @@ static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
 // Exported functions — chamfer / fillet
 // ════════════════════════════════════════════════════════════════════════
 
-// chamferShape(id, subGeo, amount, angleRad) → newShapeId
+// chamferShape(id, subGeo, amount, angleRad, fusionAngle) → newShapeId
 // subGeo: { edges?: [{ax,ay,az,bx,by,bz}], faces?: [{nx,ny,nz,cx?,cy?,cz?}] }
 // Mirrors chamferShapeBy() from operations.js exactly.
 Val ChamferShape(Js& js) {
@@ -307,6 +307,14 @@ Val ChamferShape(Js& js) {
   bool useAngle   = !js.isNull(js[3]) && !js.isUndefined(js[3]) &&
                     js.isNumber(js[3]) && std::isfinite(js.num(js[3]));
   double angleRad = useAngle ? js.num(js[3]) : 0.0;
+  // Fusion's distance-and-angle rule: the chamfer at that angle where it can
+  // be built, and where it can't, the two distances d and d tan(angle), the
+  // second measured straight from the edge.  Fusion's own results fit it: a
+  // Benchy hook's 60 degree chamfer meets its spline side 2.598 mm from the
+  // edge, at 53.1 degrees, because no 60 degree chamfer fits there; a blind
+  // rail's 75 degree one, which fits, is 75.0 degrees to five digits.
+  const bool fusionAngle = useAngle && js.argc() > 4 &&
+                           js.isBoolean(js[4]) && js.boolean(js[4]);
 
   ShapeRecord rec = FetchRecord(id);
   const TopoDS_Shape& shape = rec.shape;
@@ -320,13 +328,16 @@ Val ChamferShape(Js& js) {
   // matched (sentinel); a throw means a genuine computation failure.
   std::map<std::string, TopoDS_Shape> resultFaces;
   double firstLength = -1;
-  auto attempt = [&](const TopoDS_Shape& s) -> TopoDS_Shape {
+  auto attempt = [&](const TopoDS_Shape& s,
+                     bool distances = false) -> TopoDS_Shape {
     BRepFilletAPI_MakeChamfer mk(s);
     auto selected = SelectSubGeoEdges(s, spec, &rec.faces, &rec.edges);
     if (selected.empty()) return TopoDS_Shape();
     RequireAllPicked(selected, firstLength);
     for (const auto& se : selected) {
-      if (useAngle && !se.refFace.IsNull())
+      if (useAngle && !se.refFace.IsNull() && distances)
+        mk.Add(amount, amount * std::tan(angleRad), se.edge, se.refFace);
+      else if (useAngle && !se.refFace.IsNull())
         mk.AddDA(amount, angleRad, se.edge, se.refFace);
       else
         mk.Add(amount, se.edge);
@@ -449,6 +460,16 @@ Val ChamferShape(Js& js) {
     if (!through.IsNull())
       return js.makeNumber(
           StoreNamedSolid(through, std::map<std::string, TopoDS_Shape>{}));
+    if (fusionAngle) {
+      try {
+        TopoDS_Shape result = attempt(shape, true);
+        if (!result.IsNull())
+          return js.makeNumber(StoreNamedSolid(result, resultFaces));
+      } catch (const std::exception& e2) {
+        fprintf(stderr, "[occ] chamfer by two distances failed: %s\n",
+                e2.what());
+      }
+    }
     throw std::runtime_error(
         "Chamfer failed — try a smaller distance, fewer edges, or the whole "
         "face.");

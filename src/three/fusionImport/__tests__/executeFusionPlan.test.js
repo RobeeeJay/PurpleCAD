@@ -1104,30 +1104,112 @@ describe("executeFusionPlan", () => {
     expect(step.size).toBeCloseTo(0.1, 12);
   });
 
-  // On the one corner that wasn't square where Fusion's angle could be
-  // measured, the other face took d tan(a); OCC's angle makes the corner's
-  // triangle, a different chamfer.  The plan leaves such a set out.
-  it("leaves out an angle chamfer on a corner that isn't square", () => {
-    const tilted = [0, -Math.cos(Math.PI / 9), Math.sin(Math.PI / 9)];
-    const probe = angledChamfer(60, false, [
+  // The block with its right side leaned out 20 degrees, so the front meets
+  // it at 110 degrees, and the front's vertical edge there chamfered `mm`
+  // along the front at `deg`.  The edge runs up, with the front's boundary.
+  const t20 = Math.tan(Math.PI / 9);
+  const wedgeChamfer = (deg, mm) => {
+    const probe = angledChamfer(deg, false, [
       {
         type: "adsk::fusion::BRepEdge",
         curve: "Line3D",
-        start: [0, 0, 0.5],
+        start: [2, 0, 0],
         end: [2, 0, 0.5],
-        mid: [1, 0, 0.5],
+        mid: [2, 0, 0.25],
+        length: 0.5,
         faces: [
-          { surface: "Plane", normal: tilted, point: [1, 0, 0.25] },
-          { surface: "Plane", normal: [0, 0, 1], point: [1, 0.5, 0.5] },
+          { surface: "Plane", normal: [0, -1, 0], point: [1, 0, 0.25] },
+          {
+            surface: "Plane",
+            normal: [Math.cos(Math.PI / 9), -Math.sin(Math.PI / 9), 0],
+            point: [2 + t20 / 2, 0.5, 0.25],
+          },
         ],
       },
     ]);
-    const plan = planFromProbe(probe);
-    expect(plan.steps.some((s) => s.kind === "chamfer")).toBe(false);
-    expect(plan.report.join("\n")).toMatch(
-      /Chamfer1: edge set 1 not imported, because an edge's faces meet at 110 degrees, not square/,
+    const [sketch, extrude, chamfer] = probe.timeline;
+    sketch.entity.curves[1].end.xyz = [2 + t20, 1, 0];
+    sketch.entity.curves[2].start.xyz = [2 + t20, 1, 0];
+    // The trapezoid's area and centroid, which pick its profile.
+    const area = 2 + t20 / 2;
+    const cx = (1 * 2 + (2 + t20 / 3) * (t20 / 2)) / area;
+    const cy = (0.5 * 2 + (2 / 3) * (t20 / 2)) / area;
+    extrude.entity.profile.items[0].area = area;
+    extrude.entity.profile.items[0].centroid = [cx, cy, 0];
+    chamfer.inputs.edgeSets.items[0].distance = {
+      expression: `${mm} mm`,
+      value: mm / 10,
+    };
+    return probe;
+  };
+  // The chamfer's two legs, in mm: along the front from the corner (20, 0),
+  // and along the leaning side; and the volume it took off the 5 mm block.
+  const wedgeLegs = () => {
+    const block = useStore
+      .getState()
+      .items.filter((i) => i.name === "Block" && i.visible !== false)
+      .at(-1);
+    const pts = [];
+    const { volume } = measure(block, (p) => (pts.push(p), p));
+    const [s, c] = [Math.sin(Math.PI / 9), Math.cos(Math.PI / 9)];
+    const front =
+      20 -
+      Math.max(...pts.filter((p) => Math.abs(p[1]) < 1e-6).map((p) => p[0]));
+    const side = Math.min(
+      ...pts
+        .filter((p) => Math.abs((p[0] - 20) * c - p[1] * s) < 1e-6)
+        .map((p) => (p[0] - 20) * s + p[1] * c)
+        .filter((along) => along > 1e-6),
     );
-  });
+    return { front, side, taken: (200 + 50 * t20) * 5 - volume, block };
+  };
+  const sin110 = Math.sin((110 * Math.PI) / 180);
+
+  // Where the angle fits, Fusion builds it (the rule and the designs it was
+  // read off are in fusionImport/README.md).  Across a 110-degree corner the
+  // side takes d sin(a) / sin(180 - 110 - a), the triangle's.
+  it("chamfers at its angle on a corner that isn't square, where it fits", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(wedgeChamfer(65, 0.5)),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const side =
+      (0.5 * Math.sin((65 * Math.PI) / 180)) / Math.sin(Math.PI / 36);
+    const { front, side: got, taken } = wedgeLegs();
+    expect(front, "along the front").toBeCloseTo(0.5, 6);
+    expect(got, "along the side").toBeCloseTo(side, 6);
+    expect(taken, "volume taken off").toBeCloseTo(
+      0.5 * 0.5 * side * sin110 * 5,
+      4,
+    );
+  }, 60000);
+
+  // Where it doesn't, Fusion takes d and d tan(a).  Here the side is 10.6 mm
+  // and the angle would need 15.6; the recalculation must keep the rule, or
+  // it refuses the step.
+  it("chamfers d and d tan(a) where the angle doesn't fit, as Fusion does", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(wedgeChamfer(65, 1.5)),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const side = 1.5 * Math.tan((65 * Math.PI) / 180);
+    const check = (when) => {
+      const { front, side: got, taken, block } = wedgeLegs();
+      expect(block.regenerator.fusionAngle, when).toBe(true);
+      expect(block.regenerator.regenFailed, `${when}: refused`).toBeFalsy();
+      expect(front, `${when}: along the front`).toBeCloseTo(1.5, 6);
+      expect(got, `${when}: along the side`).toBeCloseTo(side, 6);
+      expect(taken, `${when}: volume taken off`).toBeCloseTo(
+        0.5 * 1.5 * side * sin110 * 5,
+        4,
+      );
+    };
+    check("imported");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
 
   // Chamfered by a face, the distance side would be decided edge by edge.
   it("leaves out an angle chamfer of a face's edges", () => {

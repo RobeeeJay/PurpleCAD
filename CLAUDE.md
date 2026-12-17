@@ -917,6 +917,17 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   distance face -- the one whose boundary runs along it, as Fusion's does
   (`fusionImport/README.md`) -- and the face-rim retry, which bevels a rim
   equally, is skipped for an angle.
+- **A chamfer step's flag has to reach the addon on every path that builds
+  it.** `fusionAngle` (Fusion's distance-and-angle rule: the angle where it
+  fits, d and d tan(a) where it doesn't, `fusionImport/README.md`) is read in
+  eight places: the op and the recipe rebuild in both OCC implementations,
+  the recalc (`regenerators/modify.js`), the import, and the chamfer dialog's
+  preview, Confirm and preview-cache key, seeded from the step being edited.
+  Each missing one passes every test that doesn't go through it: left out of
+  the recalc, an imported chamfer was refused on the first Recalculate and
+  kept its old geometry, flagged `regenFailed`; left out of the dialog, an
+  Edit of it was refused. `bridgeParity.test.js` (a later step rebuilding the
+  chamfered body included) and `fusion-import.spec.js` cover them all.
 - **A hook placed after a component's early `return null` blanks the whole
   app.** The chamfer dialog's bevel-limit `useMemo` went below its "tool
   closed" return; opening the tool added a hook, React threw, and six e2e

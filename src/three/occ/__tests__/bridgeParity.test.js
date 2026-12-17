@@ -109,6 +109,82 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     }
   }, 60000);
 
+  // A 65-degree chamfer 0.15 along the front of a 110-degree corner would
+  // need 1.56 of a side 1.06 long; Fusion's rule (`fusionAngle`) takes 0.15
+  // and 0.15 tan(65) instead.  The flag has to reach the addon through both.
+  it("chamfer at an angle that doesn't fit, by Fusion's rule", async () => {
+    const t = Math.tan(Math.PI / 9);
+    const poly = [
+      { x: 0, y: 0 },
+      { x: 2, y: 0 },
+      { x: 2 + t, y: 1 },
+      { x: 0, y: 1 },
+    ];
+    // Area centroid, which the extrude is built about.
+    let a = 0;
+    let cx = 0;
+    let cy = 0;
+    poly.forEach((p, i) => {
+      const q = poly[(i + 1) % poly.length];
+      const w = p.x * q.y - q.x * p.y;
+      a += w / 2;
+      cx += ((p.x + q.x) * w) / 6;
+      cy += ((p.y + q.y) * w) / 6;
+    });
+    cx /= a;
+    cy /= a;
+    const wedge = cube(8, {
+      type: "extrude",
+      depth: 0.5,
+      profile: { type: "face", polygon2D: poly, holes: [] },
+    });
+    const x = 2 - cx;
+    const y = -cy;
+    const args = (fusionAngle) => ({
+      source: wedge,
+      subGeo: {
+        edges: [{ ax: x, ay: y, az: 0, bx: x, by: y, bz: 0.5, dir: [0, 0, 1] }],
+        faces: [],
+      },
+      amount: 0.15,
+      angleRad: (65 * Math.PI) / 180,
+      fusionAngle,
+      segments: 1,
+      allItems: [wedge],
+      printPrecision: 0.1,
+    });
+    // The bridge's op throws where occOps' rejects.
+    for (const impl of [ops, bridge])
+      await expect(
+        (async () => impl.chamferOrFilletItem(args(false)))(),
+      ).rejects.toThrow(/Chamfer failed/);
+    const made = await parity("chamferOrFilletItem", args(true));
+    // A later step rebuilds the chamfered body from its recipe, which has to
+    // keep the rule too or the rebuild is refused.
+    const { source, subGeo, amount, angleRad } = args(true);
+    const chamfered = {
+      ...wedge,
+      type: "csg",
+      geometryData: made.geometryData,
+      regenerator: {
+        kind: "chamfer",
+        source,
+        subGeo,
+        amount,
+        angleRad,
+        fusionAngle: true,
+        segments: 1,
+        centerOffset: made.centerOffset,
+      },
+    };
+    await parity("shellItem", {
+      source: chamfered,
+      thickness: 0.05,
+      allItems: [chamfered],
+      printPrecision: 0.1,
+    });
+  }, 60000);
+
   it("fillet", async () => {
     const c = cube(2);
     await parity("chamferOrFilletItem", {

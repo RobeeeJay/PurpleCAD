@@ -186,6 +186,7 @@ export async function regenerateChamfer(
       subGeo,
       amount: regenerator.amount ?? 0.05,
       angleRad: regenerator.angleRad ?? null,
+      fusionAngle: regenerator.fusionAngle,
       segments: regenerator.segments,
       fullRound: regenerator.fullRound,
       allItems: liveItems,

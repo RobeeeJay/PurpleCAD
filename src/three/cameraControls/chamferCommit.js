@@ -26,6 +26,7 @@ export const chamferPreviewKey = ({
   subGeo,
   amount,
   angleRad,
+  fusionAngle,
   segments,
   fullRound,
   printPrecision,
@@ -33,6 +34,7 @@ export const chamferPreviewKey = ({
   JSON.stringify({
     amount,
     angleRad,
+    fusionAngle: !!fusionAngle,
     segments,
     fullRound: !!fullRound,
     printPrecision,

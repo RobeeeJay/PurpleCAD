@@ -732,12 +732,13 @@ export function bevelSteps(entry, bodies, toScene, report, chamfer = false) {
 
 // A distance-and-angle set's angle, or null when it builds as an equal
 // chamfer: at 45 degrees the distance goes both ways, as the chamfer tool
-// has it.  Any other angle depends on which face the distance is on, which
-// follows each edge's direction, so every pick must be an edge whose way
-// the dump gives.  And where Fusion's angle could be measured on a corner
-// that isn't square (a 110-degree one, once), the other face took d tan(a),
-// where the chamfer tool's angle, OCC's, makes the corner's triangle, so
-// such a set would come out a different chamfer and is left out instead.
+// has it.  (That holds where both faces run straight across the edge, as
+// every 45-degree set in the corpus does; on a face curved across it, a
+// 45-degree chamfer that fits is not an equal one.)  Any other angle depends
+// on which face the distance is on, which follows each edge's direction, so
+// every pick must be an edge whose way the dump gives.  The step builds by
+// Fusion's rule, `fusionAngle` in the chamfer op: the angle where it fits,
+// and d and d tan(a) where it doesn't.
 function angleOf(set) {
   if (kind(set.type) !== "DistanceAndAngleChamferEdgeSet") return null;
   const angle = set.angle?.value;
@@ -753,14 +754,5 @@ function angleOf(set) {
     return {
       skip: "the dump doesn't say which way one of its edges runs, which decides the face its distance is measured on",
     };
-  for (const e of picks) {
-    const [f, g] = e.faces ?? [];
-    if (f?.surface !== "Plane" || g?.surface !== "Plane") continue;
-    const cos = f.normal.reduce((t, v, k) => t + v * g.normal[k], 0);
-    if (Math.abs(cos) > 1e-6)
-      return {
-        skip: `an edge's faces meet at ${Number((180 - (Math.acos(cos) * 180) / Math.PI).toFixed(1))} degrees, not square, and there Fusion's angle makes another chamfer than PurpleCAD's`,
-      };
-  }
   return { angle };
 }
