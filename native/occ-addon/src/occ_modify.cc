@@ -544,6 +544,15 @@ Val EnrichSubGeo(Js& js) {
       js.set(eo, "n1", a1);
       js.set(eo, "n2", a2);
     }
+    // The pick is rebuilt field by field, so its direction is carried over
+    // by hand; dropped, an angle chamfer measures on an arbitrary face.
+    if (ep.hasDir) {
+      Val dir = js.makeArray(3);
+      js.setAt(dir, 0, js.makeNumber(ep.dx));
+      js.setAt(dir, 1, js.makeNumber(ep.dy));
+      js.setAt(dir, 2, js.makeNumber(ep.dz));
+      js.set(eo, "dir", dir);
+    }
     js.setAt(outEdges, uint32_t(i), eo);
   }
 

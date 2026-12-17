@@ -30,10 +30,20 @@ export function localSelection(item, step) {
     )
     .invert();
   const at = (p) => new THREE.Vector3(...p).applyMatrix4(inv);
-  const edges = step.edges.map(({ a, b }) => {
+  const edges = step.edges.map(({ a, b, dir }) => {
     const pa = at(a);
     const pb = at(b);
-    return { ax: pa.x, ay: pa.y, az: pa.z, bx: pb.x, by: pb.y, bz: pb.z };
+    return {
+      ax: pa.x,
+      ay: pa.y,
+      az: pa.z,
+      bx: pb.x,
+      by: pb.y,
+      bz: pb.z,
+      ...(dir && {
+        dir: new THREE.Vector3(...dir).transformDirection(inv).toArray(),
+      }),
+    };
   });
   const faces = step.faces.map(({ point, normal }) => {
     const c = at(point);
@@ -148,13 +158,14 @@ export async function partialBevel(step, subGeo, run) {
 }
 
 // A fillet or chamfer the way the bevel tool commits it.  A chamfer is the
-// same op with one segment.  Returns a note for the alert when only part of
-// it could be built, else null.
+// same op with one segment, and an angle when its two sides differ.  Returns
+// a note for the alert when only part of it could be built, else null.
 export async function addBevel(step, itemId) {
   const state = useStore.getState();
   const item = state.items.find((i) => i.id === itemId);
   const printPrecision = activePrecision();
   const amount = step.size;
+  const angleRad = step.angle ?? null;
   const chamfer = step.kind === "chamfer";
   const segments = chamfer ? 1 : 3;
   const { source, subGeo } = buildChamferSourceAndSubGeo({
@@ -173,7 +184,7 @@ export async function addBevel(step, itemId) {
         source,
         subGeo: picked,
         amount,
-        angleRad: null,
+        angleRad,
         segments,
         fullRound,
         allItems: state.items,
@@ -234,7 +245,7 @@ export async function addBevel(step, itemId) {
       kind: "chamfer",
       amount,
       segments,
-      angleRad: null,
+      angleRad,
       ...(fullRound && { fullRound: true }),
       regeneratedAt: printPrecision,
     },

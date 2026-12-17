@@ -477,20 +477,45 @@ function selection(edgeSet, toScene) {
   for (const e of items(edgeSet.edges)) {
     if (kind(e.type) === "BRepEdge") {
       const straight = e.curve === "Line3D";
+      const dir = runsAt(e);
       // a and b pick the edge (a curve by its start and middle).  The ends,
       // middle and curve say which edges run on into each other (edgeChains),
-      // and `mm` how long it is, for the alert.
+      // and `mm` how long it is, for the alert.  `dir` is the way the edge
+      // runs at b, which an angle chamfer's distance face follows.
       edges.push({
         a: point(e.start),
         b: point(straight ? e.end : e.mid),
         ends: [point(e.start), point(e.end)],
         ...(e.mid && { mid: point(e.mid) }),
+        ...(dir && {
+          dir: new THREE.Vector3(...dir).transformDirection(toScene).toArray(),
+        }),
         curve: e.curve,
         mm: (e.length ?? 0) * 10,
       });
     } else if (kind(e.type) === "BRepFace") faces.push(facePick(e, toScene));
   }
   return { edges, faces };
+}
+
+// Which way a Fusion edge runs at the point its pick's b stands for: a line
+// from its start to its end, and an arc at its middle along its chord, which
+// is parallel to it there.  A full circle starts and ends at one point, so
+// it runs counterclockwise about its axis, as every arc's chord in the
+// sample dumps agrees its curve does.  Null when the dump can't say.
+function runsAt(e) {
+  const [s, t, m, c, n] = [e.start, e.end, e.mid, e.center, e.axis];
+  if (!s || !t) return null;
+  const chord = [t[0] - s[0], t[1] - s[1], t[2] - s[2]];
+  if (Math.hypot(...chord) > 1e-9)
+    return e.curve === "Line3D" || e.curve === "Arc3D" ? chord : null;
+  if (e.curve !== "Circle3D" || !m || !c || !n) return null;
+  const r = [m[0] - c[0], m[1] - c[1], m[2] - c[2]];
+  return [
+    n[1] * r[2] - n[2] * r[1],
+    n[2] * r[0] - n[0] * r[2],
+    n[0] * r[1] - n[1] * r[0],
+  ];
 }
 
 // Fusion's Offset Faces as the push/pull tool's Offset mode, on the same
@@ -646,7 +671,7 @@ export function copyStep(entry, bodies, report) {
 
 // A Fusion fillet's or chamfer's edge sets, one step each: a PurpleCAD
 // bevel has one size.  A fillet set needs a constant radius; a chamfer set an
-// equal distance (two distances, or a distance and an angle, are skipped).
+// equal distance, or a distance and an angle (two distances are skipped).
 export function bevelSteps(entry, bodies, toScene, report, chamfer = false) {
   const cut = shortOf(entry.inputs?.edgeSets, "edge sets");
   if (cut) {
@@ -660,12 +685,19 @@ export function bevelSteps(entry, bodies, toScene, report, chamfer = false) {
     return [];
   }
   const want = chamfer
-    ? "EqualDistanceChamferEdgeSet"
-    : "ConstantRadiusFilletEdgeSet";
+    ? ["EqualDistanceChamferEdgeSet", "DistanceAndAngleChamferEdgeSet"]
+    : ["ConstantRadiusFilletEdgeSet"];
   const steps = [];
   sets.forEach((set, i) => {
-    if (kind(set.type) !== want) {
+    if (!want.includes(kind(set.type))) {
       report.push(`${entry.name}: a ${kind(set.type)} is not imported yet`);
+      return;
+    }
+    const angled = angleOf(set);
+    if (angled?.skip) {
+      report.push(
+        `${entry.name}: edge set ${i + 1} not imported, because ${angled.skip}`,
+      );
       return;
     }
     const short = shortOf(set.edges, "edges and faces");
@@ -680,13 +712,55 @@ export function bevelSteps(entry, bodies, toScene, report, chamfer = false) {
       report.push(`${entry.name}: edge set ${i + 1} gave no edges`);
       return;
     }
+    // isFlipped puts the distance on the other face; the edges' directions
+    // turned round say the same thing to the chamfer.
+    const flip = (e) => ({ ...e, dir: e.dir.map((v) => -v) });
     steps.push({
       kind: chamfer ? "chamfer" : "fillet",
       name: sets.length > 1 ? `${entry.name} (${i + 1})` : entry.name,
       bodyName,
       size: chamfer ? set.distance.value : set.radius.value,
       ...sel,
+      ...(angled && {
+        angle: angled.angle,
+        edges: set.isFlipped ? sel.edges.map(flip) : sel.edges,
+      }),
     });
   });
   return steps;
+}
+
+// A distance-and-angle set's angle, or null when it builds as an equal
+// chamfer: at 45 degrees the distance goes both ways, as the chamfer tool
+// has it.  Any other angle depends on which face the distance is on, which
+// follows each edge's direction, so every pick must be an edge whose way
+// the dump gives.  And where Fusion's angle could be measured on a corner
+// that isn't square (a 110-degree one, once), the other face took d tan(a),
+// where the chamfer tool's angle, OCC's, makes the corner's triangle, so
+// such a set would come out a different chamfer and is left out instead.
+function angleOf(set) {
+  if (kind(set.type) !== "DistanceAndAngleChamferEdgeSet") return null;
+  const angle = set.angle?.value;
+  if (typeof angle !== "number")
+    return { skip: "the dump doesn't give its angle" };
+  if (Math.abs(angle - Math.PI / 4) < 1e-9) return null;
+  const picks = items(set.edges);
+  if (picks.some((e) => kind(e.type) !== "BRepEdge"))
+    return {
+      skip: "it chamfers a face's edges at an angle, and which side of each edge its distance goes is decided edge by edge",
+    };
+  if (picks.some((e) => !runsAt(e)))
+    return {
+      skip: "the dump doesn't say which way one of its edges runs, which decides the face its distance is measured on",
+    };
+  for (const e of picks) {
+    const [f, g] = e.faces ?? [];
+    if (f?.surface !== "Plane" || g?.surface !== "Plane") continue;
+    const cos = f.normal.reduce((t, v, k) => t + v * g.normal[k], 0);
+    if (Math.abs(cos) > 1e-6)
+      return {
+        skip: `an edge's faces meet at ${Number((180 - (Math.acos(cos) * 180) / Math.PI).toFixed(1))} degrees, not square, and there Fusion's angle makes another chamfer than PurpleCAD's`,
+      };
+  }
+  return { angle };
 }

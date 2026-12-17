@@ -175,6 +175,12 @@ struct EdgeFaceSpec {
     // names.  Resolved directly before any coordinate/normal matching, so a rim
     // chamfer survives a re-tessellation that moves every vertex.
     std::string name;
+    // Which way the edge runs at the pick's point b (a Fusion import's
+    // picks): an angle chamfer measures its distance on the face whose
+    // boundary runs that way, as Fusion does.  Absent, the reference face is
+    // arbitrary.
+    bool hasDir = false;
+    double dx = 0, dy = 0, dz = 0;
   };
   // Face normal + optional centroid (for face selection), plus an optional
   // persistent name (topological naming) that resolves the exact face directly

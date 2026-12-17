@@ -904,7 +904,19 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   length, so rounds meeting at a sharp corner come out mitred, as Fusion's
   do (`bevelThroughFace.test.js` checks the corner's volume to 1e-6).
   Straight edges between flat faces only, and a fillet's taken face must end
-  square to the edge; anything else is still refused.
+  square to the edge; anything else is still refused. A chamfer at an angle
+  goes the same way, `d` on its distance face and the corner triangle's third
+  side on the other: a TV signal generator's surround takes its 1.5 mm
+  underside whole at 30 degrees.
+- **A pick is rebuilt field by field before a bevel matches it**
+  (`EnrichSubGeo`, occ_modify.cc), so a new field on an edge or face pick has
+  to be copied there too, or it reaches `SelectSubGeoEdges` missing and
+  nothing says so. The angle chamfer's `dir` was dropped that way: the
+  import's chamfer measured its distance on whichever face came first, and
+  only a test of the two legs' lengths saw it. That direction names the
+  distance face -- the one whose boundary runs along it, as Fusion's does
+  (`fusionImport/README.md`) -- and the face-rim retry, which bevels a rim
+  equally, is skipped for an angle.
 - **A hook placed after a component's early `return null` blanks the whole
   app.** The chamfer dialog's bevel-limit `useMemo` went below its "tool
   closed" return; opening the tool added a hook, React threw, and six e2e
