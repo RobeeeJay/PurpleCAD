@@ -20,11 +20,6 @@ vi.mock("../../store", () => {
 import { createRequire } from "module";
 import { ensureOcc } from "../occ/init.js";
 import { pushPullFaces } from "../occClient.js";
-import { createRequire } from "module";
-
-const addon = createRequire(import.meta.url)(
-  "../../../native/occ-addon/build/Release/occ_addon.node",
-);
 
 const addon = createRequire(import.meta.url)(
   "../../../native/occ-addon/build/Release/occ_addon.node",
