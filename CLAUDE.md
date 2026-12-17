@@ -1788,7 +1788,11 @@ sources are picked) that reuses the creation UI.
   `bezierRoundContacts`, `bezierBezierContacts`, `bezierPieces`). It wasn't
   at first, and a Fusion spline crossing a line made a loop that ran the
   whole spline and crossed itself: its area came out as the DIFFERENCE of
-  the regions either side, which no profile matched. And a loop inside
+  the regions either side, which no profile matched. Two beziers drawn ALONG
+  each other (a spline drawn twice) divide only where one ends on the other:
+  halving them took every piece's end for a crossing, each copy came out as
+  288 pieces, and a Fusion bookmark went past the 2500-segment limit
+  (`searchLoops`) and lost every region. And a loop inside
   another is its HOLE only when strictly inside, or when it meets the outline
   at ONE place and shares no edge with it (a disc sitting on an arc leaves
   the rest one piece, pinched there, which is Fusion's profile): the parts

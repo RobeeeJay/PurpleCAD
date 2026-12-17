@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
 import { polyArea } from "../sceneObjects/polygonUtil.js";
+import { bezierBezierContacts } from "../sceneObjects/loopIntersect.js";
 
 // A curve that ENDS on another, or crosses an arc, divides it there.  Lines
 // crossing lines and circles always did; a line ending on a circle, an arc
@@ -234,6 +235,35 @@ describe("curves that end on or cross other curves", () => {
       { type: "line", x1: 0, y1: 0, x2: 0, y2: 0.75 },
     ];
     expectRegion(shapes, archArea / 2);
+  });
+
+  // A spline drawn twice meets its copy everywhere, and the halving that
+  // finds crossings took the end of every piece for one: each copy came out
+  // as 288 pieces, and a Fusion bookmark with 19 doubled beziers went past
+  // the region finder's segment limit and had no regions at all.
+  it("a bezier drawn twice does not divide its copy", () => {
+    const c = bezierBezierContacts(arch(0), arch(0), 1e-4);
+    expect(
+      c.a.length + c.b.length,
+      `${c.a.length} cuts, the first at ${c.a.slice(0, 4).map((p) => p.t.toFixed(4))}`,
+    ).toBe(0);
+  });
+
+  it("a bezier drawn over half of another divides it only where the half ends", () => {
+    // The arch's left half (de Casteljau at t = 0.5) ends on its top.
+    const half = {
+      type: "bezier",
+      p0: { x: -0.6, y: 0 },
+      p1: { x: -0.6, y: 0.5 },
+      p2: { x: -0.3, y: 0.75 },
+      p3: { x: 0, y: 0.75 },
+    };
+    const c = bezierBezierContacts(arch(0), half, 1e-4);
+    expect(
+      c.a.map((p) => p.t.toFixed(6)),
+      `the half cut ${c.b.length} times, the first at ${c.b.slice(0, 4).map((p) => p.t.toFixed(4))}`,
+    ).toEqual(["0.500000"]);
+    expect(c.b).toEqual([]);
   });
 
   it("a circle touching an arc divides the arc where they touch", () => {

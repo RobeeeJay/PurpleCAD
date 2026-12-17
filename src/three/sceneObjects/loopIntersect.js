@@ -328,6 +328,18 @@ function chordsCross(qa, qb) {
   return [Math.min(1, Math.max(0, u)), Math.min(1, Math.max(0, v))];
 }
 
+// Whether two beziers run along each other: three of nine points spread
+// along one lie on the other.  A tangent touch puts one there, not three.
+function alongEachOther(a, b, eps) {
+  const on = (p, q) => {
+    let k = 0;
+    for (let i = 0; i <= 8; i++)
+      if (nearestOnBezier(q, bezierAt(p, i / 8)).d <= eps) k++;
+    return k;
+  };
+  return on(a, b) >= 3 || on(b, a) >= 3;
+}
+
 // Where two beziers divide each other: crossings, found by halving the
 // curves where their control boxes overlap until both pieces are flat, then
 // refined by Newton on the whole curves; and where one ends partway along the
@@ -375,6 +387,13 @@ export function bezierBezierContacts(a, b, eps) {
       );
     }
   }
+  // Two curves drawn along each other -- a spline drawn twice -- meet
+  // everywhere, and the halving took every piece's end for a crossing: each
+  // copy of a doubled bezier came out as 288 pieces, and a sketch with 19 of
+  // them went past the region finder's segment limit and had no regions at
+  // all.  Along each other they divide only where one ends on the other.
+  if ((found.length > 2 || budget < 0) && alongEachOther(a, b, eps))
+    found.length = 0;
   for (let [ta, tb] of found) {
     for (let k = 0; k < 8; k++) {
       const pa = bezierAt(a, ta),
