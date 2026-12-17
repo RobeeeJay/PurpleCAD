@@ -723,6 +723,9 @@ export function bevelSteps(entry, bodies, toScene, report, chamfer = false) {
       kind: chamfer ? "chamfer" : "fillet",
       name: sets.length > 1 ? `${entry.name} (${i + 1})` : entry.name,
       bodyName,
+      // Every body the bevel ran on: one Fusion fillet can round faces of
+      // several (fusionImport/execute.js#bevelParts).
+      bodyNames: items(entry.entity.bodies).map((b) => b.name),
       size: chamfer
         ? (set.distance ?? set.distanceOne).value
         : set.radius.value,

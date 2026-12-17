@@ -119,7 +119,7 @@ function resolveCutTargets(items, profile, sourceItemId, excludeIds = []) {
 // World-space bounding box of a body as drawn (mesh x T*R*S), or of an extrude
 // prism from its profile and depth.  Null when neither is known -- the caller
 // then leaves the body to the exact test.
-function worldBox(item) {
+export function worldBox(item) {
   const box = new THREE.Box3();
   const m = new THREE.Matrix4().compose(
     new THREE.Vector3(

@@ -672,8 +672,8 @@ export function stepIO(step) {
     case "fillet":
     case "chamfer":
       return {
-        reads: bodies([step.bodyName]),
-        writes: bodies([step.bodyName]),
+        reads: bodies(step.bodyNames ?? [step.bodyName]),
+        writes: bodies(step.bodyNames ?? [step.bodyName]),
       };
   }
   throw new Error(`no reads and writes for a ${step.kind} step`);

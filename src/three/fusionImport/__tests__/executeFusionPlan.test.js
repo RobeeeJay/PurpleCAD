@@ -991,6 +991,50 @@ describe("executeFusionPlan", () => {
     expect(v.Right).toBeCloseTo(1.4, 9);
   }, 60000);
 
+  // One Fusion fillet can round edges of several bodies.  Run on the first
+  // body alone, the second's edges weren't on it and stayed sharp.
+  it("fillets the edges of two bodies in one Fusion fillet, each on its own body", async () => {
+    useStore.getState().newDocument();
+    const edge = (x) => ({
+      type: "adsk::fusion::BRepEdge",
+      curve: "Line3D",
+      start: [x, 1, 0],
+      end: [x, 1, 0.5],
+    });
+    const fillet = {
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: {
+          items: ["Left", "Right"].map((name) => ({
+            type: "adsk::fusion::BRepBody",
+            name,
+          })),
+        },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+              radius: { expression: "2 mm", value: 0.2 },
+              edges: { items: [edge(1), edge(4)] },
+            },
+          ],
+        },
+      },
+    };
+    // A 2 mm round off a 5 mm edge takes (r^2 - pi r^2 / 4) * 5 mm.
+    const round = (0.04 - Math.PI * 0.01) * 0.5;
+    const result = await executeFusionPlan(
+      planFromProbe(twoBlocksProbe([fillet], [0.5 - round, 1 - round])),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const v = blockVolumes();
+    expect(v.Left, JSON.stringify(v)).toBeCloseTo(0.5 - round, 9);
+    expect(v.Right, JSON.stringify(v)).toBeCloseTo(1 - round, 9);
+  }, 60000);
+
   // Fusion text is a box: a corner, an angle and a size.  It comes across as
   // text laid on a dashed line, its ink centred in Fusion's box, and an
   // extrude of the text object takes every letter, counters left open.  The

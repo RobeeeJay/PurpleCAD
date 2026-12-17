@@ -11,6 +11,7 @@ import { buildExtrudeDef } from "../cameraControls/extrude.js";
 import {
   runCutExtrudes,
   runExtrudeUnion,
+  worldBox,
 } from "../cameraControls/extrudeBoolean.js";
 import { resolveItemDepth } from "../geometryParams.js";
 import { MOVED_AND_TURNED } from "../../store/uiToolReset.js";
@@ -365,6 +366,43 @@ async function addExtrude(
     }
   }
   await waitForSettled();
+}
+
+// A bevel Fusion ran on several bodies at once, as one bevel per body: each
+// pick goes to the body whose bounds hold it.  A drum stick holder rounds a
+// face of the holder and the same face of its copy in one fillet, and on the
+// holder alone the copy's face was nowhere to be found.  When a pick is in no
+// body's bounds, or in several, the whole bevel goes to the first body, as
+// it always did.
+function bevelParts(step, bodies) {
+  const first = bodies.get(step.bodyName);
+  const ids = [
+    ...new Set((step.bodyNames ?? []).map((n) => bodies.get(n))),
+  ].filter((id) => id != null);
+  if (ids.length < 2) return [[first, step]];
+  const items = useStore.getState().items;
+  const boxes = ids.map((id) =>
+    worldBox(items.find((i) => i.id === id))?.expandByScalar(1e-3),
+  );
+  const owner = (points) => {
+    const holds = ids.filter((_, k) =>
+      points.every((p) => boxes[k]?.containsPoint(new THREE.Vector3(...p))),
+    );
+    return holds.length === 1 ? holds[0] : null;
+  };
+  const edgeOwners = step.edges.map((e) => owner([e.a, e.b]));
+  const faceOwners = step.faces.map((f) => owner([f.point]));
+  if ([...edgeOwners, ...faceOwners].includes(null)) return [[first, step]];
+  return ids
+    .map((id) => [
+      id,
+      {
+        ...step,
+        edges: step.edges.filter((_, k) => edgeOwners[k] === id),
+        faces: step.faces.filter((_, k) => faceOwners[k] === id),
+      },
+    ])
+    .filter(([, part]) => part.edges.length || part.faces.length);
 }
 
 // Which prisms of a join go into which body.  A join that Fusion says leaves
@@ -771,10 +809,11 @@ export async function executeFusionPlan(plan) {
         await addPushPull(step, id);
         built.push({ step: step.name, id });
       } else if (step.kind === "fillet" || step.kind === "chamfer") {
-        const id = bodies.get(step.bodyName);
-        const note = await addBevel(step, id);
-        if (note) notes.push(note);
-        built.push({ step: step.name, id });
+        for (const [id, part] of bevelParts(step, bodies)) {
+          const note = await addBevel(part, id);
+          if (note) notes.push(note);
+          built.push({ step: step.name, id });
+        }
       }
     } catch (err) {
       // Some failures name their step and some don't.
