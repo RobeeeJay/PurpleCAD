@@ -1206,11 +1206,9 @@ describe("executeFusionPlan", () => {
   });
 
   // The block's top front edge chamfered by a Fusion two-distance set, `one`
-  // and `two` mm.  No sample dump has such a set, so the face each distance
-  // goes on is the distance-and-angle set's rule carried over: the first on
-  // the face whose boundary runs with the edge (the top here), unless the set
-  // is flipped.  These tests pin what the import does, not what Fusion was
-  // seen to do.
+  // and `two` mm.  The first goes on the face whose boundary runs with the
+  // edge (the top here), unless the set is flipped: measured in Fusion on a
+  // design made for it, as fusionImport/README.md describes.
   const twoDistanceChamfer = (one, two, isFlipped = false, edges = null) => {
     const probe = angledChamfer(60, isFlipped, edges);
     const chamfer = probe.timeline.find((e) => e.name === "Chamfer1");
@@ -1268,6 +1266,51 @@ describe("executeFusionPlan", () => {
     expect(top, "across the top").toBeCloseTo(1, 6);
     expect(front, "down the front").toBeCloseTo(5, 6);
     expect(volume, "volume").toBeCloseTo(1000 - (20 * 5) / 2, 4);
+  }, 60000);
+
+  // Along the bottom, running the same way, the face that runs with the edge
+  // is the front: Fusion put 1 mm up the front and 2 mm across the bottom
+  // there, so it is the edge's direction that decides, not which face is on
+  // top.
+  it("puts the first distance up the front on the bottom front edge", async () => {
+    useStore.getState().newDocument();
+    const plane = (normal, point) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      normal,
+      point,
+    });
+    const probe = twoDistanceChamfer(1, 2, false, [
+      {
+        type: "adsk::fusion::BRepEdge",
+        curve: "Line3D",
+        start: [0, 0, 0],
+        end: [2, 0, 0],
+        mid: [1, 0, 0],
+        length: 2,
+        faces: [
+          plane([0, -1, 0], [1, 0, 0.25]),
+          plane([0, 0, -1], [1, 0.5, 0]),
+        ],
+      },
+    ]);
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const block = useStore
+      .getState()
+      .items.filter((i) => i.name === "Block" && i.visible !== false)
+      .at(-1);
+    const pts = [];
+    measure(block, (p) => (pts.push(p), p));
+    const near = (a, b) => Math.abs(a - b) < 1e-6;
+    const bottom = Math.min(
+      ...pts.filter((p) => near(p[2], 0)).map((p) => p[1]),
+    );
+    const front = Math.min(
+      ...pts.filter((p) => near(p[1], 0)).map((p) => p[2]),
+    );
+    expect(front, "up the front").toBeCloseTo(1, 6);
+    expect(bottom, "across the bottom").toBeCloseTo(2, 6);
   }, 60000);
 
   // Equal distances are the chamfer tool's own equal chamfer.

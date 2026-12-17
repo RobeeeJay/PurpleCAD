@@ -747,8 +747,8 @@ export function bevelSteps(entry, bodies, toScene, report, chamfer = false) {
 // edge's direction, so every pick must be an edge whose way the dump gives.
 // An angle builds by Fusion's rule, `fusionAngle` in the chamfer op: the
 // angle where it fits, and d and d tan(a) where it doesn't.  The first of two
-// distances goes on the face a distance-and-angle set's distance would: no
-// sample dump has a two-distance set, so that is inferred, not measured.
+// distances goes on the face a distance-and-angle set's distance would, as
+// measured on a design built for it (fusionImport/README.md).
 function sideOf(set) {
   let side;
   if (kind(set.type) === "DistanceAndAngleChamferEdgeSet") {
