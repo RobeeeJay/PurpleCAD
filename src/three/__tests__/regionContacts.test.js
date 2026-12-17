@@ -135,6 +135,107 @@ describe("curves that end on or cross other curves", () => {
     expectRegion(shapes, archArea);
   });
 
+  // Beziers are divided where things cross them or end on them, as lines and
+  // arcs are.  They weren't: a Fusion spline crossing a line made a loop that
+  // ran the whole spline and crossed itself, its area the DIFFERENCE of the
+  // regions either side of the crossing.  The expected areas below come from
+  // integrals over the arch, not from any region: its x(t) rises steadily,
+  // so a height at x is found by bisection.
+  const archY = (x, x0 = 0, a = 0.6, h = 1) => {
+    let lo = 0,
+      hi = 1;
+    for (let k = 0; k < 60; k++) {
+      const t = (lo + hi) / 2;
+      const mt = 1 - t;
+      const xt =
+        x0 -
+        a * mt * mt * mt -
+        3 * a * mt * mt * t +
+        3 * a * mt * t * t +
+        a * t * t * t;
+      if (xt < x) lo = t;
+      else hi = t;
+    }
+    const t = (lo + hi) / 2;
+    return 3 * h * t * (1 - t);
+  };
+  // The area under min(f, g) between x0 and x1, by the midpoint rule.
+  const integrate = (f, x0, x1, n = 20000) => {
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += f(x0 + ((i + 0.5) * (x1 - x0)) / n);
+    return (sum * (x1 - x0)) / n;
+  };
+
+  it("a line crossing a bezier divides both", () => {
+    // The arch on a base line, cut across at y = 0.5.  Above the cut is a
+    // cap: with s = t(1 - t), y = 3s and x' = 7.2s, so its area is
+    // 7.2 * [s^2 - s/6 dt] between the two t where 3s = 0.5.
+    const shapes = [
+      { type: "line", x1: -2, y1: 0, x2: 2, y2: 0 },
+      arch(0),
+      { type: "line", x1: -2, y1: 0.5, x2: 2, y2: 0.5 },
+    ];
+    const S1 = (t) => t ** 2 / 2 - t ** 3 / 3;
+    const S2 = (t) => t ** 3 / 3 - t ** 4 / 2 + t ** 5 / 5;
+    const [t1, t2] = [-1, 1].map((k) => (1 + k * Math.sqrt(1 / 3)) / 2);
+    const cap = 7.2 * (3 * (S2(t2) - S2(t1)) - 0.5 * (S1(t2) - S1(t1)));
+    expectRegion(shapes, cap);
+    expectRegion(shapes, archArea - cap);
+  });
+
+  it("a circle crossing a bezier divides both", () => {
+    // A disc of radius 0.2 on the arch's top: the part under the arch, and
+    // the part above it, are regions of their own.
+    const r = 0.2;
+    const cy = 0.75;
+    const shapes = [
+      { type: "line", x1: -2, y1: 0, x2: 2, y2: 0 },
+      arch(0),
+      { type: "circle", cx: 0, cy, r },
+    ];
+    const under = integrate(
+      (x) => {
+        const w = Math.sqrt(Math.max(0, r * r - x * x));
+        return Math.max(0, Math.min(cy + w, archY(x)) - (cy - w));
+      },
+      -r,
+      r,
+    );
+    expectRegion(shapes, under);
+    expectRegion(shapes, Math.PI * r * r - under);
+    expectRegion(shapes, archArea - under);
+  });
+
+  it("two beziers crossing divide each other", () => {
+    // Two arches on one base line, the second 0.5 to the right: the lens
+    // they share is under both.
+    const shifted = {
+      ...arch(0),
+      p0: { x: -0.1, y: 0 },
+      p1: { x: -0.1, y: 1 },
+      p2: { x: 1.1, y: 1 },
+      p3: { x: 1.1, y: 0 },
+    };
+    const shapes = [
+      { type: "line", x1: -2, y1: 0, x2: 2, y2: 0 },
+      arch(0),
+      shifted,
+    ];
+    const lens = integrate((x) => Math.min(archY(x), archY(x, 0.5)), -0.1, 0.6);
+    expectRegion(shapes, lens);
+    expectRegion(shapes, archArea - lens);
+  });
+
+  it("a line ending partway along a bezier divides the bezier", () => {
+    // A post from the base up to the arch's top halves the arch.
+    const shapes = [
+      { type: "line", x1: -2, y1: 0, x2: 2, y2: 0 },
+      arch(0),
+      { type: "line", x1: 0, y1: 0, x2: 0, y2: 0.75 },
+    ];
+    expectRegion(shapes, archArea / 2);
+  });
+
   it("a circle touching an arc divides the arc where they touch", () => {
     // A band between arcs of radius 0.8 and 1.2, closed at both ends, with a
     // disc of radius 0.2 touching both arcs at 36 degrees: the band divides

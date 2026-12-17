@@ -104,7 +104,7 @@ export function roundOnRound(a, b, eps) {
 // arc, which then divides there: a line at `t` (a T, as in lineEndsOnLine), a
 // round at `angle`.  A Fusion spline imports as beziers whose ends sit on a
 // circle's rim (the label cog's lobes), and undivided the circle closed no
-// loop with them.  The bezier itself is never divided.
+// loop with them.  Where a bezier is divided: bezierLineContacts and below.
 export function bezierEndsOn(bezier, target, eps) {
   const out = [];
   const ends = [bezier.p0, bezier.p3];
@@ -126,6 +126,300 @@ export function bezierEndsOn(bezier, target, eps) {
     out.push({ t, x: target.x1 + t * dx, y: target.y1 + t * dy });
   }
   return out;
+}
+
+// ── Beziers ───────────────────────────────────────────────────────────────
+// A bezier is divided where a line, circle, arc or another bezier crosses it
+// and where one of those ENDS partway along it, as lines and arcs are.  It
+// wasn't, and a Fusion spline crossing a line made no region with it: the
+// loop ran the whole bezier and crossed itself (a router cover's outline came
+// out as the difference of the two regions either side of the crossing).
+
+export function bezierAt(b, t) {
+  const mt = 1 - t;
+  const [k0, k1, k2, k3] = [
+    mt * mt * mt,
+    3 * mt * mt * t,
+    3 * mt * t * t,
+    t * t * t,
+  ];
+  return {
+    x: k0 * b.p0.x + k1 * b.p1.x + k2 * b.p2.x + k3 * b.p3.x,
+    y: k0 * b.p0.y + k1 * b.p1.y + k2 * b.p2.y + k3 * b.p3.y,
+  };
+}
+
+function bezierTangent(b, t) {
+  const mt = 1 - t;
+  const [k0, k1, k2] = [3 * mt * mt, 6 * mt * t, 3 * t * t];
+  return {
+    x: k0 * (b.p1.x - b.p0.x) + k1 * (b.p2.x - b.p1.x) + k2 * (b.p3.x - b.p2.x),
+    y: k0 * (b.p1.y - b.p0.y) + k1 * (b.p2.y - b.p1.y) + k2 * (b.p3.y - b.p2.y),
+  };
+}
+
+const lerp = (p, q, t) => ({
+  x: p.x + (q.x - p.x) * t,
+  y: p.y + (q.y - p.y) * t,
+});
+
+// de Casteljau: the two cubics either side of `t`.
+function splitBezier(b, t) {
+  const a = lerp(b.p0, b.p1, t),
+    m = lerp(b.p1, b.p2, t),
+    c = lerp(b.p2, b.p3, t);
+  const d = lerp(a, m, t),
+    e = lerp(m, c, t);
+  const f = lerp(d, e, t);
+  return [
+    { type: "bezier", p0: b.p0, p1: a, p2: d, p3: f },
+    { type: "bezier", p0: f, p1: e, p2: c, p3: b.p3 },
+  ];
+}
+
+// The control points' box: the curve lies inside it.
+function bezierBox(b) {
+  const xs = [b.p0.x, b.p1.x, b.p2.x, b.p3.x];
+  const ys = [b.p0.y, b.p1.y, b.p2.y, b.p3.y];
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+const boxesMeet = (a, b, eps) =>
+  a[0] <= b[2] + eps &&
+  b[0] <= a[2] + eps &&
+  a[1] <= b[3] + eps &&
+  b[1] <= a[3] + eps;
+
+// The parameters where f(B(t)) changes sign, bisected to the last bit.  A
+// cubic crosses a line at most 3 times and a circle 6, so 64 samples miss a
+// crossing only where two lie within 1/64 of each other -- a near-touch.
+function rootsAlong(b, f, n = 64) {
+  const out = [];
+  let t0 = 0;
+  let f0 = f(bezierAt(b, 0));
+  for (let i = 1; i <= n; i++) {
+    const t1 = i / n;
+    const f1 = f(bezierAt(b, t1));
+    if (f1 === 0) out.push(t1);
+    else if (f0 * f1 < 0) {
+      let [lo, hi, flo] = [t0, t1, f0];
+      for (let k = 0; k < 60 && hi - lo > 1e-15; k++) {
+        const mid = (lo + hi) / 2;
+        const fm = f(bezierAt(b, mid));
+        if (fm * flo <= 0) hi = mid;
+        else [lo, flo] = [mid, fm];
+      }
+      out.push((lo + hi) / 2);
+    }
+    [t0, f0] = [t1, f1];
+  }
+  return out;
+}
+
+// The parameter of the point on `b` nearest `p`, and how far it is.
+function nearestOnBezier(b, p) {
+  const d2 = (t) => {
+    const q = bezierAt(b, t);
+    return (q.x - p.x) ** 2 + (q.y - p.y) ** 2;
+  };
+  const n = 64;
+  let best = 0;
+  for (let i = 1; i <= n; i++) if (d2(i / n) < d2(best / n)) best = i;
+  let lo = Math.max(0, (best - 1) / n),
+    hi = Math.min(1, (best + 1) / n);
+  for (let k = 0; k < 80; k++) {
+    const m1 = lo + (hi - lo) / 3,
+      m2 = hi - (hi - lo) / 3;
+    if (d2(m1) <= d2(m2)) hi = m2;
+    else lo = m1;
+  }
+  const t = (lo + hi) / 2;
+  return { t, d: Math.sqrt(d2(t)) };
+}
+
+// Where another curve's ends lie partway along a bezier.  An end outside
+// its control box can't be on it, and one on its own end divides nothing --
+// the next bezier along a spline's chain starts there.
+const endsOnBezier = (b, ends, eps) => {
+  const [x0, y0, x1, y1] = bezierBox(b);
+  const at = (q, p) => Math.hypot(q.x - p.x, q.y - p.y) <= eps;
+  return ends.flatMap((q) => {
+    if (q.x < x0 - eps || q.x > x1 + eps || q.y < y0 - eps || q.y > y1 + eps)
+      return [];
+    if (at(q, b.p0) || at(q, b.p3)) return [];
+    const n = nearestOnBezier(b, q);
+    return n.d <= eps ? [{ t: n.t, x: q.x, y: q.y }] : [];
+  });
+};
+
+// Where a bezier and a line divide each other: crossings divide both, and a
+// line ending partway along the bezier divides the bezier.  (The bezier's own
+// ends on the line are bezierEndsOn's.)
+export function bezierLineContacts(b, line, eps) {
+  const out = { bezier: [], line: [] };
+  const dx = line.x2 - line.x1,
+    dy = line.y2 - line.y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-12) return out;
+  const box = [
+    Math.min(line.x1, line.x2),
+    Math.min(line.y1, line.y2),
+    Math.max(line.x1, line.x2),
+    Math.max(line.y1, line.y2),
+  ];
+  if (!boxesMeet(bezierBox(b), box, eps)) return out;
+  const side = (p) => ((p.x - line.x1) * dy - (p.y - line.y1) * dx) / len;
+  for (const t of rootsAlong(b, side)) {
+    const p = bezierAt(b, t);
+    const u = ((p.x - line.x1) * dx + (p.y - line.y1) * dy) / (len * len);
+    if (u * len < -eps || (1 - u) * len < -eps) continue;
+    out.bezier.push({ t, x: p.x, y: p.y });
+    out.line.push({ t: u, x: p.x, y: p.y });
+  }
+  out.bezier.push(
+    ...endsOnBezier(
+      b,
+      [
+        { x: line.x1, y: line.y1 },
+        { x: line.x2, y: line.y2 },
+      ],
+      eps,
+    ),
+  );
+  return out;
+}
+
+// The same for a circle or arc: crossings divide both, an arc ending partway
+// along the bezier divides the bezier.
+export function bezierRoundContacts(b, round, eps) {
+  const out = { bezier: [], round: [] };
+  const r = round.r + eps;
+  const box = [round.cx - r, round.cy - r, round.cx + r, round.cy + r];
+  if (!boxesMeet(bezierBox(b), box, 0)) return out;
+  const dist = (p) => Math.hypot(p.x - round.cx, p.y - round.cy) - round.r;
+  for (const t of rootsAlong(b, dist)) {
+    const p = bezierAt(b, t);
+    const angle = angleOn(round, p.x, p.y, eps);
+    if (angle == null) continue;
+    out.bezier.push({ t, x: p.x, y: p.y });
+    out.round.push({ angle, x: p.x, y: p.y });
+  }
+  out.bezier.push(...endsOnBezier(b, arcEnds(round), eps));
+  return out;
+}
+
+// Where the chords of two flat pieces cross, as parameters along each, ends
+// included: a crossing at a piece's end is found from both sides, and the
+// duplicates are one point once cut (bezierPieces).
+function chordsCross(qa, qb) {
+  const dx1 = qa.p3.x - qa.p0.x,
+    dy1 = qa.p3.y - qa.p0.y;
+  const dx2 = qb.p3.x - qb.p0.x,
+    dy2 = qb.p3.y - qb.p0.y;
+  const denom = dx1 * dy2 - dy1 * dx2;
+  if (Math.abs(denom) <= 1e-12 * Math.hypot(dx1, dy1) * Math.hypot(dx2, dy2))
+    return null;
+  const gx = qb.p0.x - qa.p0.x,
+    gy = qb.p0.y - qa.p0.y;
+  const u = (gx * dy2 - gy * dx2) / denom;
+  const v = (gx * dy1 - gy * dx1) / denom;
+  const slack = 1e-9;
+  if (u < -slack || u > 1 + slack || v < -slack || v > 1 + slack) return null;
+  return [Math.min(1, Math.max(0, u)), Math.min(1, Math.max(0, v))];
+}
+
+// Where two beziers divide each other: crossings, found by halving the
+// curves where their control boxes overlap until both pieces are flat, then
+// refined by Newton on the whole curves; and where one ends partway along the
+// other.  `a` and `b` are lists of parameters on each.
+export function bezierBezierContacts(a, b, eps) {
+  const out = { a: [], b: [] };
+  if (!boxesMeet(bezierBox(a), bezierBox(b), eps)) return out;
+  const flat = (q) => {
+    const cx = q.p3.x - q.p0.x,
+      cy = q.p3.y - q.p0.y;
+    const cl = Math.hypot(cx, cy);
+    const off = (p) =>
+      cl < 1e-15
+        ? Math.hypot(p.x - q.p0.x, p.y - q.p0.y)
+        : Math.abs((p.x - q.p0.x) * cy - (p.y - q.p0.y) * cx) / cl;
+    return Math.max(off(q.p1), off(q.p2)) < eps * 1e-2;
+  };
+  const found = [];
+  // Overlapping curves (one drawn over another) overlap everywhere; the
+  // budget stops the halving rather than let it run away.
+  let budget = 4000;
+  const stack = [[a, 0, 1, b, 0, 1, 0]];
+  while (stack.length && budget-- > 0) {
+    const [qa, a0, a1, qb, b0, b1, depth] = stack.pop();
+    if (!boxesMeet(bezierBox(qa), bezierBox(qb), eps * 1e-2)) continue;
+    if ((flat(qa) && flat(qb)) || depth > 48) {
+      const hit = chordsCross(qa, qb);
+      if (hit) found.push([a0 + hit[0] * (a1 - a0), b0 + hit[1] * (b1 - b0)]);
+      continue;
+    }
+    const splitA = !flat(qa) && (flat(qb) || a1 - a0 >= b1 - b0);
+    if (splitA) {
+      const [l, r] = splitBezier(qa, 0.5);
+      const m = (a0 + a1) / 2;
+      stack.push(
+        [l, a0, m, qb, b0, b1, depth + 1],
+        [r, m, a1, qb, b0, b1, depth + 1],
+      );
+    } else {
+      const [l, r] = splitBezier(qb, 0.5);
+      const m = (b0 + b1) / 2;
+      stack.push(
+        [qa, a0, a1, l, b0, m, depth + 1],
+        [qa, a0, a1, r, m, b1, depth + 1],
+      );
+    }
+  }
+  for (let [ta, tb] of found) {
+    for (let k = 0; k < 8; k++) {
+      const pa = bezierAt(a, ta),
+        pb = bezierAt(b, tb);
+      const da = bezierTangent(a, ta),
+        db = bezierTangent(b, tb);
+      const det = -da.x * db.y + da.y * db.x;
+      if (Math.abs(det) < 1e-18) break;
+      const fx = pa.x - pb.x,
+        fy = pa.y - pb.y;
+      ta = Math.min(1, Math.max(0, ta - (-db.y * fx + db.x * fy) / det));
+      tb = Math.min(1, Math.max(0, tb - (-da.y * fx + da.x * fy) / det));
+    }
+    const p = bezierAt(a, ta);
+    out.a.push({ t: ta, x: p.x, y: p.y });
+    out.b.push({ t: tb, x: p.x, y: p.y });
+  }
+  out.a.push(...endsOnBezier(a, [b.p0, b.p3], eps));
+  out.b.push(...endsOnBezier(b, [a.p0, a.p3], eps));
+  return out;
+}
+
+// A bezier cut at the given points ({t, x, y}), as exact cubics.  Points
+// within `eps` of its ends or of each other are one point, as nodes are.
+export function bezierPieces(b, pts, eps) {
+  const kept = [];
+  for (const p of [...pts].sort((u, v) => u.t - v.t)) {
+    const at = bezierAt(b, p.t);
+    const near = (q) => Math.hypot(at.x - q.x, at.y - q.y) <= eps;
+    if (near(b.p0) || near(b.p3)) continue;
+    if (kept.length && near(bezierAt(b, kept[kept.length - 1]))) continue;
+    if (p.t <= 0 || p.t >= 1) continue;
+    kept.push(p.t);
+  }
+  const pieces = [];
+  let rest = b;
+  let from = 0;
+  for (const t of kept) {
+    const [left, right] = splitBezier(rest, (t - from) / (1 - from));
+    pieces.push(left);
+    rest = right;
+    from = t;
+  }
+  pieces.push(rest);
+  return pieces;
 }
 
 export function uniqueSortedNums(arr, eps) {

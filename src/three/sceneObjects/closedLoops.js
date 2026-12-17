@@ -13,6 +13,10 @@ import {
   lineRoundContacts,
   roundOnRound,
   bezierEndsOn,
+  bezierLineContacts,
+  bezierRoundContacts,
+  bezierBezierContacts,
+  bezierPieces,
   arcSegsN,
   arcSweepParam,
 } from "./loopIntersect.js";
@@ -169,14 +173,24 @@ function searchLoops(shapes, curveSegments, precision) {
     tPts.push(...c.tees);
   };
   const bezierMeets = (bi, ti) => {
+    const bezier = expandedEntries[bi].shape;
     const target = expandedEntries[ti].shape;
-    for (const p of bezierEndsOn(expandedEntries[bi].shape, target, EPS)) {
+    for (const p of bezierEndsOn(bezier, target, EPS)) {
       if (target.type === "line") {
         splitPts[ti].push({ value: p.t, x: p.x, y: p.y });
         tPts.push(p);
       } else
         splitPts[ti].push({ value: p.angle, x: p.x, y: p.y, isAngle: true });
     }
+    const c =
+      target.type === "line"
+        ? bezierLineContacts(bezier, target, EPS)
+        : bezierRoundContacts(bezier, target, EPS);
+    for (const p of c.bezier) splitPts[bi].push({ value: p.t, x: p.x, y: p.y });
+    for (const p of c.line ?? [])
+      splitPts[ti].push({ value: p.t, x: p.x, y: p.y });
+    for (const p of c.round ?? [])
+      splitPts[ti].push({ value: p.angle, x: p.x, y: p.y, isAngle: true });
   };
   const dividesAtEnds = (s) => s.type === "line" || isRound(s);
   const roundMeetsRound = (ai, bi) => {
@@ -220,6 +234,10 @@ function searchLoops(shapes, curveSegments, precision) {
         bezierMeets(i, j);
       } else if (dividesAtEnds(si) && sj.type === "bezier") {
         bezierMeets(j, i);
+      } else if (si.type === "bezier" && sj.type === "bezier") {
+        const c = bezierBezierContacts(si, sj, EPS);
+        for (const p of c.a) splitPts[i].push({ value: p.t, x: p.x, y: p.y });
+        for (const p of c.b) splitPts[j].push({ value: p.t, x: p.x, y: p.y });
       }
     }
   }
@@ -317,6 +335,10 @@ function searchLoops(shapes, curveSegments, precision) {
           },
           origIdx,
         });
+    } else if (shape.type === "bezier") {
+      const cuts = pts.map((p) => ({ t: p.value }));
+      for (const piece of bezierPieces(shape, cuts, EPS))
+        subEntries.push({ shape: piece, origIdx });
     } else {
       subEntries.push({ shape, origIdx });
     }

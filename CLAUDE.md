@@ -1783,12 +1783,18 @@ sources are picked) that reuses the creation UI.
   match then extruded the hole as a disc instead. A BEZIER ending on a
   line, circle or arc divides it too (`bezierEndsOn`): a Fusion spline
   imports as beziers, and the label cog's end on circles' rims, so its lobes
-  had no region. A bezier is never divided itself -- a curve ending or
-  crossing partway along one still makes no region. And a loop inside
-  another is its HOLE only when strictly inside: the parts either side of
-  such a line touch the outline they tile, and as holes they left the outer
-  loop a region of no area that OCC built into a broken prism -- fused with
-  the parts, it lost the strip from the extrude. Splitting at T-junctions also
+  had no region. A bezier is divided too, where anything crosses it or ends
+  partway along it, into exact cubics (`bezierLineContacts`,
+  `bezierRoundContacts`, `bezierBezierContacts`, `bezierPieces`). It wasn't
+  at first, and a Fusion spline crossing a line made a loop that ran the
+  whole spline and crossed itself: its area came out as the DIFFERENCE of
+  the regions either side, which no profile matched. And a loop inside
+  another is its HOLE only when strictly inside, or when it meets the outline
+  at ONE place and shares no edge with it (a disc sitting on an arc leaves
+  the rest one piece, pinched there, which is Fusion's profile): the parts
+  either side of such a line touch the outline they tile, and as holes they
+  left the outer loop a region of no area that OCC built into a broken prism
+  -- fused with the parts, it lost the strip from the extrude. Splitting at T-junctions also
   makes a construction leg laid ALONG a side (the project box's screw-hole
   legs) duplicate the piece of side it covers; duplicate straight pieces
   between the same two nodes are dropped, keeping the earlier shape's, or the
