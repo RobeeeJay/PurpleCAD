@@ -154,6 +154,23 @@ describe("curves that end on or cross other curves", () => {
     expectRegion(shapes, 0.4 * (Math.PI - t) - 0.02 * Math.PI);
   });
 
+  it("a disc touching the outline at one point is a hole in it", () => {
+    // The same band with a disc of radius 0.1 touching only the outer arc:
+    // what is left of the band is one piece, pinched where they touch, and
+    // that is Fusion's profile.  A child touching its parent's outline was
+    // never a hole -- right for pieces that tile it (they share edges, or
+    // touch at two places and cut the rest in two), wrong for this.
+    const t = (36 * Math.PI) / 180;
+    const shapes = [
+      { type: "arc", cx: 0, cy: 0, r: 0.8, startAngle: 0, endAngle: Math.PI },
+      { type: "arc", cx: 0, cy: 0, r: 1.2, startAngle: 0, endAngle: Math.PI },
+      { type: "line", x1: 0.8, y1: 0, x2: 1.2, y2: 0 },
+      { type: "line", x1: -1.2, y1: 0, x2: -0.8, y2: 0 },
+      { type: "circle", cx: 1.1 * Math.cos(t), cy: 1.1 * Math.sin(t), r: 0.1 },
+    ];
+    expectRegion(shapes, 0.4 * Math.PI - 0.01 * Math.PI);
+  });
+
   it("a long line crossing a circle just short of its end divides at the crossing", () => {
     // Two 10-long legs standing on a base line run 5 um past a circle of
     // radius 10.  The circle was divided where they cross it, but the legs

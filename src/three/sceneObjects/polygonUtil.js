@@ -341,10 +341,32 @@ export function groupLoopsWithHoles(loops) {
   // triangles under a diagonal, or a panel and a strip) tile the rectangle,
   // and subtracting them left a region of no area whose holes shared its own
   // edges.  OCC built that into a broken prism, and fusing it with the parts
-  // lost the strip from the extrude.  Holes are only children strictly inside;
-  // the touching ones stay nested entries, regions of their own.
-  const touchesOutline = (childIdx, parentIdx) =>
-    loops[childIdx].some((pt) => outlineDistance(loops[parentIdx], pt) < 1e-4);
+  // lost the strip from the extrude.  Holes are only children strictly inside
+  // -- or touching the outline at ONE place and sharing no edge with it: a
+  // disc sitting on an arc leaves the rest in one piece, pinched where they
+  // touch, and that is the region Fusion offers.  Two places would cut the
+  // rest in two, which are regions of their own.  The touching ones stay
+  // nested entries, regions of their own.
+  const touchesOutline = (childIdx, parentIdx) => {
+    const parent = loops[parentIdx];
+    const child = loops[childIdx];
+    const on = child.map((pt) => outlineDistance(parent, pt) < 1e-4);
+    const n = child.length;
+    let places = 0;
+    for (let k = 0; k < n; k++) {
+      if (!on[k]) continue;
+      const next = (k + 1) % n;
+      if (on[next]) {
+        const mid = {
+          x: (child[k].x + child[next].x) / 2,
+          y: (child[k].y + child[next].y) / 2,
+        };
+        if (outlineDistance(parent, mid) < 1e-7) return true;
+      }
+      if (!on[(k - 1 + n) % n]) places++;
+    }
+    return places > 1 || (places === 0 && on.some(Boolean));
+  };
   const buildEntry = (idx) => ({
     polygon: loops[idx],
     holes: childIdxs[idx]

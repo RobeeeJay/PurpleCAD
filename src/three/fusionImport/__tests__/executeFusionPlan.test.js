@@ -462,6 +462,52 @@ describe("executeFusionPlan", () => {
     );
   }, 60000);
 
+  // A disc touching a band's outline at one point leaves the band one
+  // piece, pinched there -- Fusion's profile -- so the region has the disc
+  // as a hole that meets its outline, and OCC has to extrude that face.
+  it("extrudes a band with a disc touching its edge as a hole", async () => {
+    useStore.getState().newDocument();
+    const t = (36 * Math.PI) / 180;
+    const disc = { x: 1.1 * Math.cos(t), y: 1.1 * Math.sin(t), r: 0.1 };
+    const arc = (r) => ({
+      type: "adsk::fusion::SketchArc",
+      token: `a${r}`,
+      construction: false,
+      center: { token: "o", xyz: [0, 0, 0] },
+      start: { token: `p${r},0`, xyz: [r, 0, 0] },
+      end: { token: `p${-r},0`, xyz: [-r, 0, 0] },
+      radius: r,
+    });
+    const band = 0.4 * Math.PI;
+    const hole = Math.PI * disc.r ** 2;
+    const bandY = ((4 / (3 * Math.PI)) * (1.2 ** 3 - 0.8 ** 3)) / 0.8;
+    const area = band - hole;
+    const probe = plateProbe(
+      [
+        arc(0.8),
+        arc(1.2),
+        line("0.8,0", "1.2,0"),
+        line("-1.2,0", "-0.8,0"),
+        {
+          type: "adsk::fusion::SketchCircle",
+          token: "disc",
+          construction: false,
+          center: { token: "pd", xyz: [disc.x, disc.y, 0] },
+          radius: disc.r,
+        },
+      ],
+      area,
+      [-(hole * disc.x) / area, (band * bandY - hole * disc.y) / area, 0],
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const volume = plateVolume();
+    expect(volume, `volume ${volume} cm3, Fusion's ${area * 0.5}`).toBeCloseTo(
+      area * 0.5,
+      6,
+    );
+  }, 60000);
+
   // Fusion writes a closed spline in a periodic form whose knots, read as a
   // clamped curve's, ran off the end, and planning threw on seven of the
   // sample designs.  Its fit points don't repeat the start at the end either,
