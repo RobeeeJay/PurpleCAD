@@ -17,9 +17,7 @@ import {
   arcSweepParam,
 } from "./loopIntersect.js";
 import {
-  polyContainsPoint,
-  polyCentroid,
-  polyArea,
+  groupLoopsWithHoles,
   signedPolyAreaXY,
   reverseEdgeCurves,
   ellipsePoint,
@@ -31,6 +29,7 @@ import { MM_PER_UNIT } from "./dimensions.js";
 
 export {
   signedPolyAreaXY,
+  groupLoopsWithHoles,
   withWinding,
   polyContainsPoint,
   polyCentroid,
@@ -710,119 +709,6 @@ export function findClosedLoops(shapes, curveSegments = 32, precision = null) {
   return findClosedLoopsWithShapes(shapes, curveSegments, precision).map(
     (l) => l.polygon,
   );
-}
-
-// Returns [{ polygon, holes, entries }, ...] where:
-//   polygon  – boundary polygon of this region
-//   holes    – direct child polygons carved out of this region (for
-//              THREE.Shape.holes)
-//   entries  – recursive { polygon, holes, entries } for each child, so
-//              nested sub-regions (e.g. a circle inside a triangle
-//              inside a rectangle) get their own fills at progressively
-//              higher renderOrder.
-//
-// Each loop's "direct parent" is the smallest-area loop that contains
-// its centroid, which prevents the symmetric false-containment bug that
-// arises when the outer loop's centroid happens to sit inside a smaller
-// inner loop (e.g. a circle centred inside a rectangle — both centroids
-// are at the same point).
-export function groupLoopsWithHoles(loops) {
-  if (loops.length === 0) return [];
-  const areas = loops.map(polyArea);
-  const centroids = loops.map(polyCentroid);
-
-  // A loop is only a valid parent when the child is FULLY contained —
-  // i.e. every polygon point of the child is inside (or exactly on the
-  // boundary of) the parent.  This prevents a circle that crosses a
-  // rectangle boundary from being treated as a hole of that rectangle,
-  // which would cause THREE.ShapeGeometry to generate spurious triangles
-  // outside the expected area and produce a tangent-line artifact during
-  // hover.
-  //
-  // Because polyContainsPoint uses strict ray-casting (boundary →
-  // false), we nudge each candidate point 1e-4 of the way toward the
-  // parent's centroid before testing.  The nudge is negligible for
-  // points genuinely inside but pushes exact-boundary points (e.g.
-  // shared vertices like a triangle corner on a rectangle edge) to a
-  // clearly-interior position while leaving truly-outside points
-  // outside.
-  const isFullyContained = (childIdx, parentIdx) => {
-    const parent = loops[parentIdx];
-    const pc = polyCentroid(parent);
-    const EPS = 1e-4;
-    return loops[childIdx].every((pt) => {
-      if (polyContainsPoint(parent, pt)) return true;
-      const nudged = {
-        x: pt.x + (pc.x - pt.x) * EPS,
-        y: pt.y + (pc.y - pt.y) * EPS,
-      };
-      return polyContainsPoint(parent, nudged);
-    });
-  };
-
-  // For each loop: find the direct parent = smallest-area loop that
-  // contains its centroid.
-  const parents = loops.map((_, idx) => {
-    let best = -1,
-      bestArea = Infinity;
-    for (let j = 0; j < loops.length; j++) {
-      if (j === idx) continue;
-      if (
-        areas[j] > areas[idx] &&
-        polyContainsPoint(loops[j], centroids[idx]) &&
-        isFullyContained(idx, j) &&
-        areas[j] < bestArea
-      ) {
-        best = j;
-        bestArea = areas[j];
-      }
-    }
-    return best;
-  });
-
-  const childIdxs = loops.map(() => /** @type {number[]} */ ([]));
-  parents.forEach((p, i) => {
-    if (p !== -1) childIdxs[p].push(i);
-  });
-
-  // A child that touches its parent's outline is a neighbour inside it, not a
-  // hole in it: the parts either side of a line across a rectangle (two
-  // triangles under a diagonal, or a panel and a strip) tile the rectangle,
-  // and subtracting them left a region of no area whose holes shared its own
-  // edges.  OCC built that into a broken prism, and fusing it with the parts
-  // lost the strip from the extrude.  Holes are only children strictly inside;
-  // the touching ones stay nested entries, regions of their own.
-  const touchesOutline = (childIdx, parentIdx) => {
-    const parent = loops[parentIdx];
-    const TOUCH = 1e-4;
-    return loops[childIdx].some((pt) =>
-      parent.some((a, k) => {
-        const b = parent[(k + 1) % parent.length];
-        const dx = b.x - a.x,
-          dy = b.y - a.y;
-        const len2 = dx * dx + dy * dy;
-        const t =
-          len2 > 0
-            ? Math.max(
-                0,
-                Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / len2),
-              )
-            : 0;
-        return Math.hypot(pt.x - a.x - t * dx, pt.y - a.y - t * dy) < TOUCH;
-      }),
-    );
-  };
-  const buildEntry = (idx) => ({
-    polygon: loops[idx],
-    holes: childIdxs[idx]
-      .filter((j) => !touchesOutline(j, idx))
-      .map((j) => loops[j]),
-    entries: childIdxs[idx].map((j) => buildEntry(j)),
-  });
-
-  return loops
-    .map((_, i) => (parents[i] === -1 ? buildEntry(i) : null))
-    .filter(Boolean);
 }
 
 // Every region of a sketch — roots and nested alike — each tagged with the
