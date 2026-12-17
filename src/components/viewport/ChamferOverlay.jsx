@@ -49,11 +49,18 @@ export default function ChamferOverlay() {
   // formulas (resolved against `variables`) are accepted.
   const [distanceMm, setDistanceMm] = useState("0.5");
   const [angleDeg, setAngleDeg] = useState("45");
+  const [secondMm, setSecondMm] = useState("0.5");
   // A full round replaces the picked faces (a wall's top) with a half-round
   // whose radius is half their width, so there is no distance to type.
   const [fullRoundOn, setFullRound] = useState(false);
 
   const isChamfer = chamferSelectMode === "chamfer";
+  // A chamfer of two distances (imported from Fusion) edits as two distances;
+  // the tool makes none of its own, so the angle field stands in otherwise.
+  const twoDistances =
+    isChamfer &&
+    chamferEditTarget?.prior?.kind === "chamfer" &&
+    chamferEditTarget.prior.amount2 != null;
   const fullRound = !isChamfer && fullRoundOn;
   const hasSelection =
     selectedSubGeometry &&
@@ -62,11 +69,13 @@ export default function ChamferOverlay() {
 
   const distVal = evalValue(distanceMm, variables); // mm
   const angVal = evalValue(angleDeg, variables); // degrees
+  const secondVal = evalValue(secondMm, variables); // mm
   const distValid = fullRound || (Number.isFinite(distVal) && distVal > 0);
   // A full round works on faces; an edge has no width to round across.
   const edgesPicked = (selectedSubGeometry?.edges?.length ?? 0) > 0;
-  const angValid =
-    !isChamfer || (Number.isFinite(angVal) && angVal > 0 && angVal < 90);
+  const angValid = twoDistances
+    ? Number.isFinite(secondVal) && secondVal > 0
+    : !isChamfer || (Number.isFinite(angVal) && angVal > 0 && angVal < 90);
   const valid = distValid && angValid && !(fullRound && edgesPicked);
 
   // beginChamferEdit pre-selects the entry's subGeo and arms chamferEditTarget
@@ -80,6 +89,7 @@ export default function ChamferOverlay() {
     setAngleDeg(
       prior.angleRad != null ? String((prior.angleRad * 180) / Math.PI) : "45",
     );
+    if (prior.amount2 != null) setSecondMm(String(prior.amount2 * MM_PER_UNIT));
     setFullRound(!!prior.fullRound);
   }, [chamferEditTarget]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -92,11 +102,20 @@ export default function ChamferOverlay() {
         .getState()
         ._cameraControls?.updateChamferPreview?.(
           distVal,
-          isChamfer ? angVal : 45,
+          isChamfer && !twoDistances ? angVal : 45,
           fullRound,
+          twoDistances ? secondVal : null,
         ),
     () => useStore.getState()._cameraControls?.clearChamferPreview?.(),
-    [distVal, angVal, isChamfer, fullRound, selectedSubGeometry],
+    [
+      distVal,
+      angVal,
+      secondVal,
+      twoDistances,
+      isChamfer,
+      fullRound,
+      selectedSubGeometry,
+    ],
   );
 
   // Clear any preview mesh on unmount (mode toggled off, item deselected).
@@ -159,8 +178,10 @@ export default function ChamferOverlay() {
       // Only chamfer (segments=1) uses the angle; fillet is purely
       // radius-driven.  Treat angle ≈ 45° as "symmetric" and skip the AddDA
       // path.
+      const amount2 =
+        twoDistances && editEntryId ? secondVal / MM_PER_UNIT : null;
       const angleRad =
-        segments === 1 && Math.abs(angVal - 45) > 0.1
+        segments === 1 && amount2 == null && Math.abs(angVal - 45) > 0.1
           ? (angVal * Math.PI) / 180
           : null;
       // An imported chamfer keeps Fusion's angle rule through an Edit.
@@ -190,6 +211,7 @@ export default function ChamferOverlay() {
         amount,
         angleRad,
         fusionAngle,
+        amount2,
         segments,
         fullRound,
         printPrecision,
@@ -215,6 +237,7 @@ export default function ChamferOverlay() {
             amount,
             angleRad,
             fusionAngle,
+            amount2,
             segments,
             fullRound,
             allItems: items,
@@ -241,6 +264,7 @@ export default function ChamferOverlay() {
           segments,
           angleRad,
           ...(fusionAngle && { fusionAngle: true }),
+          ...(amount2 != null && { amount2 }),
           ...(fullRound && { fullRound: true }),
           regeneratedAt: printPrecision,
         },
@@ -342,7 +366,29 @@ export default function ChamferOverlay() {
             Full round
           </label>
         )}
-        {isChamfer && (
+        {twoDistances && (
+          <>
+            <span
+              data-tooltip="How far the chamfer reaches across the other face."
+              style={{ fontSize: 11, color: "#aaa", marginRight: 4 }}
+            >
+              Second distance (mm):
+            </span>
+            <FormulaInput
+              data-tooltip="How far the chamfer reaches across the other face."
+              aria-label="How far the chamfer reaches across the other face."
+              variables={variables}
+              value={secondMm}
+              onChange={(e) => {
+                setSecondMm(e.target.value);
+                setToolError(null);
+              }}
+              onKeyDown={handleKeyDown}
+              style={fieldStyle(angValid)}
+            />
+          </>
+        )}
+        {isChamfer && !twoDistances && (
           <>
             <span
               data-tooltip="Slope of the chamfer. 45 gives an equal cut on both faces; other angles bias it towards one of them."

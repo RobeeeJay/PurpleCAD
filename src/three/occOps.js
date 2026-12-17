@@ -789,6 +789,7 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
                 amount,
                 r.angleRad ?? null,
                 !!r.fusionAngle,
+                r.amount2 ?? null,
               )
             : r.fullRound
               ? occ.fullRoundFaces(sourceId, subGeo, amount)
@@ -1317,6 +1318,7 @@ async function chamferOrFilletItem({
   amount,
   angleRad,
   fusionAngle,
+  amount2,
   segments,
   fullRound,
   allItems,
@@ -1363,6 +1365,7 @@ async function chamferOrFilletItem({
             amount,
             angleRad ?? null,
             !!fusionAngle,
+            amount2 ?? null,
           )
         : fullRound
           ? occ.fullRoundFaces(sourceId, drawnSubGeo, amount)

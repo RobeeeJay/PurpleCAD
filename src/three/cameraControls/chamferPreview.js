@@ -56,6 +56,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
     amount,
     angleRad,
     fusionAngle,
+    amount2,
     segments,
     fullRound,
     items,
@@ -72,6 +73,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
         amount,
         angleRad,
         fusionAngle,
+        amount2,
         segments,
         fullRound,
         allItems: items,
@@ -90,6 +92,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
       amount,
       angleRad,
       fusionAngle,
+      amount2,
       segments,
       fullRound,
       printPrecision,
@@ -182,7 +185,13 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
   // distance/angle.  Safe to call on every keystroke / selection toggle —
   // stale async results (superseded by a newer call) are discarded.
   // `fullRound`: the radius is half the faces' width, so distanceMm is unused.
-  const updateChamferPreview = async (distanceMm, angleDeg, fullRound) => {
+  // `secondMm`: the second of two distances, when editing such a chamfer.
+  const updateChamferPreview = async (
+    distanceMm,
+    angleDeg,
+    fullRound,
+    secondMm = null,
+  ) => {
     const myRequest = ++requestId;
     const { chamferSelectMode, selectedSubGeometry, chamferEditTarget } =
       useStore.getState();
@@ -204,12 +213,16 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
 
     const segments = chamferSelectMode === "chamfer" ? 1 : 3;
     const amount = fullRound ? 0 : distanceMm / MM_PER_UNIT;
-    const angleRad =
-      segments === 1 && Math.abs(angleDeg - 45) > 0.1
-        ? (angleDeg * Math.PI) / 180
-        : null;
     // An imported chamfer keeps Fusion's angle rule through an Edit.
     const editing = chamferEditTarget?.itemId === item.id;
+    const amount2 =
+      segments === 1 && editing && secondMm != null
+        ? secondMm / MM_PER_UNIT
+        : null;
+    const angleRad =
+      segments === 1 && amount2 == null && Math.abs(angleDeg - 45) > 0.1
+        ? (angleDeg * Math.PI) / 180
+        : null;
     const fusionAngle =
       angleRad != null && editing && !!chamferEditTarget.prior?.fusionAngle;
     const printPrecision = activePrecision();
@@ -235,6 +248,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
       amount,
       angleRad,
       fusionAngle,
+      amount2,
       segments,
       fullRound,
       items,

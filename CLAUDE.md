@@ -928,6 +928,10 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   kept its old geometry, flagged `regenFailed`; left out of the dialog, an
   Edit of it was refused. `bridgeParity.test.js` (a later step rebuilding the
   chamfered body included) and `fusion-import.spec.js` cover them all.
+  `amount2` (a two-distance chamfer's second distance) takes the same eight
+  places, plus the scene sync's edit key (`useSceneSync.js`), and it fails
+  QUIETLY where `fusionAngle` was refused: dropped anywhere, the step still
+  builds, as an equal chamfer. Its tests therefore measure both legs.
 - **A hook placed after a component's early `return null` blanks the whole
   app.** The chamfer dialog's bevel-limit `useMemo` went below its "tool
   closed" return; opening the tool added a hook, React threw, and six e2e

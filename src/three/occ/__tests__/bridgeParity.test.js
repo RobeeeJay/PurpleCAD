@@ -185,6 +185,101 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     });
   }, 60000);
 
+  // A chamfer of two distances: the first on the face the edge's direction
+  // names, the second on the other.  Each implementation's result is
+  // measured, since the summaries `parity` compares are the same for an
+  // equal chamfer: a path that dropped the second distance would agree.
+  it("chamfer of two distances", async () => {
+    // How far the bevel reaches across the top (y max) and the front (z max).
+    const reaches = ({ geometryData: { positions: p } }) => {
+      let maxY = -Infinity;
+      let maxZ = -Infinity;
+      for (let i = 0; i < p.length; i += 3) {
+        maxY = Math.max(maxY, p[i + 1]);
+        maxZ = Math.max(maxZ, p[i + 2]);
+      }
+      let topZ = -Infinity;
+      let frontY = -Infinity;
+      for (let i = 0; i < p.length; i += 3) {
+        if (Math.abs(p[i + 1] - maxY) < 1e-6) topZ = Math.max(topZ, p[i + 2]);
+        if (Math.abs(p[i + 2] - maxZ) < 1e-6)
+          frontY = Math.max(frontY, p[i + 1]);
+      }
+      return { top: maxZ - topZ, front: maxY - frontY };
+    };
+    const c = cube(1);
+    const args = (dir) => ({
+      source: c,
+      subGeo: { edges: [{ ...edgeYZ.edges[0], dir }], faces: [] },
+      amount: 0.2,
+      amount2: 0.5,
+      segments: 1,
+      allItems: [c],
+      printPrecision: 0.1,
+    });
+    const along = await parity("chamferOrFilletItem", args([1, 0, 0]));
+    await parity("chamferOrFilletItem", args([-1, 0, 0]));
+    const one = reaches(along);
+    expect(
+      [one.top, one.front].sort(),
+      `reaches ${JSON.stringify(one)}`,
+    ).toEqual([expect.closeTo(0.2, 6), expect.closeTo(0.5, 6)]);
+    // A later step rebuilds the chamfered body from its recipe.
+    const { source, subGeo, amount, amount2 } = args([1, 0, 0]);
+    const chamfered = {
+      ...c,
+      type: "csg",
+      geometryData: along.geometryData,
+      regenerator: {
+        kind: "chamfer",
+        source,
+        subGeo,
+        amount,
+        amount2,
+        segments: 1,
+        centerOffset: along.centerOffset,
+      },
+    };
+    const shell = {
+      source: chamfered,
+      thickness: 0.05,
+      allItems: [chamfered],
+      printPrecision: 0.1,
+    };
+    await parity("shellItem", shell);
+    const clone = (v) => JSON.parse(JSON.stringify(v));
+    for (const [name, impl] of [
+      ["occOps", ops],
+      ["bridge", bridge],
+    ]) {
+      const made = reaches(
+        await impl.chamferOrFilletItem(clone(args([1, 0, 0]))),
+      );
+      expect(made.top, `${name}: across the top`).toBeCloseTo(one.top, 6);
+      expect(made.front, `${name}: down the front`).toBeCloseTo(one.front, 6);
+      const turned = reaches(
+        await impl.chamferOrFilletItem(clone(args([-1, 0, 0]))),
+      );
+      expect(turned.top, `${name}: edge turned round`).toBeCloseTo(
+        one.front,
+        6,
+      );
+      expect(turned.front, `${name}: edge turned round`).toBeCloseTo(
+        one.top,
+        6,
+      );
+      const rebuilt = reaches(await impl.shellItem(clone(shell)));
+      expect(rebuilt.top, `${name}: rebuilt, across the top`).toBeCloseTo(
+        one.top,
+        6,
+      );
+      expect(rebuilt.front, `${name}: rebuilt, down the front`).toBeCloseTo(
+        one.front,
+        6,
+      );
+    }
+  }, 60000);
+
   it("fillet", async () => {
     const c = cube(2);
     await parity("chamferOrFilletItem", {

@@ -187,6 +187,7 @@ export async function regenerateChamfer(
       amount: regenerator.amount ?? 0.05,
       angleRad: regenerator.angleRad ?? null,
       fusionAngle: regenerator.fusionAngle,
+      amount2: regenerator.amount2 ?? null,
       segments: regenerator.segments,
       fullRound: regenerator.fullRound,
       allItems: liveItems,

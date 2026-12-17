@@ -229,7 +229,7 @@ export function useSceneSync({
       // (writes history) — needed so a failed step's bad flag clears once the
       // edit makes it rebuild, not just in the cheap items-only pass.
       else if (r.kind === "chamfer")
-        base = `c${r.amount ?? ""}:${r.angleRad ?? ""}:${r.segments ?? ""}`;
+        base = `c${r.amount ?? ""}:${r.angleRad ?? ""}:${r.amount2 ?? ""}:${r.segments ?? ""}`;
       // Likewise include the push/pull distance: it bbox-centres its result, so
       // editing the distance must take the full recalc to recompute the
       // position — the cheap items-only pass keeps the stale anchor and the

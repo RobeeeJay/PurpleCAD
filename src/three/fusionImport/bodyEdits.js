@@ -158,7 +158,8 @@ export async function partialBevel(step, subGeo, run) {
 }
 
 // A fillet or chamfer the way the bevel tool commits it.  A chamfer is the
-// same op with one segment, and an angle when its two sides differ.  Returns
+// same op with one segment, and an angle or a second distance when its two
+// sides differ.  Returns
 // a note for the alert when only part of it could be built, else null.
 export async function addBevel(step, itemId) {
   const state = useStore.getState();
@@ -166,6 +167,9 @@ export async function addBevel(step, itemId) {
   const printPrecision = activePrecision();
   const amount = step.size;
   const angleRad = step.angle ?? null;
+  // The second of two distances, on the face the edges' directions don't
+  // name.
+  const amount2 = step.size2 ?? null;
   const chamfer = step.kind === "chamfer";
   const segments = chamfer ? 1 : 3;
   const { source, subGeo } = buildChamferSourceAndSubGeo({
@@ -186,6 +190,7 @@ export async function addBevel(step, itemId) {
         amount,
         angleRad,
         fusionAngle: angleRad != null,
+        amount2,
         segments,
         fullRound,
         allItems: state.items,
@@ -248,6 +253,7 @@ export async function addBevel(step, itemId) {
       segments,
       angleRad,
       ...(angleRad != null && { fusionAngle: true }),
+      ...(amount2 != null && { amount2 }),
       ...(fullRound && { fullRound: true }),
       regeneratedAt: printPrecision,
     },

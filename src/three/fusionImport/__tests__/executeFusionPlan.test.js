@@ -969,29 +969,6 @@ describe("executeFusionPlan", () => {
     expect(hi.map((v) => +v.toFixed(3) + 0)).toEqual([20, 10, 5]);
   }, 60000);
 
-  // A chamfer of two distances has no PurpleCAD match yet.
-  it("skips a chamfer of two distances, saying so", async () => {
-    const probe = blockProbe();
-    const fillet = probe.timeline.findIndex((e) => e.name === "Fillet1");
-    probe.timeline[fillet] = {
-      name: "Chamfer1",
-      entityType: "adsk::fusion::ChamferFeature",
-      entity: {
-        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Block" }] },
-      },
-      inputs: {
-        edgeSets: {
-          items: [{ type: "adsk::fusion::TwoDistancesChamferEdgeSet" }],
-        },
-      },
-    };
-    const plan = planFromProbe(probe);
-    expect(plan.steps.some((s) => s.kind === "chamfer")).toBe(false);
-    expect(plan.report).toContain(
-      "Chamfer1: a TwoDistancesChamferEdgeSet is not imported yet",
-    );
-  });
-
   // The block's top front edge, chamfered 1 mm at `deg` by a Fusion
   // distance-and-angle set.  It runs along +x, so the top's boundary runs
   // with it: Fusion puts the distance on the top and the angle's long side,
@@ -1225,6 +1202,110 @@ describe("executeFusionPlan", () => {
     expect(plan.steps.some((s) => s.kind === "chamfer")).toBe(false);
     expect(plan.report.join("\n")).toMatch(
       /Chamfer1: edge set 1 not imported, because it chamfers a face's edges at an angle/,
+    );
+  });
+
+  // The block's top front edge chamfered by a Fusion two-distance set, `one`
+  // and `two` mm.  No sample dump has such a set, so the face each distance
+  // goes on is the distance-and-angle set's rule carried over: the first on
+  // the face whose boundary runs with the edge (the top here), unless the set
+  // is flipped.  These tests pin what the import does, not what Fusion was
+  // seen to do.
+  const twoDistanceChamfer = (one, two, isFlipped = false, edges = null) => {
+    const probe = angledChamfer(60, isFlipped, edges);
+    const chamfer = probe.timeline.find((e) => e.name === "Chamfer1");
+    const { angle, distance, ...set } = chamfer.inputs.edgeSets.items[0];
+    chamfer.inputs.edgeSets.items[0] = {
+      ...set,
+      type: "adsk::fusion::TwoDistancesChamferEdgeSet",
+      distanceOne: { expression: `${one} mm`, value: one / 10 },
+      distanceTwo: { expression: `${two} mm`, value: two / 10 },
+    };
+    return probe;
+  };
+
+  it("chamfers two distances, the first on the face the edge runs along", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(twoDistanceChamfer(1, 2)),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.built.map((b) => b.step)).toContain("Chamfer1");
+    const check = (when) => {
+      const { top, front, volume, block } = legs();
+      expect(block.regenerator.amount2, when).toBeCloseTo(0.2, 12);
+      expect(block.regenerator.regenFailed, `${when}: refused`).toBeFalsy();
+      expect(top, `${when}: across the top`).toBeCloseTo(1, 6);
+      expect(front, `${when}: down the front`).toBeCloseTo(2, 6);
+      expect(volume, `${when}: volume`).toBeCloseTo(1000 - (20 * 2) / 2, 4);
+    };
+    check("imported");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
+  it("puts a flipped two-distance chamfer's first distance on the other face", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(twoDistanceChamfer(1, 2, true)),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const { top, front } = legs();
+    expect(top, "across the top").toBeCloseTo(2, 6);
+    expect(front, "down the front").toBeCloseTo(1, 6);
+  }, 60000);
+
+  // Five down the front takes the whole 5 mm front face, which OCC's chamfer
+  // refuses; the bevel is then built as a piece cut away, and that has to
+  // take the two distances too, not an equal one.
+  it("chamfers two distances that take a whole face", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(twoDistanceChamfer(1, 5)),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const { top, front, volume } = legs();
+    expect(top, "across the top").toBeCloseTo(1, 6);
+    expect(front, "down the front").toBeCloseTo(5, 6);
+    expect(volume, "volume").toBeCloseTo(1000 - (20 * 5) / 2, 4);
+  }, 60000);
+
+  // Equal distances are the chamfer tool's own equal chamfer.
+  it("imports a two-distance chamfer with equal distances as an equal one", () => {
+    const plan = planFromProbe(twoDistanceChamfer(1, 1));
+    const step = plan.steps.find((s) => s.kind === "chamfer");
+    expect(step, plan.report.join("\n")).toBeDefined();
+    expect(step.size2).toBeUndefined();
+    expect(step.size).toBeCloseTo(0.1, 12);
+  });
+
+  it("leaves out a two-distance chamfer of a face's edges", () => {
+    const probe = twoDistanceChamfer(1, 2, false, [
+      {
+        type: "adsk::fusion::BRepFace",
+        surface: "Plane",
+        point: [1, 0.5, 0],
+        normal: [0, 0, -1],
+      },
+    ]);
+    const plan = planFromProbe(probe);
+    expect(plan.steps.some((s) => s.kind === "chamfer")).toBe(false);
+    expect(plan.report.join("\n")).toMatch(
+      /Chamfer1: edge set 1 not imported, because it chamfers a face's edges by two distances/,
+    );
+  });
+
+  // The probe writes a property it couldn't read as an error object, which
+  // is truthy: taken as "flipped" it would swap the distances unannounced.
+  it("leaves out a chamfer whose flip the dump couldn't read", () => {
+    const probe = twoDistanceChamfer(1, 2);
+    probe.timeline.find(
+      (e) => e.name === "Chamfer1",
+    ).inputs.edgeSets.items[0].isFlipped = { error: "RuntimeError: 2" };
+    const plan = planFromProbe(probe);
+    expect(plan.steps.some((s) => s.kind === "chamfer")).toBe(false);
+    expect(plan.report.join("\n")).toMatch(
+      /Chamfer1: edge set 1 not imported, because the dump doesn't say whether it is flipped/,
     );
   });
 
