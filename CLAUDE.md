@@ -1848,6 +1848,12 @@ sources are picked) that reuses the creation UI.
   middle are dropped like straight ones. Only straight ones used to be, and
   a fan's two rings drawn twice doubled every cycle through them until the
   sketch passed the enumeration limit and came back as one region of ten.
+  An ellipse is divided where a line crosses it or ends on it, into
+  `ellipseArc` pieces whose curve run is the whole ellipse (the addon builds
+  the stretch between the run's ends, the way round its middle vertex lies).
+  Circles, arcs, beziers and other ellipses don't divide one yet. In a loft
+  or sweep (`BuildWorldCurveWire`) such a piece stays sampled segments: that
+  path only knows a WHOLE ellipse.
 - **The 3D ground ruler is centred on the RAW camera target — never add a
   screen-space shift to it.** The compact axis indicator shifts right by
   `camRight * halfPanelWidth` to clear the left panel, but `camRight` rotates

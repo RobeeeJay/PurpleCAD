@@ -15,6 +15,7 @@ import {
   regionsWithShapes,
   windLoopForOcc,
 } from "../../sceneObjects/closedLoops.js";
+import { polyArea, polyAreaCentroid } from "../../sceneObjects/polygonUtil.js";
 
 const bridge = createRequire(import.meta.url)(
   "../../../../electron/occ-bridge.cjs",
@@ -271,6 +272,44 @@ describe("an extrude built from its exact curves", () => {
       );
       // Two flat sides, two ends, top and bottom.
       expect(c, JSON.stringify(c)).toEqual({ faces: 6, cylinders: 2 });
+    }
+  }, 30000);
+
+  // A line across an ellipse divides it, and each half is a region whose
+  // curved side is part of the ellipse, not facets.
+  it("half an ellipse closed by a line has one elliptic wall", async () => {
+    const shapes = [
+      line(-1.2, 0, 1.2, 0),
+      { type: "ellipse", cx: 0, cy: 0, rx: 1.2, ry: 0.6, rotation: 0 },
+    ];
+    const halves = regionsWithShapes(shapes, 32, 0.05).filter(
+      (r) => polyArea(r.polygon) < 0.6 * Math.PI * 1.2 * 0.6,
+    );
+    expect(halves.length, "regions smaller than the ellipse").toBe(2);
+    const g = halves.find((r) => polyAreaCentroid(r.polygon).y > 0);
+    const item = {
+      id: 5,
+      type: "extrude",
+      position: O,
+      rotation: O,
+      scale: S,
+      depth: 1,
+      profile: {
+        sketchId: 4,
+        polygon2D: g.polygon,
+        holes: [],
+        loopShapes: g.loopShapes,
+        curves2D: g.curves,
+      },
+    };
+    const sk = { id: 4, type: "sketch", shapes, position: O, rotation: O };
+    const args = { items: [item], allItems: [sk, item], precision: 0.05 };
+    for (const impl of [ops, bridge]) {
+      const step = await impl.exportSTEP(JSON.parse(JSON.stringify(args)));
+      const c = faceCounts(step);
+      // The flat side, the elliptic wall, top and bottom.
+      expect(c.faces, JSON.stringify(c)).toBe(4);
+      expect((step.match(/= ELLIPSE\(/g) || []).length).toBeGreaterThan(0);
     }
   }, 30000);
 

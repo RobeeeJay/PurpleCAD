@@ -3,6 +3,7 @@
 // per-shape polyline sampling.  Pure JS / math.  Split out of closedLoops.js.
 
 import { MM_PER_UNIT } from "./dimensions.js";
+import { ellipsePoint } from "./polygonUtil.js";
 
 // ── Intersection helpers ────────────────────────────────────────────────
 
@@ -97,6 +98,48 @@ export function roundOnRound(a, b, eps) {
   for (const q of arcEnds(a))
     if (onCurve(b, q.x, q.y, eps))
       out.push({ angle: angleOn(b, q.x, q.y, eps), x: q.x, y: q.y });
+  return out;
+}
+
+// Where a line and an ellipse divide each other: a crossing divides both, and
+// a line ending on the ellipse divides the ellipse.  Points on the ellipse are
+// at its parameter `t` (ellipsePoint).  Solved on the unit circle the ellipse
+// maps to in its own frame, which keeps the line's parameters.  Undivided, a
+// Fusion lamp diffuser's ellipse crossing the edge of a plate made no region
+// with it.
+export function lineEllipseContacts(line, ell, eps) {
+  const cos = Math.cos(ell.rotation ?? 0);
+  const sin = Math.sin(ell.rotation ?? 0);
+  const local = (x, y) => {
+    const dx = x - ell.cx,
+      dy = y - ell.cy;
+    return {
+      x: (dx * cos + dy * sin) / ell.rx,
+      y: (-dx * sin + dy * cos) / ell.ry,
+    };
+  };
+  const a = local(line.x1, line.y1);
+  const b = local(line.x2, line.y2);
+  const out = { line: [], ellipse: [] };
+  const unit = { cx: 0, cy: 0, r: 1 };
+  for (const pt of lineCircleIntersect(
+    { x1: a.x, y1: a.y, x2: b.x, y2: b.y },
+    unit,
+  )) {
+    const x = line.x1 + pt.t * (line.x2 - line.x1);
+    const y = line.y1 + pt.t * (line.y2 - line.y1);
+    out.line.push({ t: pt.t, x, y });
+    out.ellipse.push({ t: pt.angle, x, y });
+  }
+  for (const [x, y] of [
+    [line.x1, line.y1],
+    [line.x2, line.y2],
+  ]) {
+    const q = local(x, y);
+    const t = normalizeAngle(Math.atan2(q.y, q.x));
+    const on = ellipsePoint(ell, t);
+    if (Math.hypot(on.x - x, on.y - y) <= eps) out.ellipse.push({ t, x, y });
+  }
   return out;
 }
 
@@ -574,6 +617,13 @@ export function lineEndsOnLine(line, other, tol) {
 // deviation from the true curve is ≤ precision mm.  In preview mode
 // returns curveSegments / 2, matching the pre-adaptive behaviour and
 // keeping polygon shapes stable for profile re-matching.
+// How far a piece turns, for its segment count: an arc's or elliptic arc's
+// sweep, and a half turn for anything else.
+export const pieceSweep = (sh) =>
+  sh.type === "arc" || sh.type === "ellipseArc"
+    ? Math.abs(sh.endAngle - sh.startAngle)
+    : Math.PI;
+
 export function arcSegsN(shape, arcAngle, curveSegments, precision) {
   if (precision != null) {
     const sUnits = precision / MM_PER_UNIT;
@@ -593,7 +643,8 @@ export function arcSegsN(shape, arcAngle, curveSegments, precision) {
         Math.min(512, Math.ceil(Math.sqrt(dev / Math.max(sUnits, 1e-9)))),
       );
     }
-    const r = shape.r;
+    const r =
+      shape.type === "ellipseArc" ? Math.max(shape.rx, shape.ry) : shape.r;
     if (r > 0) {
       const halfTheta = Math.acos(Math.max(-1, Math.min(1, 1 - sUnits / r)));
       // Cap well below the old 65536: region detection only needs the loop
@@ -619,6 +670,13 @@ export function sampleShapeForPoly(shape, startIsA, N = 16) {
         const a = from + (i / N) * (to - from);
         return { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r };
       });
+    }
+    case "ellipseArc": {
+      const from = startIsA ? shape.startAngle : shape.endAngle;
+      const to = startIsA ? shape.endAngle : shape.startAngle;
+      return Array.from({ length: N }, (_, i) =>
+        ellipsePoint(shape, from + (i / N) * (to - from)),
+      );
     }
     case "bezier": {
       const [q0, q1, q2, q3] = startIsA

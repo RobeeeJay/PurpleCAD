@@ -19,6 +19,8 @@ import {
   bezierPieces,
   arcSegsN,
   arcSweepParam,
+  lineEllipseContacts,
+  pieceSweep,
 } from "./loopIntersect.js";
 import {
   groupLoopsWithHoles,
@@ -193,6 +195,16 @@ function searchLoops(shapes, curveSegments, precision) {
     for (const p of c.round ?? [])
       splitPts[ti].push({ value: p.angle, x: p.x, y: p.y, isAngle: true });
   };
+  const lineMeetsEllipse = (li, ei) => {
+    const c = lineEllipseContacts(
+      expandedEntries[li].shape,
+      expandedEntries[ei].shape,
+      EPS,
+    );
+    for (const p of c.line) splitPts[li].push({ value: p.t, x: p.x, y: p.y });
+    for (const p of c.ellipse)
+      splitPts[ei].push({ value: p.t, x: p.x, y: p.y, isAngle: true });
+  };
   const dividesAtEnds = (s) => s.type === "line" || isRound(s);
   const roundMeetsRound = (ai, bi) => {
     for (const p of roundOnRound(
@@ -224,6 +236,10 @@ function searchLoops(shapes, curveSegments, precision) {
             tPts.push(q);
           }
         }
+      } else if (si.type === "line" && sj.type === "ellipse") {
+        lineMeetsEllipse(i, j);
+      } else if (si.type === "ellipse" && sj.type === "line") {
+        lineMeetsEllipse(j, i);
       } else if (si.type === "line" && isRound(sj)) {
         lineMeetsRound(i, j);
       } else if (isRound(si) && sj.type === "line") {
@@ -246,6 +262,7 @@ function searchLoops(shapes, curveSegments, precision) {
   // ── Split shapes at intersection points ──────────────────────────────
   const subEntries = []; // { shape (line or arc), origIdx }
   const splitCircleOrigIdxs = new Set(); // circles that were split → skip direct-loop path
+  const splitEllipseOrigIdxs = new Set();
 
   for (let i = 0; i < expandedEntries.length; i++) {
     const { shape, origIdx } = expandedEntries[i];
@@ -307,6 +324,36 @@ function searchLoops(shapes, curveSegments, precision) {
             cy: shape.cy,
             r: shape.r,
             startAngle,
+            endAngle,
+          },
+          origIdx,
+        });
+      }
+    } else if (shape.type === "ellipse") {
+      // Divided at its parameter, as a circle is at its angle: a parameter
+      // step moves a point at most the larger radius times as far.
+      const tEps = EPS / Math.max(shape.rx, shape.ry, 0.01);
+      const ts = uniqueSortedNums(
+        pts.map((p) => normalizeAngle(p.value)),
+        tEps,
+      );
+      if (ts.length < 2) {
+        subEntries.push({ shape, origIdx });
+        continue;
+      }
+      splitEllipseOrigIdxs.add(origIdx);
+      for (let k = 0; k < ts.length; k++) {
+        let endAngle = ts[(k + 1) % ts.length];
+        if (endAngle <= ts[k]) endAngle += 2 * Math.PI;
+        subEntries.push({
+          shape: {
+            type: "ellipseArc",
+            cx: shape.cx,
+            cy: shape.cy,
+            rx: shape.rx,
+            ry: shape.ry,
+            rotation: shape.rotation ?? 0,
+            startAngle: ts[k],
             endAngle,
           },
           origIdx,
@@ -406,6 +453,11 @@ function searchLoops(shapes, curveSegments, precision) {
         a: getNode(shape.p0.x, shape.p0.y),
         b: getNode(shape.p3.x, shape.p3.y),
       };
+    if (shape.type === "ellipseArc") {
+      const a = ellipsePoint(shape, shape.startAngle);
+      const b = ellipsePoint(shape, shape.endAngle);
+      return { a: getNode(a.x, a.y), b: getNode(b.x, b.y) };
+    }
     return null;
   });
 
@@ -428,6 +480,8 @@ function searchLoops(shapes, curveSegments, precision) {
       const a = (sh.startAngle + end) / 2;
       return { x: sh.cx + sh.r * Math.cos(a), y: sh.cy + sh.r * Math.sin(a) };
     }
+    if (sh.type === "ellipseArc")
+      return ellipsePoint(sh, (sh.startAngle + sh.endAngle) / 2);
     return {
       x: (sh.p0.x + 3 * sh.p1.x + 3 * sh.p2.x + sh.p3.x) / 8,
       y: (sh.p0.y + 3 * sh.p1.y + 3 * sh.p2.y + sh.p3.y) / 8,
@@ -580,14 +634,8 @@ function searchLoops(shapes, curveSegments, precision) {
           sn2 = shapeNodes[si2];
         const sh1 = subEntries[si1].shape,
           sh2 = subEntries[si2].shape;
-        const ang1 =
-          sh1.type === "arc"
-            ? Math.abs(sh1.endAngle - sh1.startAngle)
-            : Math.PI;
-        const ang2 =
-          sh2.type === "arc"
-            ? Math.abs(sh2.endAngle - sh2.startAngle)
-            : Math.PI;
+        const ang1 = pieceSweep(sh1);
+        const ang2 = pieceSweep(sh2);
         const poly = [];
         const curves = [];
         const idxSet = new Set();
@@ -749,8 +797,7 @@ function searchLoops(shapes, curveSegments, precision) {
       from: edge.fromNode,
     }));
     for (const { shape: sh, fwd } of mergeThroughT(steps)) {
-      const arcAngle =
-        sh.type === "arc" ? Math.abs(sh.endAngle - sh.startAngle) : Math.PI;
+      const arcAngle = pieceSweep(sh);
       appendSamples(
         poly,
         curves,
@@ -783,6 +830,7 @@ function searchLoops(shapes, curveSegments, precision) {
     return false;
   };
   solidEntries.forEach(({ shape, origIdx }) => {
+    if (shape.type === "ellipse" && splitEllipseOrigIdxs.has(origIdx)) return;
     if (
       (shape.type === "circle" && !splitCircleOrigIdxs.has(origIdx)) ||
       shape.type === "ellipse"

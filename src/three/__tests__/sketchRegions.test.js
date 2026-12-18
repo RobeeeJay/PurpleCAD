@@ -1834,3 +1834,62 @@ describe("a very long plain loop is found within the search budget", () => {
     expect(sizes).toEqual([4, n]);
   });
 });
+
+// A Fusion lamp diffuser's plate has an ellipse crossing its edge: Fusion's
+// profiles are the bite inside the plate and the plate round it.  Ellipses
+// were never divided, so the bite was no region and the plate came back with
+// the whole ellipse overlapping its edge.
+describe("an ellipse crossing a line", () => {
+  const E = (cx, cy, rx, ry, rotation = 0) => ({
+    type: "ellipse",
+    cx,
+    cy,
+    rx,
+    ry,
+    rotation,
+  });
+  const plate = () => [
+    L(0, 0, 4, 0),
+    L(4, 0, 4, 1.2),
+    L(4, 1.2, 0, 1.2),
+    L(0, 1.2, 0, 0),
+  ];
+  const net = (r) =>
+    polyArea(r.polygon) - r.holes.reduce((a, h) => a + polyArea(h), 0);
+
+  it("divides the ellipse where it crosses, and the bite is a region", () => {
+    const regions = regionsWithShapes(
+      [...plate(), E(0.25, 0.6, 0.75, 0.5), E(3, 0.6, 0.75, 0.5)],
+      32,
+      0.0001,
+    );
+    // The unit disc right of u = -1/3, stretched by 0.75 x 0.5.
+    const d = 1 / 3;
+    const bite = 0.375 * (Math.PI - (Math.acos(d) - d * Math.sqrt(1 - d * d)));
+    const areas = regions.map((r) => net(r).toFixed(4));
+    const biteRegion = regions.find((r) => Math.abs(net(r) - bite) < 1e-3);
+    expect(biteRegion, `region areas ${areas}`).toBeTruthy();
+    expect(
+      biteRegion.curves.outer.some((c) => c.type === "ellipse"),
+      "the bite's curved side is an ellipse run",
+    ).toBe(true);
+    const rest = 4 * 1.2 - bite - 0.375 * Math.PI;
+    const plateRegion = regions.find((r) => Math.abs(net(r) - rest) < 1e-3);
+    expect(plateRegion, `region areas ${areas}`).toBeTruthy();
+    expect(plateRegion.holes.length, "holes in the plate").toBe(1);
+  });
+
+  it("is divided where it is turned, and its two pieces make the whole", () => {
+    const ell = E(0.1, 0.6, 0.75, 0.4, Math.PI / 6);
+    const regions = regionsWithShapes([...plate(), ell], 32, 0.0001);
+    const areas = regions.map(net);
+    const whole = Math.PI * 0.75 * 0.4;
+    // A bite and the piece outside the plate that make the ellipse, with the
+    // plate less that bite among the regions too.
+    const has = (x) => areas.some((a) => Math.abs(a - x) < 1e-3);
+    const bite = areas.find(
+      (a) => a < whole - 1e-3 && has(whole - a) && has(4.8 - a),
+    );
+    expect(bite, `region areas ${areas}`).toBeTruthy();
+  });
+});

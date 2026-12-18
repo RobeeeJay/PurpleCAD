@@ -4,7 +4,7 @@
 // and the sampling that turns a loop's edges into a polygon with its exact
 // curve runs.
 
-import { arcSegsN, sampleShapeForPoly } from "./loopIntersect.js";
+import { arcSegsN, pieceSweep, sampleShapeForPoly } from "./loopIntersect.js";
 import { signedPolyAreaXY, reverseEdgeCurves } from "./polygonUtil.js";
 
 // A loop's polygon is sampled from its curves, and OCC can only rebuild a
@@ -22,6 +22,19 @@ function curveRun(shape, start, count) {
       cx: shape.cx,
       cy: shape.cy,
       r: shape.r,
+    };
+  // The run is the whole ellipse; the addon builds the stretch of it between
+  // the run's ends, the way round its middle vertex lies.
+  if (shape.type === "ellipseArc")
+    return {
+      start,
+      count,
+      type: "ellipse",
+      cx: shape.cx,
+      cy: shape.cy,
+      rx: shape.rx,
+      ry: shape.ry,
+      rotation: shape.rotation ?? 0,
     };
   if (shape.type === "bezier") {
     const { p0, p1, p2, p3 } = shape;
@@ -81,13 +94,7 @@ export function arrangementFaces(
     });
   }
 
-  const segsOf = (sh) =>
-    arcSegsN(
-      sh,
-      sh.type === "arc" ? Math.abs(sh.endAngle - sh.startAngle) : Math.PI,
-      curveSegments,
-      precision,
-    );
+  const segsOf = (sh) => arcSegsN(sh, pieceSweep(sh), curveSegments, precision);
   // Half-edge h = 2*si (a -> b) or 2*si + 1 (b -> a).  Its direction as it
   // leaves its node is taken from the curve's first sample, not the far end,
   // so two arcs leaving one point (circles crossing there) sort by where
