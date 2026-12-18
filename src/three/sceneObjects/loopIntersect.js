@@ -535,10 +535,14 @@ export function lineCrossIntersect(li, lj) {
 // line drawn from one side of a rectangle to the other, ending on both, split
 // neither side -- and the regions either side of it never closed (a 0.2-wide
 // strip down a cabinet panel couldn't be picked to extrude).  Only `line` is
-// split here; `other` already ends at the point.  Parallel lines are left
-// alone: a collinear overlap would split into doubled edges.  `tol` matches
-// the node merge, so the split point joins the touching endpoint.
-// Returns [{ t, x, y }] parameters on `line`.
+// split here; `other` already ends at the point.  A line overlapping another
+// along the same line divides it too: an LCR meter's 1 mm strip had one side
+// drawn as two lines overlapping by 2.4 mm, neither divided where the other
+// ended, so its side dangled and the strip was no region.  The piece the two
+// then share is one edge drawn twice, which the node graph drops.  `tol`
+// matches the node merge, so the split point joins the touching endpoint.
+// Returns [{ t, x, y, along }] parameters on `line`; `along` marks an end of
+// a line lying along this one.
 export function lineEndsOnLine(line, other, tol) {
   const dx = line.x2 - line.x1,
     dy = line.y2 - line.y1;
@@ -548,9 +552,9 @@ export function lineEndsOnLine(line, other, tol) {
     ody = other.y2 - other.y1;
   const olen = Math.hypot(odx, ody);
   if (olen < 1e-12) return [];
-  const sin = Math.abs(dx * ody - dy * odx) / (Math.sqrt(len2) * olen);
-  if (sin < 1e-6) return [];
   const len = Math.sqrt(len2);
+  const along =
+    Math.abs(dx * ody - dy * odx) / (len * olen) < 1e-6 || undefined;
   const out = [];
   for (const [px, py] of [
     [other.x1, other.y1],
@@ -560,7 +564,7 @@ export function lineEndsOnLine(line, other, tol) {
     if (t * len <= tol || (1 - t) * len <= tol) continue;
     const perp = Math.abs((px - line.x1) * dy - (py - line.y1) * dx) / len;
     if (perp > tol) continue;
-    out.push({ t, x: line.x1 + t * dx, y: line.y1 + t * dy });
+    out.push({ t, x: line.x1 + t * dx, y: line.y1 + t * dy, along });
   }
   return out;
 }

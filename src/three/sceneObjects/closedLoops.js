@@ -216,11 +216,11 @@ function searchLoops(shapes, curveSegments, precision) {
           splitPts[j].push({ value: pt.tj, x: pt.x, y: pt.y });
         } else {
           for (const q of lineEndsOnLine(si, sj, EPS)) {
-            splitPts[i].push({ value: q.t, x: q.x, y: q.y });
+            splitPts[i].push({ value: q.t, x: q.x, y: q.y, along: q.along });
             tPts.push(q);
           }
           for (const q of lineEndsOnLine(sj, si, EPS)) {
-            splitPts[j].push({ value: q.t, x: q.x, y: q.y });
+            splitPts[j].push({ value: q.t, x: q.x, y: q.y, along: q.along });
             tPts.push(q);
           }
         }
@@ -436,20 +436,48 @@ function searchLoops(shapes, curveSegments, precision) {
   const tNodes = new Set();
   for (const q of tPts) {
     const n = findNode(q.x, q.y);
-    if (n >= 0) tNodes.add(n);
+    if (n >= 0 && !q.along) tNodes.add(n);
   }
   const startOf = (sh, fwd) =>
     fwd ? { x: sh.x1, y: sh.y1 } : { x: sh.x2, y: sh.y2 };
   const endOf = (sh, fwd) => startOf(sh, !fwd);
   // steps: a loop's edges in order, { si, fwd, from: node it leaves }.
+  // Two lines overlapping along one line divide each other where each ends,
+  // and a loop runs from a piece of one into a piece of the other: those
+  // join too, or a short line drawn over a side would add two vertices to it
+  // (and renumber the side's faces).  Only where nothing but such an end
+  // divides: at a T-junction an outline passing from one line to another
+  // along it always kept its vertex (two overlapping rectangles' union), and
+  // saved face names count it -- as they count a crossing there.
+  const alongNodes = new Set();
+  const dividedOtherwise = new Set();
+  for (const p of splitPts.flat()) {
+    const n = findNode(p.x, p.y);
+    if (n >= 0) (p.along ? alongNodes : dividedOtherwise).add(n);
+  }
+  for (const n of dividedOtherwise) alongNodes.delete(n);
+  const alongOneLine = (a, b) => {
+    const ax = a.x2 - a.x1,
+      ay = a.y2 - a.y1,
+      bx = b.x2 - b.x1,
+      by = b.y2 - b.y1;
+    return (
+      Math.abs(ax * by - ay * bx) <
+      1e-6 * Math.hypot(ax, ay) * Math.hypot(bx, by)
+    );
+  };
   const mergeThroughT = (steps) => {
     const n = steps.length;
     const joins = (k) => {
-      const a = subEntries[steps[(k - 1 + n) % n].si].line;
+      const a = subEntries[steps[(k - 1 + n) % n].si];
+      const b = subEntries[steps[k].si];
+      if (a.line != null && a.line === b.line && tNodes.has(steps[k].from))
+        return true;
       return (
-        a != null &&
-        a === subEntries[steps[k].si].line &&
-        tNodes.has(steps[k].from)
+        a.shape.type === "line" &&
+        b.shape.type === "line" &&
+        alongNodes.has(steps[k].from) &&
+        alongOneLine(a.shape, b.shape)
       );
     };
     const first = steps.findIndex((_, k) => !joins(k));
@@ -467,7 +495,10 @@ function searchLoops(shapes, curveSegments, precision) {
         const last = out[out.length - 1];
         const e = endOf(sh, st.fwd);
         last.shape = { ...last.shape, x2: e.x, y2: e.y };
-      } else if (sh.type === "line" && subEntries[st.si].line != null) {
+      } else if (
+        sh.type === "line" &&
+        (subEntries[st.si].line != null || joins((k + 1) % n))
+      ) {
         const a = startOf(sh, st.fwd);
         const b = endOf(sh, st.fwd);
         out.push({

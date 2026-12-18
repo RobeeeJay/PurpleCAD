@@ -1490,6 +1490,63 @@ describe("sketch region detection", () => {
   });
 });
 
+// A side drawn as two lines overlapping along the same line is one side.
+// Neither divided the other where it ended, so each end dangled and the
+// strip beside them was no region: an LCR meter's 1 mm strip, Fusion's
+// profile of 62.8 mm2, matched nothing.
+describe("a side drawn as two overlapping lines", () => {
+  it("bounds the region beside it", () => {
+    const regions = regionsWithShapes(
+      [
+        L(0, 1, 10, 1),
+        L(10, 1, 10, 0),
+        L(0, 0, 6, 0),
+        L(4, 0, 10, 0),
+        L(0, 0, 0, 1),
+      ],
+      32,
+      0.001,
+    );
+    const areas = regions.map((r) => polyArea(r.polygon));
+    expect(areas, "region areas").toEqual([expect.closeTo(10, 9)]);
+    // and as ONE edge: saved face names (side{k}) count the vertices.
+    expect(regions[0].polygon.length, "rectangle's vertices").toBe(4);
+  });
+
+  it("keeps one edge where a short line is drawn over part of a side", () => {
+    const regions = regionsWithShapes(
+      [...squareLines(), L(1, 4, 3, 4)],
+      32,
+      0.001,
+    );
+    expect(regions.map((r) => r.polygon.length)).toEqual([4]);
+  });
+
+  // A crossing keeps its vertex, as it always did: here the inner circle
+  // crosses the long line exactly where the short one ends.  The half disc
+  // of the outer circle runs straight along the line through that crossing.
+  it("keeps the vertex where a curve crosses the line at an overlap's end", () => {
+    for (const lines of [
+      [L(-3, 0, 3, 0), L(-2, 0, 2, 0)],
+      [L(-2, 0, 2, 0), L(-3, 0, 3, 0)],
+    ]) {
+      const regions = regionsWithShapes(
+        [...lines, C(0, 0, 3), C(0, 0, 2)],
+        32,
+        0.001,
+      );
+      const halfDisc = regions.find(
+        (r) => Math.abs(polyArea(r.polygon) - (9 * Math.PI) / 2) < 0.1,
+      );
+      const onLine = halfDisc.polygon.filter((p) => Math.abs(p.y) < 1e-9);
+      expect(
+        onLine.map((p) => p.x).sort((a, b) => a - b),
+        "half disc's vertices along the line",
+      ).toEqual([-3, -2, 2, 3]);
+    }
+  });
+});
+
 // A circle tangent to a line divides both where they touch, as Fusion's
 // profiles do.  Rounding put a chamfer tool's circle 1.2e-14 clear of its
 // line, the intersection found nothing, and the two slivers either side of

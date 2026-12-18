@@ -1831,7 +1831,19 @@ sources are picked) that reuses the creation UI.
   and push/pull could no longer offset the lid's faces together. A probe that
   compared regions by area and shapes called them identical; count the
   vertices. Crossing splits are NOT merged -- saved `side{k}` face names count
-  those vertices (`loopFaces.test.js`).
+  those vertices (`loopFaces.test.js`). Two lines overlapping ALONG one line
+  divide each other where each ends (`lineEndsOnLine`'s `along`; they used to
+  be skipped as parallel, so an LCR meter's side drawn as two overlapping
+  lines dangled and its strip was no region). The shared piece is one edge
+  drawn twice, which the node graph drops, and the outline joins through an
+  overlap's end only where nothing else divides there (`alongNodes`): a curve
+  crossing at that end keeps its vertex, and overlap ends never count as
+  T-junctions for the same-line merge, or a long line that won the shared
+  piece would merge straight through the crossing. Sketches with such
+  overlaps can change vertex counts (24 of the 585 dump sketches changed, 9
+  of them in vertex counts: slivers and doubled regions gone, same-line
+  merges at T-junctions). A circle drawn twice is one loop, and a line within
+  1e-9 of a circle touches it once.
 - **The 3D ground ruler is centred on the RAW camera target — never add a
   screen-space shift to it.** The compact axis indicator shifts right by
   `camRight * halfPanelWidth` to clear the left panel, but `camRight` rotates
