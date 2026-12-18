@@ -460,10 +460,19 @@ export function lineCircleIntersect(line, circle) {
   const b = 2 * (fx * dx + fy * dy);
   const c = fx * fx + fy * fy - r * r;
   const disc = b * b - 4 * a * c;
-  if (disc < 0) return [];
+  // A line that only touches the circle can round to a hair clear of it --
+  // a chamfer tool's circle sits 1.2e-14 off the line it is tangent to --
+  // and then neither was divided where they touch, and Fusion's two
+  // profiles either side of the touch were one sliver here.  As for two
+  // circles, a touch within 1e-9 is a touch, once, at the foot of the
+  // perpendicular.
+  if (disc < 0) {
+    const t = -b / (2 * a);
+    if (Math.hypot(x1 + t * dx - cx, y1 + t * dy - cy) - r > 1e-9) return [];
+  }
   const sq = Math.sqrt(Math.max(0, disc));
   const EPS = 1e-6;
-  return [(-b - sq) / (2 * a), (-b + sq) / (2 * a)]
+  return (sq > 0 ? [(-b - sq) / (2 * a), (-b + sq) / (2 * a)] : [-b / (2 * a)])
     .filter((t) => t > EPS && t < 1 - EPS)
     .map((t) => {
       const x = x1 + t * dx,

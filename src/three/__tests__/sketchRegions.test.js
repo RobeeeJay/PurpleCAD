@@ -1490,6 +1490,34 @@ describe("sketch region detection", () => {
   });
 });
 
+// A circle tangent to a line divides both where they touch, as Fusion's
+// profiles do.  Rounding put a chamfer tool's circle 1.2e-14 clear of its
+// line, the intersection found nothing, and the two slivers either side of
+// the touch came out as one loop pinched there, matching neither profile.
+describe("a circle touching a line", () => {
+  it("divides the line where it touches, even a hair clear of it", () => {
+    const regions = regionsWithShapes(
+      [
+        L(-1, 0, 1, 0),
+        L(1, 0, 1, 1),
+        L(1, 1, -1, 1),
+        L(-1, 1, -1, 0),
+        { type: "circle", cx: 0, cy: 1 + 1e-12, r: 1 },
+      ],
+      32,
+      0.001,
+    );
+    const areas = regions.map(
+      (r) => polyArea(r.polygon) - r.holes.reduce((a, h) => a + polyArea(h), 0),
+    );
+    const corners = areas.filter((a) => Math.abs(a - (1 - Math.PI / 4)) < 1e-3);
+    expect(
+      corners.length,
+      `region areas ${areas.map((a) => a.toFixed(4))}`,
+    ).toBe(2);
+  });
+});
+
 // Fusion counts a curve drawn twice once.  Two copies of a circle used to
 // come back as two loops of equal area, neither holding the other, so both
 // were holes of the ring round them and the ring's area lost the bore twice:
