@@ -1843,7 +1843,11 @@ sources are picked) that reuses the creation UI.
   overlaps can change vertex counts (24 of the 585 dump sketches changed, 9
   of them in vertex counts: slivers and doubled regions gone, same-line
   merges at T-junctions). A circle drawn twice is one loop, and a line within
-  1e-9 of a circle touches it once.
+  1e-9 of a circle touches it once. Divided, a curve drawn twice is one edge
+  too: arc and bezier pieces between the same two nodes through the same
+  middle are dropped like straight ones. Only straight ones used to be, and
+  a fan's two rings drawn twice doubled every cycle through them until the
+  sketch passed the enumeration limit and came back as one region of ten.
 - **The 3D ground ruler is centred on the RAW camera target — never add a
   screen-space shift to it.** The compact axis indicator shifts right by
   `camRight * halfPanelWidth` to clear the left panel, but `camRight` rotates

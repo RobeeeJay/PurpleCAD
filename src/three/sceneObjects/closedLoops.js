@@ -409,21 +409,48 @@ function searchLoops(shapes, curveSegments, precision) {
     return null;
   });
 
-  // Two straight pieces between the same two nodes are one edge drawn twice:
-  // a construction leg laid along a rectangle's side, once the side is split
-  // where the next leg starts on it.  Kept, they made a cycle of no area and
-  // could stand in for the side, so the outline loop named the leg instead
-  // of the side and a profile matched by its shapes stopped finding it.  The
-  // piece from the earlier shape -- the outline, drawn first -- is kept.
-  const straightAt = new Map();
+  // Two pieces of one kind between the same two nodes, through the same
+  // middle, are one edge drawn twice.  Straight ones: a construction leg laid
+  // along a rectangle's side, once the side is split where the next leg
+  // starts on it.  Kept, they made a cycle of no area and could stand in for
+  // the side, so the outline loop named the leg instead of the side and a
+  // profile matched by its shapes stopped finding it.  Arcs and beziers: a
+  // circle or spline drawn twice and divided by something, whose copies
+  // doubled every cycle through them -- a fan's sketch of two rings drawn
+  // twice passed the enumeration limit and came back as one region of ten.
+  // The piece from the earlier shape -- the outline, drawn first -- is kept.
+  const middle = (sh) => {
+    if (sh.type === "line")
+      return { x: (sh.x1 + sh.x2) / 2, y: (sh.y1 + sh.y2) / 2 };
+    if (sh.type === "arc") {
+      let end = sh.endAngle;
+      while (end < sh.startAngle) end += 2 * Math.PI;
+      const a = (sh.startAngle + end) / 2;
+      return { x: sh.cx + sh.r * Math.cos(a), y: sh.cy + sh.r * Math.sin(a) };
+    }
+    return {
+      x: (sh.p0.x + 3 * sh.p1.x + 3 * sh.p2.x + sh.p3.x) / 8,
+      y: (sh.p0.y + 3 * sh.p1.y + 3 * sh.p2.y + sh.p3.y) / 8,
+    };
+  };
+  const piecesAt = new Map();
   shapeNodes.forEach((sn, si) => {
-    if (!sn || sn.a === sn.b || subEntries[si].shape.type !== "line") return;
+    if (!sn || sn.a === sn.b) return;
+    const sh = subEntries[si].shape;
     const key = `${Math.min(sn.a, sn.b)},${Math.max(sn.a, sn.b)}`;
-    const prev = straightAt.get(key);
-    if (prev == null) return straightAt.set(key, si);
+    const m = middle(sh);
+    const here = piecesAt.get(key) ?? [];
+    const k = here.findIndex((p) => {
+      const o = subEntries[p].shape;
+      if (o.type !== sh.type) return false;
+      const q = middle(o);
+      return Math.hypot(q.x - m.x, q.y - m.y) < EPS;
+    });
+    if (k < 0) return piecesAt.set(key, [...here, si]);
+    const prev = here[k];
     const drop = subEntries[si].origIdx < subEntries[prev].origIdx ? prev : si;
     shapeNodes[drop] = null;
-    if (drop === prev) straightAt.set(key, si);
+    if (drop === prev) here[k] = si;
   });
 
   // A line split where another line merely ENDS on it is still one edge of a

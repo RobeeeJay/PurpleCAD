@@ -1594,6 +1594,34 @@ describe("a circle drawn twice", () => {
     expect(area, `ring area ${area}`).toBeCloseTo(8 * Math.PI, 2);
     expect(regions.length, `${regions.length} regions`).toBe(2);
   });
+
+  // Divided, the two copies gave two arcs between each pair of nodes, and
+  // the cycles through either copy multiplied past the enumeration limit:
+  // a fan's sketch of two rings drawn twice and four blade arcs came back as
+  // one region instead of ten, and its loft sections matched nothing.
+  it("is one curve once something divides it", () => {
+    const areas = (shapes) =>
+      regionsWithShapes(shapes, 32, 0.001).map((r) =>
+        polyArea(r.polygon).toFixed(3),
+      );
+    expect(
+      areas([C(0, 0, 3), L(-3, 0, 3, 0), C(0, 0, 3)]),
+      "region areas, drawn twice",
+    ).toEqual(areas([C(0, 0, 3), L(-3, 0, 3, 0)]));
+    // A spline the same way: here an arch over a line, split by an upright.
+    const P = (x, y) => ({ x, y });
+    const arch = {
+      type: "bezier",
+      p0: P(-3, 0),
+      p1: P(-2, 4),
+      p2: P(2, 4),
+      p3: P(3, 0),
+    };
+    const once = [arch, L(-3, 0, 3, 0), L(0, 0, 0, 4)];
+    expect(areas([...once, arch]), "region areas, spline drawn twice").toEqual(
+      areas(once),
+    );
+  });
 });
 
 describe("region detection is bounded on dense input", () => {
