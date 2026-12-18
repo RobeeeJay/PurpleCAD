@@ -187,23 +187,35 @@ async function addExtrude(
     // later step changes still has its prism's volume, so that names it
     // first; the rest take the nearest of Fusion's finished bodies.  Nearest
     // alone swapped the medal's spindle and ring: both prisms are centred
-    // where the finished ring is, and the spindle grows taller later.
+    // where the finished ring is, and the spindle grows taller later.  When
+    // several prisms have that volume the body takes the nearest of them:
+    // the first in Fusion's order took it, and a drum stick holder's two
+    // equal sticks swapped.
     const maxId = maxItemId(store.history);
     const defs = defsFrom(maxId + 1);
     const vars = variablesToMap(useStore.getState().variables);
     const names = new Array(defs.length);
     const free = new Set(step.bodyNames);
-    defs.forEach((def, i) => {
-      const v = step.profiles[i].area * Math.abs(resolveItemDepth(def, vars));
-      const same = [...free].filter(
-        (n) => Math.abs(finished.volumes[n] - v) <= VOLUME_MATCH * v,
-      );
-      if (same.length !== 1) return;
-      names[i] = same[0];
-      free.delete(same[0]);
-    });
     const centre = (n) =>
       new THREE.Vector3(...(finished.centres[n] ?? [0, 0, 0]));
+    const byVolume = new Map();
+    defs.forEach((def, i) => {
+      const v = step.profiles[i].area * Math.abs(resolveItemDepth(def, vars));
+      const same = step.bodyNames.filter(
+        (n) => Math.abs(finished.volumes[n] - v) <= VOLUME_MATCH * v,
+      );
+      if (same.length === 1)
+        byVolume.set(same[0], [...(byVolume.get(same[0]) ?? []), i]);
+    });
+    for (const [n, prisms] of byVolume) {
+      const [i] = prisms.sort(
+        (a, b) =>
+          prismCentre(defs[a]).distanceTo(centre(n)) -
+          prismCentre(defs[b]).distanceTo(centre(n)),
+      );
+      names[i] = n;
+      free.delete(n);
+    }
     defs.forEach((def, i) => {
       if (names[i]) return;
       const at = prismCentre(def);

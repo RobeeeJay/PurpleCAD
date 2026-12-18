@@ -1022,6 +1022,90 @@ describe("executeFusionPlan", () => {
     expect(v.Right).toBeCloseTo(1.4, 9);
   }, 60000);
 
+  // Two equal prisms made as new bodies both have the volume of the one a
+  // later step leaves alone, and the first in Fusion's profile order took
+  // its name: a drum stick holder's two sticks swapped, so a later Offset
+  // Faces looked for its face on the other stick.  The unchanged body is
+  // where its prism is.
+  it("names the unchanged one of two equal new bodies by where it is", async () => {
+    useStore.getState().newDocument();
+    const square = (x0) => [
+      line(`${x0},0`, `${x0 + 1},0`),
+      line(`${x0 + 1},0`, `${x0 + 1},1`),
+      line(`${x0 + 1},1`, `${x0},1`),
+      line(`${x0},1`, `${x0},0`),
+    ];
+    const profile = (x) => ({
+      type: "adsk::fusion::Profile",
+      sketch: "Squares",
+      area: 1,
+      centroid: [x, 0.5, 0],
+    });
+    const extrude = (operation, cm, profiles, bodies) => ({
+      operation,
+      hasTwoExtents: false,
+      isThinExtrude: false,
+      extentOne: {
+        type: "adsk::fusion::DistanceExtentDefinition",
+        distance: { expression: `${cm * 10} mm`, value: cm },
+      },
+      taperAngleOne: { value: 0 },
+      profile: { items: profiles },
+      bodies: {
+        items: bodies.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+      },
+      startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+    });
+    const probe = {
+      format: "purplecad-fusion-probe",
+      version: 5,
+      userParameters: [],
+      timeline: [
+        {
+          name: "Squares",
+          entityType: "adsk::fusion::Sketch",
+          entity: {
+            name: "Squares",
+            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            curves: [...square(-2), ...square(1)],
+            constraints: [],
+            dimensions: [],
+          },
+        },
+        {
+          name: "Extrude1",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          // The right square first, and the body that changes first.
+          entity: extrude(
+            3,
+            0.5,
+            [profile(1.5), profile(-1.5)],
+            ["Changed", "Kept"],
+          ),
+        },
+        {
+          name: "Extrude2",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          entity: extrude(0, 1, [profile(1.5)], ["Changed"]),
+          inputs: {
+            participantBodies: [
+              { type: "adsk::fusion::BRepBody", name: "Changed" },
+            ],
+          },
+        },
+      ],
+      bodies: [
+        { name: "Changed", volume: 1, min: [1, 0, 0], max: [2, 1, 1] },
+        { name: "Kept", volume: 0.5, min: [-2, 0, 0], max: [-1, 1, 0.5] },
+      ],
+    };
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const v = blockVolumes();
+    expect(v.Kept, JSON.stringify(v)).toBeCloseTo(0.5, 9);
+    expect(v.Changed, JSON.stringify(v)).toBeCloseTo(1, 9);
+  }, 60000);
+
   // One Fusion fillet can round edges of several bodies.  Run on the first
   // body alone, the second's edges weren't on it and stayed sharp.
   it("fillets the edges of two bodies in one Fusion fillet, each on its own body", async () => {
