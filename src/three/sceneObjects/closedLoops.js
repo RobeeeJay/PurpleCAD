@@ -706,7 +706,31 @@ function searchLoops(shapes, curveSegments, precision) {
   });
 
   // ── Direct loops for self-closing shapes that were NOT split ─────────
+  // A circle or ellipse drawn twice is one loop, as Fusion counts it.  Both
+  // used to come back, of equal area, so neither held the other and both
+  // were holes of whatever surrounded them: a magnifier's ring lost its bore
+  // twice and matched no profile.  The earlier shape is kept.
+  const drawn = [];
+  const drawnBefore = (shape) => {
+    const same = (a, b) =>
+      ["cx", "cy", "r", "rx", "ry"].every(
+        (k) => Math.abs((a[k] ?? 0) - (b[k] ?? 0)) < EPS,
+      ) &&
+      Math.abs(
+        Math.sin((a.rotation ?? 0) - (b.rotation ?? 0)) *
+          ((a.rx ?? 0) - (a.ry ?? 0)),
+      ) < EPS;
+    if (drawn.some((d) => d.type === shape.type && same(d, shape))) return true;
+    drawn.push(shape);
+    return false;
+  };
   solidEntries.forEach(({ shape, origIdx }) => {
+    if (
+      (shape.type === "circle" && !splitCircleOrigIdxs.has(origIdx)) ||
+      shape.type === "ellipse"
+    ) {
+      if (drawnBefore(shape)) return;
+    }
     if (shape.type === "circle" && !splitCircleOrigIdxs.has(origIdx)) {
       const segs =
         precision != null

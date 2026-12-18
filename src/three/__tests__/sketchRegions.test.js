@@ -1490,6 +1490,27 @@ describe("sketch region detection", () => {
   });
 });
 
+// Fusion counts a curve drawn twice once.  Two copies of a circle used to
+// come back as two loops of equal area, neither holding the other, so both
+// were holes of the ring round them and the ring's area lost the bore twice:
+// a magnifier adapter's loft section matched no profile.
+describe("a circle drawn twice", () => {
+  it("is one hole in the ring round it", () => {
+    const circle = (r) => ({ type: "circle", cx: 1, cy: 2, r });
+    const regions = regionsWithShapes(
+      [circle(3), circle(1), circle(1)],
+      32,
+      0.001,
+    );
+    const ring = regions.find((r) => polyArea(r.polygon) > 20);
+    const area =
+      polyArea(ring.polygon) - ring.holes.reduce((a, h) => a + polyArea(h), 0);
+    expect(ring.holes.length, "holes in the ring").toBe(1);
+    expect(area, `ring area ${area}`).toBeCloseTo(8 * Math.PI, 2);
+    expect(regions.length, `${regions.length} regions`).toBe(2);
+  });
+});
+
 describe("region detection is bounded on dense input", () => {
   const grid = (n) => {
     const shapes = [];
