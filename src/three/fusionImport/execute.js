@@ -17,7 +17,12 @@ import { resolveItemDepth } from "../geometryParams.js";
 import { MOVED_AND_TURNED } from "../../store/uiToolReset.js";
 import { variablesToMap } from "../../utils/formulas.js";
 import { loftItem, touchingItems, withCommitGuard } from "../occClient.js";
-import { addBevel, addPushPull, localSelection } from "./bodyEdits.js";
+import {
+  addBevel,
+  addPushPull,
+  addSplit,
+  localSelection,
+} from "./bodyEdits.js";
 import { withLiveDepth, withLivePolygons } from "../csgUtils.js";
 import { readFaceProfile } from "../cameraControls/extrudeGeometry.js";
 import { activePrecision } from "../resolution.js";
@@ -115,6 +120,21 @@ async function faceProfiles(step, bodies, tainted) {
 // An extrude the way the Extrude tool commits it: a lone prism is an item, a
 // join or a multi-area body is one extrudeUnion step with the prisms embedded,
 // a cut is one extrudeCut step per body it cuts.
+// Fusion's name for each body, to the item that is that body now.  Names
+// Fusion gave apart that are one body here (a cut's lumps, a pattern's
+// copies) stay together: when a step gives one of them a new item, the rest
+// go with it.  Left behind, they named the item that step consumed, and a
+// Remove of one deleted it from under the step: a filament slicer's spring
+// lost its whole body to the join that had replaced it.
+class BodyNames extends Map {
+  set(name, id) {
+    const old = this.get(name);
+    if (old != null && old !== id)
+      for (const [n, i] of this) if (i === old) super.set(n, id);
+    return super.set(name, id);
+  }
+}
+
 async function addExtrude(
   step,
   sketchId,
@@ -595,7 +615,7 @@ export async function executeFusionPlan(plan) {
   const sketches = new Map();
   // Per sketch id, the shape each of its planned texts became (or null).
   const sketchTexts = new Map();
-  const bodies = new Map();
+  const bodies = new BodyNames();
   // Each name a failed step wrote, with the step it failed at.
   const tainted = new Map();
   const failed = [];
@@ -685,6 +705,43 @@ export async function executeFusionPlan(plan) {
           built.push({ step: step.name, id });
         }
         await waitForSettled();
+      } else if (step.kind === "split") {
+        // The +normal side's piece is the new body; the other keeps the
+        // name (features.js#splitStep).
+        const [made, kept] = await addSplit(step, bodies.get(step.bodyName), [
+          shown(step.newName),
+          shown(step.bodyName),
+        ]);
+        bodies.set(step.newName, made);
+        bodies.set(step.bodyName, kept);
+        built.push(
+          { step: step.name, id: made },
+          { step: step.name, id: kept },
+        );
+      } else if (step.kind === "remove") {
+        const id = bodies.get(step.bodyName);
+        // Lumps or copies Fusion named apart are one body here; removing it
+        // would take the others too.
+        const shared = [...bodies]
+          .filter(([n, i]) => i === id && n !== step.bodyName)
+          .map(([n]) => n);
+        const live = useStore
+          .getState()
+          .items.find((i) => i.id === id && i.visible !== false);
+        if (shared.length)
+          notes.push(
+            `${step.name}: ${step.bodyName} left in, because it is one body here with ${shared.join(", ")}`,
+          );
+        else if (!live)
+          // A later step consumed it: deleting it would undo that step.
+          throw new Error(
+            `${step.name}: ${step.bodyName} is no longer a body of its own here`,
+          );
+        else {
+          useStore.getState().deleteItem(id);
+          await waitForSettled();
+        }
+        bodies.delete(step.bodyName);
       } else if (step.kind === "pattern") {
         // As the Pattern dialog commits one.  Fusion's copies are separate
         // bodies; here every copy's name stands for this one.

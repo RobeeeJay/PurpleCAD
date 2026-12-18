@@ -9,7 +9,12 @@ import {
   commitChamferResult,
 } from "../cameraControls/chamferCommit.js";
 import { commitPushPull } from "../cameraControls/pushPull.js";
-import { chamferOrFilletItem, withCommitGuard } from "../occClient.js";
+import {
+  chamferOrFilletItem,
+  splitItem,
+  withCommitGuard,
+} from "../occClient.js";
+import { maxItemId } from "../../store/internals.js";
 import { buildBrushTransform } from "../csgUtils.js";
 import { activePrecision } from "../resolution.js";
 import { waitForSettled } from "../../api/settle.js";
@@ -284,4 +289,61 @@ export async function addPushPull(step, itemId) {
   });
   if (!done) throw new Error(`${step.name}: the push/pull was refused`);
   await waitForSettled();
+}
+
+// A plane Split as the Split dialog commits one: both pieces carry the
+// re-cut recipe and the body is hidden from the step on.  `names` are the
+// pieces' names, the +normal side's first.  Returns their ids in that order.
+// No mesh fallback: a piece OCC can't cut can't be re-cut on a recalc
+// either.
+export async function addSplit(step, itemId, names) {
+  const state = useStore.getState();
+  const target = state.items.find((i) => i.id === itemId);
+  // The turn that takes +Z onto the normal, read off the normal with atan2:
+  // Rx(a) Ry(b) takes +Z to (sin b, -sin a cos b, cos a cos b).  Through a
+  // quaternion the Euler comes back by asin, which near a quarter turn about
+  // Y (a plane facing along X) loses half its digits, and the cut leaned
+  // 2e-8 rad.
+  const [nx, ny, nz] = new THREE.Vector3(...step.normal).normalize().toArray();
+  const [x, y, z] = step.point;
+  const plane = {
+    position: { x, y, z },
+    rotation: {
+      x: Math.atan2(-ny, nz),
+      y: Math.atan2(nx, Math.hypot(ny, nz)),
+      z: 0,
+    },
+  };
+  const printPrecision = activePrecision();
+  const result = await withCommitGuard(() =>
+    splitItem({ target, plane, allItems: state.items, printPrecision }),
+  );
+  if (!result?.partA || !result?.partB)
+    throw new Error(
+      `${step.name}: the plane doesn't cut ${target.name} in two`,
+    );
+  const firstId = maxItemId(state.history) + 1;
+  const parts = [result.partA, result.partB].map((p, i) => ({
+    id: firstId + i,
+    name: names[i],
+    type: "csg",
+    children: [],
+    parentId: target.parentId ?? null,
+    position: p.position,
+    rotation: { x: 0, y: 0, z: 0 },
+    scale: { x: 1, y: 1, z: 1 },
+    geometryData: p.geometryData,
+    regenerator: {
+      kind: "split",
+      sourceId: target.id,
+      plane,
+      side: i === 0 ? "a" : "b",
+      center: p.position,
+      regeneratedAt: printPrecision,
+    },
+    ...(target.material && { material: target.material }),
+  }));
+  state.splitIntoParts(target.id, parts);
+  await waitForSettled();
+  return parts.map((p) => p.id);
 }

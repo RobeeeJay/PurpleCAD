@@ -41,6 +41,8 @@ import {
   kind,
   loftStep,
   moveStep,
+  removeStep,
+  splitStep,
 } from "./features.js";
 
 // How far a spline's cubic chain may stray from the Fusion curve: 1 um.
@@ -666,6 +668,16 @@ export function stepIO(step) {
       return { reads: bodies([step.from]), writes: bodies([step.to]) };
     case "move":
       return { reads: bodies(step.bodyNames), writes: bodies(step.bodyNames) };
+    case "split":
+      return {
+        reads: bodies([step.bodyName]),
+        writes: bodies([step.bodyName, step.newName]),
+      };
+    case "remove":
+      return {
+        reads: bodies([step.bodyName]),
+        writes: bodies([step.bodyName]),
+      };
     case "pattern":
       return { reads: bodies([step.source]), writes: bodies(step.copies) };
     case "pushpull":
@@ -828,6 +840,10 @@ export function planFromProbe(probe, { up } = {}) {
       planned = [offsetFacesStep(entry, bodies, here, report)];
     else if (k === "MoveFeature")
       planned = [moveStep(entry, bodies, here, report)];
+    else if (k === "SplitBodyFeature")
+      planned = [splitStep(entry, bodies, here, report)];
+    else if (k === "RemoveFeature")
+      planned = [removeStep(entry, bodies, report)];
     else if (k === "CircularPatternFeature")
       planned = [patternStep(entry, bodies, here, report)];
     else if (k === "RectangularPatternFeature")

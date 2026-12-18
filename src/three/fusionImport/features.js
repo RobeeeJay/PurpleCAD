@@ -669,6 +669,81 @@ export function copyStep(entry, bodies, report) {
   return { kind: "copy", name, from: from[0].name, to: to[0].name };
 }
 
+// A Fusion Split by a plane as PurpleCAD's plane-cut Split: one body into
+// the piece on each side.  The plane is a flat face's or a construction
+// plane's, extended to cut the whole body.  Fusion keeps the body's name for
+// one piece and names the other, and the dump doesn't say which is which.
+// Wherever the dumps show both pieces where Fusion left them, the one that
+// keeps the name lies on the side the face's normal points away from -- read
+// off the finished bodies' boxes, not measured in Fusion.
+export function splitStep(entry, bodies, toScene, report) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const split = items(f.splitBodies).map((b) => b.name);
+  const made = items(entry.entity.bodies).map((b) => b.name);
+  if (split.length !== 1)
+    return skip(`it splits ${split.length} bodies at once`);
+  if (!bodies.has(split[0]))
+    return skip(`its body ${split[0]} was not imported`);
+  if (made.length !== 2 || made[0] !== split[0])
+    return skip(
+      `it makes ${made.length} bodies, and PurpleCAD's Split makes two`,
+    );
+  if (!entry.entity.isSplittingToolExtended)
+    return skip("its splitting tool isn't extended to cut the whole body");
+  const tool = f.splittingTool;
+  let point, normal;
+  if (kind(tool?.type) === "BRepFace" && tool.surface === "Plane") {
+    point = tool.point;
+    normal = tool.normal;
+  } else if (
+    kind(tool?.type) === "ConstructionPlane" &&
+    tool.transform?.array
+  ) {
+    // The plane's frame: its origin, and its Z axis as the normal.
+    const a = tool.transform.array;
+    point = [a[3], a[7], a[11]];
+    normal = [a[2], a[6], a[10]];
+  }
+  if (!point || !normal)
+    return skip(
+      `it splits with a ${kind(tool?.type) || "tool"}${tool?.surface ? ` (${tool.surface})` : ""}, not a plane`,
+    );
+  bodies.add(made[1]);
+  return {
+    kind: "split",
+    name,
+    bodyName: split[0],
+    newName: made[1],
+    point: new THREE.Vector3(...point).applyMatrix4(toScene).toArray(),
+    normal: new THREE.Vector3(...normal).transformDirection(toScene).toArray(),
+  };
+}
+
+// Fusion's Remove of a body: deleted here, from that step on.
+export function removeStep(entry, bodies, report) {
+  const name = entry.name;
+  const target = items(entry.inputs?.itemToRemove)[0];
+  if (kind(target?.type) !== "BRepBody") {
+    report.push(
+      `${name}: not imported yet, because it removes a ${kind(target?.type) || "selection"}, not a body`,
+    );
+    return null;
+  }
+  if (!bodies.has(target.name)) {
+    report.push(
+      `${name}: not imported yet, because its body ${target.name} was not imported`,
+    );
+    return null;
+  }
+  bodies.delete(target.name);
+  return { kind: "remove", name, bodyName: target.name };
+}
+
 // A Fusion fillet's or chamfer's edge sets, one step each: a PurpleCAD
 // bevel has one size.  A fillet set needs a constant radius; a chamfer set an
 // equal distance, a distance and an angle, or two distances.
