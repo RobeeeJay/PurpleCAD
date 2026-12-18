@@ -241,11 +241,22 @@ export function packWorldCurveRuns(runs, toWorld) {
   return out;
 }
 
-// How far `pt` is from the nearest edge of closed polygon `poly`.
-function outlineDistance(poly, pt) {
-  let best = Infinity;
-  poly.forEach((a, k) => {
-    const b = poly[(k + 1) % poly.length];
+// Whether `pt` lies within `eps` of an edge of closed polygon `poly`.  An
+// edge whose box, widened by eps, misses the point is skipped unmeasured:
+// measuring every edge for every point was half the time of grouping a
+// sketch of lettering (a 163-hole region against each of its counters).
+function nearOutline(poly, pt, eps) {
+  const n = poly.length;
+  for (let k = 0; k < n; k++) {
+    const a = poly[k],
+      b = poly[(k + 1) % n];
+    if (
+      (pt.x < a.x - eps && pt.x < b.x - eps) ||
+      (pt.x > a.x + eps && pt.x > b.x + eps) ||
+      (pt.y < a.y - eps && pt.y < b.y - eps) ||
+      (pt.y > a.y + eps && pt.y > b.y + eps)
+    )
+      continue;
     const dx = b.x - a.x,
       dy = b.y - a.y;
     const len2 = dx * dx + dy * dy;
@@ -256,9 +267,23 @@ function outlineDistance(poly, pt) {
             Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / len2),
           )
         : 0;
-    best = Math.min(best, Math.hypot(pt.x - a.x - t * dx, pt.y - a.y - t * dy));
-  });
-  return best;
+    if (Math.hypot(pt.x - a.x - t * dx, pt.y - a.y - t * dy) < eps) return true;
+  }
+  return false;
+}
+
+function polyBox(poly) {
+  let x0 = Infinity,
+    y0 = Infinity,
+    x1 = -Infinity,
+    y1 = -Infinity;
+  for (const p of poly) {
+    if (p.x < x0) x0 = p.x;
+    if (p.x > x1) x1 = p.x;
+    if (p.y < y0) y0 = p.y;
+    if (p.y > y1) y1 = p.y;
+  }
+  return { x0, y0, x1, y1 };
 }
 
 // Returns [{ polygon, holes, entries }, ...] where:
@@ -279,6 +304,7 @@ export function groupLoopsWithHoles(loops) {
   if (loops.length === 0) return [];
   const areas = loops.map(polyArea);
   const centroids = loops.map(polyCentroid);
+  const boxes = loops.map(polyBox);
 
   // A loop is only a valid parent when the child is FULLY contained —
   // i.e. every polygon point of the child is inside (or exactly on the
@@ -298,17 +324,32 @@ export function groupLoopsWithHoles(loops) {
   // accepted before.
   const isFullyContained = (childIdx, parentIdx) => {
     const parent = loops[parentIdx];
-    const pc = polyCentroid(parent);
+    const pc = centroids[parentIdx];
     const EPS = 1e-4;
     return loops[childIdx].every((pt) => {
       if (polyContainsPoint(parent, pt)) return true;
-      if (outlineDistance(parent, pt) < EPS) return true;
+      if (nearOutline(parent, pt, EPS)) return true;
       const nudged = {
         x: pt.x + (pc.x - pt.x) * EPS,
         y: pt.y + (pc.y - pt.y) * EPS,
       };
       return polyContainsPoint(parent, nudged);
     });
+  };
+
+  // A child's box lies inside its parent's, widened by what the test above
+  // lets through: EPS at the outline, and the nudge, which moves a point at
+  // most 1e-4 of its distance to the parent's centroid (inside the box, so
+  // at most about 1e-4 of the box's diagonal).  Boxes rule out most pairs of
+  // a sketch with thousands of loops before any point is tested.
+  const boxInside = (c, p) => {
+    const m = 1e-4 + 2e-4 * Math.hypot(p.x1 - p.x0, p.y1 - p.y0);
+    return (
+      c.x0 >= p.x0 - m &&
+      c.y0 >= p.y0 - m &&
+      c.x1 <= p.x1 + m &&
+      c.y1 <= p.y1 + m
+    );
   };
 
   // For each loop: find the direct parent = smallest-area loop that
@@ -320,9 +361,10 @@ export function groupLoopsWithHoles(loops) {
       if (j === idx) continue;
       if (
         areas[j] > areas[idx] &&
+        areas[j] < bestArea &&
+        boxInside(boxes[idx], boxes[j]) &&
         polyContainsPoint(loops[j], centroids[idx]) &&
-        isFullyContained(idx, j) &&
-        areas[j] < bestArea
+        isFullyContained(idx, j)
       ) {
         best = j;
         bestArea = areas[j];
@@ -350,7 +392,7 @@ export function groupLoopsWithHoles(loops) {
   const touchesOutline = (childIdx, parentIdx) => {
     const parent = loops[parentIdx];
     const child = loops[childIdx];
-    const on = child.map((pt) => outlineDistance(parent, pt) < 1e-4);
+    const on = child.map((pt) => nearOutline(parent, pt, 1e-4));
     const n = child.length;
     let places = 0;
     for (let k = 0; k < n; k++) {
@@ -361,7 +403,7 @@ export function groupLoopsWithHoles(loops) {
           x: (child[k].x + child[next].x) / 2,
           y: (child[k].y + child[next].y) / 2,
         };
-        if (outlineDistance(parent, mid) < 1e-7) return true;
+        if (nearOutline(parent, mid, 1e-7)) return true;
       }
       if (!on[(k - 1 + n) % n]) places++;
     }

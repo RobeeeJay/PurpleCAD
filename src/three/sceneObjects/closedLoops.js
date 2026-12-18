@@ -51,6 +51,7 @@ export {
 // keep it -- but beyond this many cycles the sketch is an overlapping
 // arrangement, and its regions are the faces below.
 const MAX_ENUMERATED_CYCLES = 128;
+const MAX_PIECES = 10000;
 const MAX_CYCLE_EDGES = 2000;
 
 export const findClosedLoopsWithShapes = (
@@ -344,18 +345,45 @@ function searchLoops(shapes, curveSegments, precision) {
     }
   }
 
-  // Too many split segments → the O(n²) node merge and the cycle DFS below get
-  // pathologically slow (a dense projected wireframe of crossing edges).  Bail
-  // out of region detection rather than freeze; the geometry still draws.
-  if (subEntries.length > 2500) return textLoops;
+  // Past this many pieces, region finding gives up rather than hold up every
+  // sketch edit; the geometry still draws.  It was 2500, for a node merge
+  // that scanned every node (a dense wireframe froze the app), and a Fusion
+  // sketch of lettering at 3088 pieces then had no regions at all.  With
+  // the merge on a grid and the hole grouping filtered by boxes, measured
+  // near the limit: random crossing lines 0.2 s at 8.5k pieces, a grid
+  // 0.3 s at 7.3k, overlapping circles (the costliest per piece) 1.4 s at
+  // 9.4k; the lettering 0.4 s.
+  if (subEntries.length > MAX_PIECES) return textLoops;
 
   // ── Build adjacency graph from sub-shapes ────────────────────────────
+  // Nodes are found through a grid of EPS cells, so the merge is linear: a
+  // scan of every node for every end point took 2 s of a 28,800-piece grid's
+  // 2.3.  The answer is the scan's -- the first node within EPS -- since every
+  // node within EPS lies in the 3 x 3 cells round the point.
   const nodes = [];
+  const cells = new Map();
+  const cellKey = (i, j) => `${i},${j}`;
+  const findNode = (x, y) => {
+    const ci = Math.floor(x / EPS),
+      cj = Math.floor(y / EPS);
+    let best = -1;
+    for (let di = -1; di <= 1; di++)
+      for (let dj = -1; dj <= 1; dj++)
+        for (const i of cells.get(cellKey(ci + di, cj + dj)) ?? [])
+          if (
+            (best < 0 || i < best) &&
+            Math.hypot(nodes[i].x - x, nodes[i].y - y) < EPS
+          )
+            best = i;
+    return best;
+  };
   const getNode = (x, y) => {
-    for (let i = 0; i < nodes.length; i++) {
-      if (Math.hypot(nodes[i].x - x, nodes[i].y - y) < EPS) return i;
-    }
+    const found = findNode(x, y);
+    if (found >= 0) return found;
     nodes.push({ x, y });
+    const key = cellKey(Math.floor(x / EPS), Math.floor(y / EPS));
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(nodes.length - 1);
     return nodes.length - 1;
   };
 
@@ -407,7 +435,7 @@ function searchLoops(shapes, curveSegments, precision) {
   // names (`side{k}`) count those vertices.
   const tNodes = new Set();
   for (const q of tPts) {
-    const n = nodes.findIndex((p) => Math.hypot(p.x - q.x, p.y - q.y) < EPS);
+    const n = findNode(q.x, q.y);
     if (n >= 0) tNodes.add(n);
   }
   const startOf = (sh, fwd) =>

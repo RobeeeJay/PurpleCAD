@@ -1778,7 +1778,16 @@ sources are picked) that reuses the creation UI.
   searches of 100 ms in 13 steps) re-finding one sketch's regions. Results
   are now cached by CONTENT (`loopCache.js`: the shapes' JSON, so an
   in-place edit is searched again; copies handed out, so a caller can't
-  change the next answer). Past the limit, a region that is SEVERAL faces together
+  change the next answer). The faces count each plain loop ONCE: tracing
+  gives a letter's outline both as a face and as the outline round it, and
+  both used to be returned, so a counter came out as two holes of the letter
+  and Fusion's profile of it matched nothing. And past `MAX_PIECES` (10,000
+  pieces after division) the finder returns no regions at all. That limit was
+  2500, for a node merge that scanned every node per end point; a Fusion
+  sketch of lettering at 3088 pieces then had nothing to extrude. The merge is
+  a grid lookup and the hole grouping skips parents by bounding box now (all
+  585 sketches of the Fusion dumps came out identical, 3x faster); the
+  limit's comment has the times measured near it. Past the limit, a region that is SEVERAL faces together
   is no region at all; a profile that needs one (a Fusion loft section of
   five profiles in a 31-shape sketch) records the shapes bounding its faces
   (`withinShapes`) and `extrudeWithLivePolygon` re-finds it among those alone

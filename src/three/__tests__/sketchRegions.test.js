@@ -534,6 +534,31 @@ describe("sketch region detection", () => {
       groups.forEach((g) => expect(g.holes).toHaveLength(0));
     });
 
+    // Parents are ruled out by their bounding boxes before any point is
+    // tested, so the box test must let through everything the point test
+    // accepts -- including a point the containment nudge pulls in from just
+    // outside, here 0.004 past the side of a 100-wide square.  A box test
+    // widened only by the outline tolerance (1e-4) made this a second
+    // outline instead of a hole.
+    it("keeps a hole whose point the nudge accepts from just outside its parent", () => {
+      const square = [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 100 },
+        { x: 0, y: 100 },
+      ];
+      const sliver = [
+        { x: 90, y: 40 },
+        { x: 100.004, y: 50 },
+        { x: 90, y: 60 },
+      ];
+      const groups = groupLoopsWithHoles([square, sliver]);
+      expect(
+        groups.map((g) => g.holes.length),
+        "holes per top-level group",
+      ).toEqual([1]);
+    });
+
     it("outer contains inner → inner classified as hole of outer", () => {
       // Outer (0,0..10,10), inner (1,1..4,4). Outer centroid (5,5) is NOT inside inner.
       // Inner centroid (2.5,2.5) IS inside outer.
@@ -1466,19 +1491,38 @@ describe("sketch region detection", () => {
 });
 
 describe("region detection is bounded on dense input", () => {
-  it("completes quickly on a dense crossing-line grid instead of hanging", () => {
-    // A 40x40 grid of crossing lines (a projected wireframe is similarly dense):
-    // every horizontal crosses every vertical, exploding intersections + cycles.
+  const grid = (n) => {
     const shapes = [];
-    for (let i = 0; i < 40; i++) {
-      shapes.push({ type: "line", x1: 0, y1: i, x2: 40, y2: i });
-      shapes.push({ type: "line", x1: i, y1: 0, x2: i, y2: 40 });
+    for (let i = 0; i < n; i++) {
+      shapes.push({ type: "line", x1: 0, y1: i, x2: n, y2: i });
+      shapes.push({ type: "line", x1: i, y1: 0, x2: i, y2: n });
     }
+    return shapes;
+  };
+
+  // A 40x40 grid of crossing lines is 3280 pieces once divided at every
+  // crossing.  The region finder used to give up past 2500, because its node
+  // merge scanned every node for every end, and returned no regions at all:
+  // a Fusion sketch of lettering, 3088 pieces, then had nothing to extrude.
+  // The merge is a grid lookup now and the whole grid takes milliseconds.
+  it("finds every cell of a 40x40 grid of crossing lines", () => {
     const start = Date.now();
-    const loops = findClosedLoops(shapes);
-    // It must return (bailing/budget) well under vitest's timeout — not hang.
-    expect(Date.now() - start).toBeLessThan(3000);
-    expect(Array.isArray(loops)).toBe(true);
+    const loops = findClosedLoops(grid(40));
+    const ms = Date.now() - start;
+    // 39 x 39 cells and the outline round them all.
+    expect(loops.length, `${loops.length} loops`).toBe(39 * 39 + 1);
+    expect(ms, `${ms} ms`).toBeLessThan(3000);
+  });
+
+  // A projected wireframe can be denser than anything drawn.  Past the piece
+  // limit the finder still gives up rather than hold up every edit; a grid
+  // of 120 lines each way is 29,040 pieces.
+  it("gives up quickly on a grid past the piece limit", () => {
+    const start = Date.now();
+    const loops = findClosedLoops(grid(120));
+    const ms = Date.now() - start;
+    expect(loops.length, `${loops.length} loops`).toBe(0);
+    expect(ms, `${ms} ms`).toBeLessThan(3000);
   });
 });
 
