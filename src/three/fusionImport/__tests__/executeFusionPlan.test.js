@@ -565,6 +565,37 @@ describe("executeFusionPlan", () => {
     );
   }, 60000);
 
+  // Regions are matched off outlines sampled within 0.001 mm of the curves,
+  // and for a small profile that is no small error: a 0.01 mm2 hole is 17
+  // sides and 2.3% short of the circle, past the 2% allowed for Fusion's
+  // rounding, so a 3D scanner's five pin holes matched nothing.  The match
+  // allows what sampling can change as well.
+  it("matches a profile too small for its sampled outline to come within 2%", async () => {
+    useStore.getState().newDocument();
+    const r = Math.sqrt(1e-4 / Math.PI);
+    const area = Math.PI * r * r;
+    const probe = plateProbe(
+      [
+        {
+          type: "adsk::fusion::SketchCircle",
+          token: "pin",
+          construction: false,
+          center: { token: "pc", xyz: [0.3, 0.2, 0] },
+          radius: r,
+        },
+      ],
+      area,
+      [0.3, 0.2, 0],
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const volume = plateVolume();
+    expect(
+      Math.abs(volume / (area * 0.5) - 1),
+      `volume ${volume} cm3, Fusion's ${area * 0.5}`,
+    ).toBeLessThan(1e-6);
+  }, 60000);
+
   // A circle that a line dips 62 nm into makes a lens Fusion offers as a
   // profile.  Extruded with the square beside it, its prism is thinner than
   // the union's fuzzy value, and the fuse came back with NOTHING: a filament
