@@ -585,6 +585,45 @@ describe("revolve, sweep and loft built from exact curves", () => {
     }
   }, 30000);
 
+  // A loft of rings rebuilt from its recipe: its bore is lofted from the
+  // holes' exact circles, not filled, and not faceted.
+  it("a loft between two rings is two walls and two caps", async () => {
+    const ring = (id, r, hole, at) =>
+      circleSketch(
+        id,
+        0,
+        0,
+        r,
+        [{ type: "circle", cx: 0, cy: 0, r: hole }],
+        at,
+      );
+    const ringSource = (sk) => {
+      const g = regionsWithShapes(sk.shapes, 32, 0.05).find(
+        (r) => r.holes.length,
+      );
+      const src = sourceOf(sk, true);
+      return {
+        ...src,
+        profile: {
+          ...src.profile,
+          polygon2D: g.polygon,
+          holes: g.holes,
+          loopShapes: g.loopShapes,
+          curves2D: g.curves,
+        },
+      };
+    };
+    const a = ring(49, 1, 0.4, O);
+    const b = ring(50, 0.5, 0.2, { x: 0, y: 0, z: 4 });
+    const item = recipeItem({
+      kind: "loft",
+      profileSource: ringSource(a),
+      secondProfileSource: ringSource(b),
+    });
+    for (const c of await countBoth(item, [a, b]))
+      expect(c.faces, JSON.stringify(c)).toBe(4);
+  }, 30000);
+
   it("a loft between two circles is one wall and two caps", async () => {
     const a = circleSketch(43, 0, 0, 1);
     const b = circleSketch(44, 0, 0, 0.5, [], { x: 0, y: 0, z: 4 });

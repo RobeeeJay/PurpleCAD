@@ -1296,6 +1296,25 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
       allItems: [sk(31, 1, 0), sk(32, 0.5, 4)],
       printPrecision: 0.05,
     });
+    // Holed sections, with no sketch to re-derive them, so both
+    // implementations must pair the holes the same way.
+    const holed = (z, holes) => {
+      const s = src(33, 2, z);
+      s.profile.holes = holes;
+      return s;
+    };
+    const hole = (cx) => [
+      { x: cx - 0.5, y: -0.5 },
+      { x: cx + 0.5, y: -0.5 },
+      { x: cx + 0.5, y: 0.5 },
+      { x: cx - 0.5, y: 0.5 },
+    ];
+    await parity("loftItem", {
+      profileSource: holed(0, [hole(-1), hole(1)]),
+      secondProfileSource: holed(3, [hole(1), hole(-1)]),
+      allItems: [],
+      printPrecision: 0.05,
+    });
   }, 60000);
 
   it("pattern3d circular + rectangular", async () => {

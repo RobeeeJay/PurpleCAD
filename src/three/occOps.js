@@ -450,30 +450,96 @@ function polyToWorld(poly, position, rotation) {
   });
 }
 
-// Build makeLoft args: both profiles' live outer loops, wound CCW and mapped to
-// their world planes.  Returns null if either can't be resolved.  (Holes aren't
-// lofted — outer boundaries only.)
+// Build makeLoft args: both profiles' live loops, wound CCW and mapped to
+// their world planes.  Returns null if either outline can't be resolved.
+// Holes are lofted only when both sections have as many; otherwise the
+// outlines alone are, as all lofts were before holes were.
 function loftArgs(profileSource, secondSource, allItems, precision) {
   const liveA = extrudeWithLivePolygon(profileSource, allItems, precision);
   const liveB = extrudeWithLivePolygon(secondSource, allItems, precision);
-  const a = loftLoop(liveA.profile);
-  const b = loftLoop(liveB.profile);
+  const a = loftLoop(liveA.profile, liveA.profile?.polygon2D, "outer");
+  const b = loftLoop(liveB.profile, liveB.profile?.polygon2D, "outer");
   if (!a || !b) return null;
-  return { aFlat: a.flat, bFlat: b.flat, aCurves: a.curves, bCurves: b.curves };
+  return {
+    aFlat: a.flat,
+    bFlat: b.flat,
+    aCurves: a.curves,
+    bCurves: b.curves,
+    holes: loftHolePairs(liveA.profile, liveB.profile, a, b),
+  };
 }
 
-// One loft section: the profile's outer loop wound CCW and mapped to its world
-// plane, with its exact curves when it was made with them.
-function loftLoop(profile) {
-  const poly = profile?.polygon2D;
+// One loft section: a loop of the profile wound CCW and mapped to its world
+// plane, with its exact curves when it was made with them.  `runs` names the
+// loop's curves: "outer", or a hole's index.
+function loftLoop(profile, poly, runs) {
   if (!poly || poly.length < 3) return null;
-  const { pts, runs } = windLoop(poly, profile.curves2D?.outer, true);
+  const curves =
+    runs === "outer"
+      ? profile.curves2D?.outer
+      : profile.curves2D?.holes?.[runs];
+  const wound = windLoop(poly, curves, true);
   const toWorld = (p) =>
     polyToWorld([p], profile.position, profile.rotation)[0];
+  const c = toWorld(polyAreaCentroid(poly));
   return {
-    flat: new Float64Array(pts.map(toWorld).flatMap((p) => [p.x, p.y, p.z])),
-    curves: runs ? packWorldCurveRuns(runs, toWorld) : null,
+    flat: new Float64Array(
+      wound.pts.map(toWorld).flatMap((p) => [p.x, p.y, p.z]),
+    ),
+    curves: wound.runs ? packWorldCurveRuns(wound.runs, toWorld) : null,
+    centroid: c,
   };
+}
+
+// The holes of two sections paired for lofting: each of A's with the hole of
+// B whose offset from B's outline centroid is nearest its own offset from A's.
+// Empty unless both have the same number of holes.
+function loftHolePairs(profileA, profileB, a, b) {
+  const loops = (profile) =>
+    (profile.holes || []).map((h, i) => loftLoop(profile, h, i));
+  const ha = loops(profileA);
+  const hb = loops(profileB);
+  if (!ha.length || ha.length !== hb.length || [...ha, ...hb].some((h) => !h))
+    return [];
+  const offset = (h, outer) => ({
+    x: h.centroid.x - outer.centroid.x,
+    y: h.centroid.y - outer.centroid.y,
+    z: h.centroid.z - outer.centroid.z,
+  });
+  const free = hb.map((h) => ({ h, o: offset(h, b) }));
+  return ha.map((h) => {
+    const o = offset(h, a);
+    let best = 0;
+    const d2 = (f) =>
+      (f.o.x - o.x) ** 2 + (f.o.y - o.y) ** 2 + (f.o.z - o.z) ** 2;
+    for (let k = 1; k < free.length; k++)
+      if (d2(free[k]) < d2(free[best])) best = k;
+    const [pick] = free.splice(best, 1);
+    return {
+      aFlat: h.flat,
+      bFlat: pick.h.flat,
+      aCurves: h.curves,
+      bCurves: pick.h.curves,
+    };
+  });
+}
+
+// The loft of the outlines with each pair of holes lofted and cut out of it.
+// 0 when any loft or the cut produces nothing.
+function makeLoftWithHoles(args) {
+  const body = occ.makeLoft(args.aFlat, args.bFlat, args.aCurves, args.bCurves);
+  if (!body || !args.holes.length) return body;
+  const ids = [body];
+  try {
+    for (const h of args.holes) {
+      const id = occ.makeLoft(h.aFlat, h.bFlat, h.aCurves, h.bCurves);
+      if (!id) return 0;
+      ids.push(id);
+    }
+    return occ.booleanOp(ids, "difference");
+  } finally {
+    for (const id of ids) occ.releaseShape(id);
+  }
 }
 
 // A box, cylinder or cone built at its stretched size.  Stretched by
@@ -1094,12 +1160,7 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
         precision,
       );
       if (!args) return null;
-      const resultId = occ.makeLoft(
-        args.aFlat,
-        args.bFlat,
-        args.aCurves,
-        args.bCurves,
-      );
+      const resultId = makeLoftWithHoles(args);
       if (!resultId) return null;
       // Built in WORLD; centerOffset (bbox centre) is also the item position.
       const offset = chamferCenterOffset(r, item);
@@ -2103,12 +2164,7 @@ async function loftItem({
     printPrecision,
   );
   if (!args) throw new Error("Loft needs two closed profile loops.");
-  const resultId = occ.makeLoft(
-    args.aFlat,
-    args.bFlat,
-    args.aCurves,
-    args.bCurves,
-  );
+  const resultId = makeLoftWithHoles(args);
   if (!resultId) throw new Error("Loft produced no geometry.");
 
   let tess;
