@@ -26,7 +26,7 @@ import { extrudeProfile } from "../../api/profiles.js";
 import { waitForSettled } from "../../api/settle.js";
 import { duplicateBody, patternBody } from "../duplicateBody.js";
 import { commitBoolean } from "../booleanCommit.js";
-import { isSliver, matchRegion } from "./regionMatch.js";
+import { isSliver, matchRegion, shapesBetween } from "./regionMatch.js";
 
 // Fusion's areas and volumes are exact, so a body unchanged since its
 // extrude agrees with its prism far inside this.
@@ -389,7 +389,7 @@ async function addLoft(step, sketches, bodies, shown) {
       const faces = section.profiles.map((p) =>
         matchRegion(sketch, p, step.name),
       );
-      const within = [
+      let within = [
         ...new Set(
           faces.flatMap((f) => [
             ...f.loopShapes.outer,
@@ -401,7 +401,18 @@ async function addLoft(step, sketches, bodies, shown) {
       try {
         region = matchRegion(sketch, section, step.name, within);
       } catch {
-        throw err;
+        // A shape running between two of the faces divides the section
+        // without bounding it, and can keep a loop inside it from being its
+        // hole: a square duct's top, its inner square tied to the outer by
+        // two short lines.  Found among the rest it may close.
+        const across = shapesBetween(sketch.shapes, within, faces);
+        if (!across.size) throw err;
+        within = within.filter((i) => !across.has(i));
+        try {
+          region = matchRegion(sketch, section, step.name, within);
+        } catch {
+          throw err;
+        }
       }
       profile = { ...extrudeProfile(sketch, region), withinShapes: within };
     }

@@ -1,7 +1,11 @@
 // Finding the sketch region a Fusion profile stands for, by area and centroid
 // (execute.js builds from it).
 import { activePrecision } from "../resolution.js";
-import { polyArea, polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
+import {
+  polyArea,
+  polyAreaCentroid,
+  polyContainsPoint,
+} from "../sceneObjects/polygonUtil.js";
 import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
 import { MM_PER_UNIT } from "../sceneObjects/dimensions.js";
 import { regionsAmong } from "../csgUtils.js";
@@ -127,4 +131,37 @@ export function matchRegion(sketch, profile, stepName, within = null) {
       `${stepName}: the matching region has no counterpart at the document's resolution`,
     );
   return same[0].r;
+}
+
+// The shapes among `indices` with one of `faces` on both sides of their
+// middle: lines, arcs and circles only, which is what has needed it.
+export function shapesBetween(shapes, indices, faces) {
+  const inFace = (x, y) =>
+    faces.some(
+      (f) =>
+        polyContainsPoint(f.polygon, { x, y }) &&
+        !f.holes.some((h) => polyContainsPoint(h, { x, y })),
+    );
+  const D = 1e-3;
+  return new Set(
+    indices.filter((i) => {
+      const s = shapes[i];
+      let x, y, nx, ny;
+      if (s.type === "line") {
+        const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+        [x, y] = [(s.x1 + s.x2) / 2, (s.y1 + s.y2) / 2];
+        [nx, ny] = [(s.y1 - s.y2) / len, (s.x2 - s.x1) / len];
+      } else if (s.type === "arc" || s.type === "circle") {
+        let a = 0;
+        if (s.type === "arc") {
+          let end = s.endAngle;
+          while (end < s.startAngle) end += 2 * Math.PI;
+          a = (s.startAngle + end) / 2;
+        }
+        [nx, ny] = [Math.cos(a), Math.sin(a)];
+        [x, y] = [s.cx + s.r * nx, s.cy + s.r * ny];
+      } else return false;
+      return inFace(x + D * nx, y + D * ny) && inFace(x - D * nx, y - D * ny);
+    }),
+  );
 }
