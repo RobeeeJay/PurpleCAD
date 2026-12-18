@@ -65,7 +65,14 @@ measurement had recalc steps of 108-940 s that take seconds: the Mac was
 asleep, waking for 20 s every 15.5 minutes, and Node's clock counts the time
 asleep (the worst step read 937.5 s; the gaps were 935-936 s). Whether the
 `timeline-walk` outliers above were the same can't be checked -- the power log
-keeps about a week. Run long measurements under `caffeinate -i`.
+keeps about a week. Run long measurements under `caffeinate -i`, and know
+that it does NOT hold a closed lid on battery: `pmset` logs "Clamshell Sleep"
+and the Mac sleeps anyway. That happened mid-way through a Fusion survey under
+`caffeinate -i`: the two dumps still running were killed by the survey's
+15-minute limit and read as a regression from 3 s to 23 minutes, and three
+hours of profiling followed (single OCC ops of 908 s, each spanning one sleep
+to the second) before the power log was checked. A run that spans the lid
+closing measures nothing.
 
 A test that triggers a recalculation must wait until it has SEEN one start
 (subscribe to the store for a non-null `regenProgress`), never a fixed sleep
