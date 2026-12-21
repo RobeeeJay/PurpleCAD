@@ -790,9 +790,15 @@ describe("planFromProbe", () => {
       point: [1, 0.5, 0.9],
       normal,
     });
+    // The rim's top faces up, away from the sketch, as the medal's does: the
+    // offset runs along the face's normal, so -0.5 mm is 0.5 mm below it.
+    // This used to face down and expect the same 3.5 mm, which was the old
+    // rule's answer -- offsets taken along the sketch's normal whichever way
+    // the face looked.  A face looking back runs the other way (the test of
+    // offsets along the face's own normal).
     boss.entity.extentOne = {
       type: "adsk::fusion::ToEntityExtentDefinition",
-      entity: face([0, 0, -1]),
+      entity: face([0, 0, 1]),
       offset: { value: -0.05 },
     };
     const plan = planFromProbe(probe);
@@ -2198,6 +2204,126 @@ describe("offsets and points on circles", () => {
     expect(starts.Below, JSON.stringify(starts)).toBeUndefined();
     expect(report).toMatch(
       /Below: not imported yet, because its profile lies off its sketch's plane/,
+    );
+  });
+
+  // An extrude can start from a vertex or a construction plane as well as a
+  // face: a tent peg's spike starts level with a corner of its head, an air
+  // filter's grille 3 mm past a plane.  Six in the sample designs did, and
+  // were skipped with every step on their bodies.  A vertex starts the
+  // extrude on the plane through it parallel to the sketch; a plane has to be
+  // parallel to the sketch, as a face does.
+  //
+  // An offset from a face runs along the FACE's normal, not the sketch's:
+  // negative goes into the material behind it.  The import used to add it
+  // along the sketch's normal, which is the same only when the two face the
+  // same way.  Where they didn't, a cable channel's cut 100 mm along a rail
+  // started 100 mm outside the rail and removed nothing, and pockets "up to"
+  // a face 1 mm short ran 1 mm through it; with the face's normal, eight
+  // bodies in six designs came out at Fusion's volume.  A plane is taken
+  // the same way, unmeasured: the one plane with an offset (the air filter)
+  // cuts through its funnel wall either way.
+  it("starts an extrude from a vertex, a plane or a face, offset along the face's own normal", () => {
+    const probe = probeOf(
+      [circle("ball", { token: "c", xyz: [1, 1, 0] }, 0.4)],
+      [],
+      [],
+    );
+    const fromEntity = (entity, offset = 0) => ({
+      type: "adsk::fusion::FromEntityStartDefinition",
+      entity,
+      offset: { value: offset },
+    });
+    const byDistance = {
+      type: "adsk::fusion::DistanceExtentDefinition",
+      distance: { expression: "1 mm", value: 0.1 },
+    };
+    const extrude = (name, startExtent, extentOne = byDistance) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation: 3,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne,
+        taperAngleOne: { value: 0 },
+        profile: {
+          items: [
+            {
+              type: "adsk::fusion::Profile",
+              sketch: "Sketch1",
+              centroid: [1, 1, 0],
+              area: 0.5,
+            },
+          ],
+        },
+        bodies: {
+          items: [{ type: "adsk::fusion::BRepBody", name: `${name} body` }],
+        },
+        startExtent,
+      },
+    });
+    const plane = (origin, normal) => ({
+      type: "adsk::fusion::ConstructionPlane",
+      geometry: {
+        type: "adsk::core::Plane",
+        origin: { array: origin },
+        normal: { array: normal },
+      },
+    });
+    const face = (z, normal) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      area: 4,
+      point: [3, 2, z],
+      normal,
+    });
+    probe.timeline.push(
+      extrude(
+        "Corner",
+        fromEntity({
+          type: "adsk::fusion::BRepVertex",
+          geometry: { type: "adsk::core::Point3D", array: [4, -2, -0.4] },
+        }),
+      ),
+      extrude("Past", fromEntity(plane([7, 1, 0.38], [0, 0, -1]), 0.3)),
+      extrude("Askew", fromEntity(plane([0, 0, 1], [0, 1, 0]))),
+      extrude("Unread", fromEntity({ error: "2 : InternalValidationError" })),
+      // The rail's end faces away from the sketch: -10 cm takes the start
+      // 10 cm into the rail, not 10 cm out of it.
+      extrude("Into", fromEntity(face(3.7, [0, 0, -1]), -10)),
+      extrude("Along", fromEntity(face(0.5, [0, 0, 1]), 0.2)),
+      // Up to a face that looks back at the sketch, 1 mm short of it the
+      // way the face looks: past it, along the sketch.
+      extrude(
+        "UpTo",
+        { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+        {
+          type: "adsk::fusion::ToEntityExtentDefinition",
+          entity: face(2, [0, 0, -1]),
+          offset: { value: -0.1 },
+        },
+      ),
+    );
+    const plan = planFromProbe(probe);
+    const report = plan.report.join("\n");
+    const step = (n) => plan.steps.find((s) => s.name === n);
+    const starts = Object.fromEntries(
+      plan.steps
+        .filter((s) => s.kind === "extrude")
+        .map((s) => [s.name, s.startOffset]),
+    );
+    expect(starts.Corner, JSON.stringify(starts)).toBeCloseTo(-0.4, 12);
+    expect(starts.Past, JSON.stringify(starts)).toBeCloseTo(0.08, 12);
+    expect(starts.Into, JSON.stringify(starts)).toBeCloseTo(13.7, 12);
+    expect(starts.Along, JSON.stringify(starts)).toBeCloseTo(0.7, 12);
+    expect(step("UpTo")?.depth, report).toBe("21");
+    expect(starts.Askew, JSON.stringify(starts)).toBeUndefined();
+    expect(report).toMatch(
+      /Askew: not imported yet, because it starts from a plane that isn't parallel to its sketch/,
+    );
+    expect(report).toMatch(
+      /Unread: not imported yet, because it starts from a FromEntityStartDefinition/,
     );
   });
 

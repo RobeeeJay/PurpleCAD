@@ -71,31 +71,53 @@ function faceAlong(face, sketchTransform, what) {
     face.surface !== "Plane" ||
     Math.abs(Math.abs(dot(face.normal, normal)) - 1) > 1e-9
   )
-    return { reason: `it ${what} a face that isn't parallel to its sketch` };
+    return {
+      reason: `it ${what} a ${face.noun ?? "face"} that isn't parallel to its sketch`,
+    };
   return {
     value: dot(
       face.point.map((v, i) => v - origin[i]),
       normal,
     ),
+    facing: Math.sign(dot(face.normal, normal)),
   };
 }
 
 // Where an extrude starts, as a distance along its sketch's normal (scene
 // units), or null with a reason.  A start from a face is supported when the
-// face is flat and parallel to the sketch: then it is PurpleCAD's startOffset.
-// Fusion's profile plane is `level` above the sketch's.
+// face is flat and parallel to the sketch, and so is one from a construction
+// plane; one from a vertex starts on the plane through it parallel to the
+// sketch.  Each is then PurpleCAD's startOffset.  Fusion's profile plane is
+// `level` above the sketch's.
 function startOffset(f, sketchTransform, level = 0) {
   const start = f.startExtent;
   const k = kind(start?.type);
   if (!start || k === "ProfilePlaneStartDefinition") return { value: level };
   const offset = start.offset?.value ?? 0;
   if (k === "OffsetStartDefinition") return { value: level + offset };
-  if (
-    k === "FromEntityStartDefinition" &&
-    kind(start.entity?.type) === "BRepFace"
-  ) {
-    const at = faceAlong(start.entity, sketchTransform, "starts from");
-    return at.reason ? at : { value: at.value + offset };
+  if (k === "FromEntityStartDefinition") {
+    const entity = start.entity;
+    const plane = entity?.geometry;
+    const face = {
+      BRepFace: entity,
+      ConstructionPlane: plane?.origin && {
+        noun: "plane",
+        surface: "Plane",
+        point: plane.origin.array,
+        normal: plane.normal.array,
+      },
+      BRepVertex: plane?.array && {
+        surface: "Plane",
+        point: plane.array,
+        normal: [sketchTransform[2], sketchTransform[6], sketchTransform[10]],
+      },
+    }[kind(entity?.type)];
+    if (face) {
+      const at = faceAlong(face, sketchTransform, "starts from");
+      return at.reason ? at : { value: at.value + offset * at.facing };
+    }
+    if (entity && !entity.error)
+      return { reason: `it starts from a ${kind(entity.type)}` };
   }
   return { reason: `it starts from a ${k}` };
 }
@@ -113,7 +135,7 @@ function extrudeDepth(f, sketchTransform, start) {
   ) {
     const at = faceAlong(f.extentOne.entity, sketchTransform, "runs up to");
     if (at.reason) return at;
-    const cm = at.value + (f.extentOne.offset?.value ?? 0) - start;
+    const cm = at.value + (f.extentOne.offset?.value ?? 0) * at.facing - start;
     return {
       formula: String(Number((cm * 10).toPrecision(12))),
       note: `runs up to a face, so its depth is fixed at ${Number((cm * 10).toPrecision(6))} mm`,
