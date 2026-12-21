@@ -742,6 +742,12 @@ export async function executeFusionPlan(plan) {
         if (done !== false)
           for (const id of new Set(step.bodyNames.map((n) => bodies.get(n))))
             built.push({ step: step.name, id });
+        // A new body it would have made doesn't exist, so a later step on it
+        // has nothing to work on: a fillet of a medal's unplaced lettering
+        // threw reading the missing body's rotation.
+        else
+          for (const n of step.bodyNames)
+            if (!bodies.has(n)) tainted.set(`body:${n}`, step.name);
       } else if (step.kind === "loft") {
         for (const id of await addLoft(step, sketches, bodies, shown))
           built.push({ step: step.name, id });

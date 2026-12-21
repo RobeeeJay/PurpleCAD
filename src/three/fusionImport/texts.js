@@ -33,51 +33,106 @@ const BOX_SOLVABLE = 0.05;
 
 // Fusion's texts in a sketch, in its order -- the order an extrude's text
 // items are matched against.  Each is what placing it needs, or a reason it
-// can't be placed; either way with its characters and corner, to be found by.
-export function planTexts(sk) {
-  return (sk.texts ?? []).map(planText);
+// can't be placed; either way with its characters, corner and token, to be
+// found by.  `boxLines` is textBoxLines' map.
+export function planTexts(sk, boxLines = new Map()) {
+  const lines = new Map(sk.curves.map((c) => [c.token, c]));
+  return (sk.texts ?? []).map((t) => {
+    const first = lines.get(boxLines.get(t.entityToken)?.[0]);
+    const lineAngle =
+      first &&
+      Math.atan2(
+        first.end.xyz[1] - first.start.xyz[1],
+        first.end.xyz[0] - first.start.xyz[0],
+      );
+    return { ...planText(t, lineAngle), token: t.entityToken, lineAngle };
+  });
+}
+
+// Each box text's four box lines, by the text's token.  Fusion no longer
+// gives a box text's corner or angle (both read "InternalValidationError" in
+// every dump of version 12), but an extrude of the text lists the lines of
+// its box, which are construction lines of the sketch.  Line 0 runs along
+// the text: on all 25 such texts in the sample dumps, left-aligned text
+// starts at its start, top-aligned text reaches the side to its left, and
+// centred text is centred, though line 1 turns left of it in some boxes and
+// right in others.
+export function textBoxLines(probe) {
+  const boxes = new Map();
+  for (const entry of probe.timeline ?? [])
+    for (const p of entry.entity?.profile?.items ?? [entry.entity?.profile])
+      if (p?.entityToken && Array.isArray(p.definition?.rectangleLines))
+        boxes.set(
+          p.entityToken,
+          p.definition.rectangleLines.map((l) => l.entityToken),
+        );
+  return boxes;
 }
 
 // One Fusion text.  A sketch's own list of texts comes without the box's
 // corners (the probe writes them one level too shallow); an extrude of the
-// text has them on its item, and fillTextBox takes them from there.
-export function planText(t) {
-  const pos = t.position?.array;
+// text has them on its item, and fillTextBox takes them from there.  Where
+// Fusion wouldn't give the angle, `lineAngle` is its box's line 0, and where
+// it wouldn't give the corner, the corner is half the box back from the
+// bounding box's middle, which is the box's middle whatever its angle.
+export function planText(t, lineAngle) {
+  let pos = t.position?.array;
   const at = { text: t.text, position: pos && [pos[0], pos[1]] };
   if (t.isHorizontalFlip || t.isVerticalFlip)
     return { ...at, reason: "it is mirrored" };
+  if (/OnPath|AlongPath/.test(t.definition?.type ?? ""))
+    return { ...at, reason: "it follows a curve" };
+  const angle = typeof t.angle === "number" ? t.angle : lineAngle;
   const min = t.boundingBox?.minPoint?.array;
   const max = t.boundingBox?.maxPoint?.array;
-  if (!min || !max || !pos || !t.fontName || !(t.height > 0))
+  if (!min || !max || !(pos || angle != null) || !t.fontName || !(t.height > 0))
     return { ...at, reason: "the dump has no box, font or height for it" };
   const W = max[0] - min[0];
   const H = max[1] - min[1];
-  const c = Math.abs(Math.cos(t.angle ?? 0));
-  const s = Math.abs(Math.sin(t.angle ?? 0));
+  const c = Math.abs(Math.cos(angle ?? 0));
+  const s = Math.abs(Math.sin(angle ?? 0));
   const det = c * c - s * s;
   if (Math.abs(det) < BOX_SOLVABLE)
     return { ...at, reason: "it is turned too near 45 degrees to size" };
+  const w = (W * c - H * s) / det;
+  const h = (H * c - W * s) / det;
+  if (!pos) {
+    const u = [Math.cos(angle), Math.sin(angle)];
+    const v = [-u[1], u[0]];
+    pos = [0, 1].map(
+      (k) => (min[k] + max[k]) / 2 - (u[k] * w) / 2 - (v[k] * h) / 2,
+    );
+  }
   return {
     ...at,
+    position: [pos[0], pos[1]],
     fontName: t.fontName,
     height: t.height,
-    angle: t.angle ?? 0,
-    w: (W * c - H * s) / det,
-    h: (H * c - W * s) / det,
+    angle: angle ?? 0,
+    w,
+    h,
   };
 }
 
 // An extrude's text item read in full, in place of the sketch's planned text
 // when that one lacked its box.
 export function fillTextBox(texts, index, item) {
-  if (!texts[index].reason) return;
-  const full = planText(item);
-  if (!full.reason) texts[index] = full;
+  const planned = texts[index];
+  if (!planned.reason) return;
+  const full = planText(item, planned.lineAngle);
+  if (!full.reason) texts[index] = { ...full, token: planned.token };
 }
 
-// Which planned text an extrude's SketchText item is: the same characters at
-// the same place, in any sketch.  { sketch, index } or null.
+// Which planned text an extrude's SketchText item is: the one with its
+// token, else the same characters at the same place, in any sketch.
+// { sketch, index } or null.
 export function findText(item, sketchTexts) {
+  for (const [sketch, texts] of sketchTexts) {
+    const index = texts.findIndex(
+      (t) => item.entityToken && t.token === item.entityToken,
+    );
+    if (index !== -1) return { sketch, index };
+  }
   const pos = item.position?.array;
   if (!pos) return null;
   for (const [sketch, texts] of sketchTexts) {

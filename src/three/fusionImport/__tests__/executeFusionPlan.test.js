@@ -1311,7 +1311,10 @@ describe("executeFusionPlan", () => {
   // text laid on a dashed line, its ink centred in Fusion's box, and an
   // extrude of the text object takes every letter, counters left open.  The
   // medal's spindle lettering is two such texts, turned half a turn.
-  const textProbe = (fontName) => {
+  // `lines` writes the text as a dump of version 12 has it: Fusion gives no
+  // corner or angle, and the extrude's item names the four construction lines
+  // of its box instead, line 0 along the text, traced either way round.
+  const textProbe = (fontName, lines = null) => {
     const box = { w: 2.0, h: 0.7 };
     const position = [1.5, 1.0, 0];
     // Turned half a turn: the box runs back along -x and down -y.
@@ -1319,16 +1322,60 @@ describe("executeFusionPlan", () => {
       minPoint: { array: [position[0] - box.w, position[1] - box.h, 0] },
       maxPoint: { array: [position[0], position[1], 0] },
     };
+    const unreadable = { error: "2 : InternalValidationError : fusionText" };
+    // Its corners in the box's frame (along the text, up it) and as drawn.
+    const corner = ([a, b]) => [
+      position[0] - a * box.w,
+      position[1] - b * box.h,
+    ];
+    const order = {
+      // Along the text from the corner, then up, back and down.
+      anticlockwise: [
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [0, 1],
+      ],
+      // Along the text's top, then down, back and up.
+      clockwise: [
+        [0, 1],
+        [1, 1],
+        [1, 0],
+        [0, 0],
+      ],
+    }[lines];
+    const boxCurves = (order ?? []).map((ab, k) => ({
+      type: "adsk::fusion::SketchLine",
+      token: `side${k}`,
+      construction: true,
+      start: { token: `corner${k}`, xyz: [...corner(ab), 0] },
+      end: {
+        token: `corner${(k + 1) % 4}`,
+        xyz: [...corner(order[(k + 1) % 4]), 0],
+      },
+    }));
     const text = {
       type: "adsk::fusion::SketchText",
+      entityToken: "words",
       text: "OK",
       fontName,
       height: 0.6,
-      angle: Math.PI,
-      position: { array: position },
       boundingBox: bbox,
       isHorizontalFlip: false,
       isVerticalFlip: false,
+      ...(lines
+        ? {
+            angle: unreadable,
+            position: unreadable,
+            definition: {
+              type: "adsk::fusion::MultiLineTextDefinition",
+              rectangleLines: boxCurves.map((c) => ({
+                type: "adsk::fusion::SketchLine",
+                entityToken: c.token,
+              })),
+            },
+          }
+        : { angle: Math.PI, position: { array: position } }),
     };
     return {
       box,
@@ -1354,6 +1401,7 @@ describe("executeFusionPlan", () => {
                   center: { token: "c", xyz: [0.5, 0.65, 0] },
                   radius: 1.2,
                 },
+                ...boxCurves,
               ],
               constraints: [],
               dimensions: [],
@@ -1423,63 +1471,87 @@ describe("executeFusionPlan", () => {
     };
   };
 
-  it("brings Fusion text across on a line, centred in its box, and extrudes it", async () => {
-    useStore.getState().newDocument();
-    const { box, position, probe } = textProbe("Helvetiker");
-    const result = await executeFusionPlan(planFromProbe(probe));
-    expect(result.ok, result.notes.join("\n")).toBe(true);
-    expect(result.built.map((b) => b.step)).toContain("Boss");
-    expect(result.built.map((b) => b.step)).toContain("Raised");
-    // The texts are in a sketch of their own, beside the one Fusion drew.
-    const sketch = useStore
-      .getState()
-      .items.find((i) => i.name === "Words text");
-    const textIdx = sketch.shapes.findIndex((s) => s.type === "text");
-    const text = sketch.shapes[textIdx];
-    expect(sketch.shapes[textIdx - 1].dashed, "its line").toBe(true);
-    expect(sketch.constraints).toContainEqual({
-      type: "textPath",
-      shapeIdx: textIdx,
-      pathIdx: textIdx - 1,
-    });
-    // Ink centred in Fusion's box: the box's middle is half its size back
-    // from the corner, along -x and -y.
-    const pts = text.contours.flat().map((p) => ({
-      x: p.x + text.x,
-      y: p.y + text.y,
-    }));
-    const mid = (vs) => (Math.min(...vs) + Math.max(...vs)) / 2;
-    expect(mid(pts.map((p) => p.x))).toBeCloseTo(position[0] - box.w / 2, 9);
-    expect(mid(pts.map((p) => p.y))).toBeCloseTo(position[1] - box.h / 2, 9);
-    // Upside down: the O comes first along the line, at the larger x.
-    expect(sketch.shapes[textIdx - 1].x2).toBeLessThan(
-      sketch.shapes[textIdx - 1].x1,
-    );
-    // Every letter extruded 2 mm, counters open.
-    const regions = textRegions(sketch, textIdx);
-    expect(regions).toHaveLength(2);
-    const area = regions.reduce(
-      (a, r) =>
-        a + polyArea(r.polygon) - r.holes.reduce((h, p) => h + polyArea(p), 0),
-      0,
-    );
-    const body = useStore
-      .getState()
-      .items.find((i) => i.name === "Letters" && i.visible !== false);
-    const expected = area * 100 * 2;
-    const { volume } = measure(body);
-    expect(
-      Math.abs(volume - expected) / expected,
-      `${volume} mm3, expected ${expected}`,
-    ).toBeLessThan(0.01);
-    expect(result.notes.join("\n")).toMatch(
-      /text "OK" in Helvetiker, centred in Fusion's 20\.00 x 7\.00 mm box/,
-    );
-  }, 60000);
+  it.each([
+    ["its corner and angle", null],
+    ["its four lines traced anticlockwise", "anticlockwise"],
+    ["its four lines traced clockwise", "clockwise"],
+  ])(
+    "brings Fusion text across on a line, centred in its box read from %s, and extrudes it",
+    async (_, lines) => {
+      useStore.getState().newDocument();
+      const { box, position, probe } = textProbe("Helvetiker", lines);
+      const result = await executeFusionPlan(planFromProbe(probe));
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      expect(result.built.map((b) => b.step)).toContain("Boss");
+      expect(result.built.map((b) => b.step)).toContain("Raised");
+      // The texts are in a sketch of their own, beside the one Fusion drew.
+      const sketch = useStore
+        .getState()
+        .items.find((i) => i.name === "Words text");
+      const textIdx = sketch.shapes.findIndex((s) => s.type === "text");
+      const text = sketch.shapes[textIdx];
+      expect(sketch.shapes[textIdx - 1].dashed, "its line").toBe(true);
+      expect(sketch.constraints).toContainEqual({
+        type: "textPath",
+        shapeIdx: textIdx,
+        pathIdx: textIdx - 1,
+      });
+      // Ink centred in Fusion's box: the box's middle is half its size back
+      // from the corner, along -x and -y.
+      const pts = text.contours.flat().map((p) => ({
+        x: p.x + text.x,
+        y: p.y + text.y,
+      }));
+      const mid = (vs) => (Math.min(...vs) + Math.max(...vs)) / 2;
+      expect(mid(pts.map((p) => p.x))).toBeCloseTo(position[0] - box.w / 2, 9);
+      expect(mid(pts.map((p) => p.y))).toBeCloseTo(position[1] - box.h / 2, 9);
+      // Upside down: the O comes first along the line, at the larger x.
+      expect(sketch.shapes[textIdx - 1].x2).toBeLessThan(
+        sketch.shapes[textIdx - 1].x1,
+      );
+      // Every letter extruded 2 mm, counters open.
+      const regions = textRegions(sketch, textIdx);
+      expect(regions).toHaveLength(2);
+      const area = regions.reduce(
+        (a, r) =>
+          a +
+          polyArea(r.polygon) -
+          r.holes.reduce((h, p) => h + polyArea(p), 0),
+        0,
+      );
+      const body = useStore
+        .getState()
+        .items.find((i) => i.name === "Letters" && i.visible !== false);
+      const expected = area * 100 * 2;
+      const { volume } = measure(body);
+      expect(
+        Math.abs(volume - expected) / expected,
+        `${volume} mm3, expected ${expected}`,
+      ).toBeLessThan(0.01);
+      expect(result.notes.join("\n")).toMatch(
+        /text "OK" in Helvetiker, centred in Fusion's 20\.00 x 7\.00 mm box/,
+      );
+    },
+    60000,
+  );
 
-  it("leaves out text in a font that isn't installed, and the extrude of it", async () => {
+  // A later step on the body the text would have made has nothing to work
+  // on, so it is left out too and says why, rather than throwing.
+  it("leaves out text in a font that isn't installed, the extrude of it, and steps on its body", async () => {
     useStore.getState().newDocument();
     const { probe } = textProbe("No Such Font");
+    const boss = probe.timeline[1].entity;
+    probe.timeline.push({
+      name: "Grow",
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        ...boss,
+        operation: 0,
+        bodies: {
+          items: [{ type: "adsk::fusion::BRepBody", name: "Letters" }],
+        },
+      },
+    });
     const result = await executeFusionPlan(planFromProbe(probe));
     expect(result.ok, result.notes.join("\n")).toBe(true);
     expect(result.notes).toContain(
@@ -1487,6 +1559,9 @@ describe("executeFusionPlan", () => {
     );
     expect(result.notes).toContain(
       "Raised: not built, because its text wasn't placed",
+    );
+    expect(result.notes).toContain(
+      "Grow: not built, because Letters failed at Raised",
     );
     expect(result.built.map((b) => b.step)).not.toContain("Raised");
   }, 60000);

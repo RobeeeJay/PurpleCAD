@@ -8,7 +8,7 @@
 // design's world IS the scene frame (Y up); a Z-up one is the user frame,
 // internal (x, z, -y).
 
-import { planTexts } from "./texts.js";
+import { planTexts, textBoxLines } from "./texts.js";
 import { patternStep, rectangularPatternSteps } from "./patterns.js";
 import { builtFrames, componentFrames, planComponents } from "./components.js";
 import { uniqueNames } from "./uniqueNames.js";
@@ -455,7 +455,7 @@ function curvePoints(c) {
   );
 }
 
-function sketchStep(entry, toScene, variables, report) {
+function sketchStep(entry, toScene, variables, report, boxLines) {
   const sk = entry.entity;
   const { shapes, index, splineDeviationMm, ...copies } = sketchShapes(
     sk,
@@ -495,7 +495,7 @@ function sketchStep(entry, toScene, variables, report) {
     shapes,
     constraints: m.constraints,
     splineDeviationMm,
-    texts: planTexts(sk),
+    texts: planTexts(sk, boxLines),
   };
 }
 
@@ -685,6 +685,7 @@ export function planFromProbe(probe, { up } = {}) {
   const frames = componentFrames(probe);
   // Each sketch's texts as planned, for the extrudes of text to find.
   const sketchTexts = new Map();
+  const boxLines = textBoxLines(probe);
   const canvases = [];
   // Each imported pattern's copies, which are one body here.
   const patterns = new Map();
@@ -717,7 +718,7 @@ export function planFromProbe(probe, { up } = {}) {
               .transpose().elements
           : entry.entity.transform,
       );
-      const step = sketchStep(entry, here, variables, report);
+      const step = sketchStep(entry, here, variables, report, boxLines);
       sketchTexts.set(step.name, step.texts);
       steps.push(Object.assign(step, tag));
     } else if (k === "ExtrudeFeature")
