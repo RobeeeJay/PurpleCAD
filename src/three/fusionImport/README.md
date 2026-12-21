@@ -37,6 +37,8 @@ Version 14 writes the curve a text along a path follows, by token, and how the t
 
 Version 15 writes where Fusion's own parametrisation of a path text's curve starts and which way it runs (`pathDefinition.start`), and every text's letters as Fusion draws them: `outline`, one `[kind, x0, y0, x1, y1]` per curve `SketchText.asCurves` gives, up to 5000. A circle's centre and radius don't say where Fusion starts it, and the importer lays a circle's text from its leftmost point, which matched one medal and put a blind's suits 3 degrees from Fusion's; the letters settle that, and which way text runs along a line, which no body in the sample dumps can show. Neither field is read yet, and `asCurves` is the name I expect, not one I've seen Fusion answer to; the probe writes an error beside it if it doesn't. Version 14 was committed with the importer still reading 13, which failed the test that keeps the two in step until the next commit raised it.
 
+Version 16 writes an Emboss feature's profiles, read with the timeline rolled back to it as Fusion requires (`EmbossFeature.profiles` is a preview property, added in September 2025). The probe skips every property called `profiles`, since a sketch's are written separately, and that skipped Emboss's too: a dump gave the faces an emboss raised, its depth and its offsets, but not the shape. The tape dispenser lost both its embosses that way, and the Offset Faces after each, which makes room round the relief once Combine has cut it into the other half, found no pocket to offset. Nine of the sample designs have an emboss. The importer doesn't read the profiles yet.
+
 You should see a message box like this when it finishes:
 
 ```

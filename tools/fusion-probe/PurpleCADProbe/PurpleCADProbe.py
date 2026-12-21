@@ -75,6 +75,12 @@ points of the curves SketchText.asCurves gives).  A circle's centre and
 radius don't say where Fusion starts it, and laid from its leftmost point a
 blind's rim suits came in 3 degrees from Fusion's while a medal's matched;
 the letters themselves settle that, and which way text runs along a line.
+
+Version 16 writes an Emboss feature's profiles.  "profiles" is skipped
+everywhere else (a sketch's are written by sketch()), and that skipped
+Emboss's too, so a dump said which faces an emboss raised and by how much
+but not what shape: a tape dispenser's two halves each lost an emboss, and
+the Offset Faces after it found no pocket to offset.
 """
 import base64
 import json
@@ -84,7 +90,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 15
+VERSION = 16
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -115,6 +121,13 @@ SKIP = {
 # other two load the same source.  The importer reads none of them.
 SKIP_BY_KIND = {
     "DeriveFeature": {"excludedEntities", "sourceDesign", "sourceEntities"},
+}
+
+# Properties SKIP leaves out that one kind of object needs.  An emboss's
+# profiles are its shape, and only readable rolled back to it, so they reach
+# the dump as the feature's inputs.
+KEEP_BY_KIND = {
+    "EmbossFeature": {"profiles"},
 }
 
 # Objects written as a name, never walked.
@@ -357,7 +370,8 @@ def value(v, depth):
 def reflect(obj, depth):
     out = ref(obj)
     cls = type(obj)
-    skip = SKIP | SKIP_BY_KIND.get(kind_of(obj), set())
+    kind = kind_of(obj)
+    skip = (SKIP - KEEP_BY_KIND.get(kind, set())) | SKIP_BY_KIND.get(kind, set())
     for name in sorted(dir(cls)):
         if name.startswith("_") or name in skip:
             continue

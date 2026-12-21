@@ -714,6 +714,57 @@ class BatchProbe(unittest.TestCase):
         self.assertNotIn("pathDefinition", out)
         self.assertEqual(out.get("outline"), [["Line3D", 1.0, 2, 3, 4]], out)
 
+    def test_the_probe_writes_an_embosss_profiles_and_still_skips_other_profiles(self):
+        probe = batch.load_probe()
+        ns = types.SimpleNamespace
+        fusion = sys.modules["adsk.fusion"]
+        fusion.CalculationAccuracy = ns(MediumCalculationAccuracy=1)
+        try:
+            region = ns(
+                objectType="adsk::fusion::Profile",
+                entityToken="region",
+                parentSketch=ns(name="Sketch2"),
+                areaProperties=lambda accuracy: ns(area=1.5, centroid=Vec(1, 2, 0)),
+                profileLoops=ns(count=1),
+            )
+            Emboss = type(
+                "EmbossFeature",
+                (),
+                {
+                    "profiles": property(lambda self: [region]),
+                    "isTangentChain": property(lambda self: True),
+                },
+            )
+            emboss = Emboss()
+            emboss.objectType = "adsk::fusion::EmbossFeature"
+            # Without its profiles a dump said which faces an emboss raised
+            # but not what shape, and nothing could be built.
+            out = probe.reflect(emboss, 0)
+            self.assertEqual(
+                out.get("profiles"),
+                [
+                    {
+                        "type": "adsk::fusion::Profile",
+                        "entityToken": "region",
+                        "sketch": "Sketch2",
+                        "centroid": [1, 2, 0],
+                        "area": 1.5,
+                        "loops": 1,
+                    }
+                ],
+                out,
+            )
+            # A sketch's profiles are written by sketch(); reflected, they
+            # would be every region of it again.
+            Other = type(
+                "Sketch", (), {"profiles": property(lambda self: [region])}
+            )
+            other = Other()
+            other.objectType = "adsk::fusion::Sketch"
+            self.assertNotIn("profiles", probe.reflect(other, 0))
+        finally:
+            del fusion.CalculationAccuracy
+
     def test_the_probe_writes_the_faces_an_extrude_of_body_faces_made(self):
         probe = batch.load_probe()
         rolled = []
