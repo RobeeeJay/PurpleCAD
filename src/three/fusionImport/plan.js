@@ -499,7 +499,15 @@ function sketchStep(entry, toScene, variables, report, boxLines, curves) {
     shapes,
     constraints: m.constraints,
     splineDeviationMm,
-    texts: planTexts(sk, boxLines),
+    texts: planTexts(
+      sk,
+      boxLines,
+      new Map(
+        [...index.curves]
+          .filter(([, c]) => c.type)
+          .map(([token, c]) => [token, shapes[c.shapeIdx]]),
+      ),
+    ),
   };
 }
 
@@ -513,7 +521,7 @@ export function fusionDesignName(probe, fileName = "") {
 
 // The probe version this importer was written against: VERSION in
 // tools/fusion-probe/PurpleCADProbe/PurpleCADProbe.py.
-export const PROBE_VERSION = 13;
+export const PROBE_VERSION = 14;
 
 // A first line for the import's alert when the dump isn't from the current
 // probe: an older one can't carry everything (and the notes below may come

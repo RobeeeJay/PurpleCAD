@@ -144,4 +144,39 @@ test.describe.serial("Text on Path tool", () => {
     const side = sideOf(line, glyphPoints(text));
     expect(Math.max(...side), "above the line").toBeLessThan(0.05);
   });
+
+  // Fit spreads the letters out to fill the path, as Fusion's Fit on Path
+  // does; an imported text of that kind re-opens with it chosen.
+  test("choosing Fit spreads the text from one end of its line to the other", async () => {
+    const m = await textMarker();
+    await page.mouse.move(m.x, m.y);
+    await page.waitForTimeout(400);
+    await page.mouse.dblclick(m.x, m.y);
+    await expect(dialog()).toBeVisible();
+    const offset = dialog().getByLabel("Offset (mm)");
+    await offset.fill("0");
+    await offset.press("Tab");
+    await dialog().getByLabel("Flip").uncheck();
+    await dialog().getByLabel("Align").selectOption("fit");
+    await dialog().getByRole("button", { name: "Update" }).click();
+    await expect(dialog()).toBeHidden();
+
+    const [line, text] = (await sketch()).shapes;
+    expect(text.path).toEqual({ offset: 0, align: "fit", flip: false });
+    // How far along the line each glyph point is, from its start.
+    const dx = line.x2 - line.x1;
+    const dy = line.y2 - line.y1;
+    const length = Math.hypot(dx, dy);
+    const along = glyphPoints(text).map(
+      (p) => ((p.x - line.x1) * dx + (p.y - line.y1) * dy) / length,
+    );
+    expect(
+      Math.min(...along),
+      `first letter, on a ${length} line`,
+    ).toBeLessThan(0.05 * length);
+    expect(
+      Math.max(...along),
+      `last letter, on a ${length} line`,
+    ).toBeGreaterThan(0.95 * length);
+  });
 });

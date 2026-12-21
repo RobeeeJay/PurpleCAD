@@ -86,6 +86,53 @@ describe("text on a path", () => {
     near(span({ align: "end", offset: 5 }), fromStart(50 - width - 5));
   });
 
+  // Fit spreads the letters by one even extra gap so they fill the path, as
+  // Fusion's Fit on Path does (measured on its medals' rim lettering).
+  it("fits the text to a line, first letter at its start and last at its end", () => {
+    const path = line(0, 0, 50, 0);
+    const adv = glyphAdvance("I", 4, FONT);
+    const xs = (o) =>
+      pathTextLoops({ text: "III", height: 4, font: FONT, ...o }, path).map(
+        (l) => l.pts.map((p) => p.x),
+      );
+    const fit = xs({ align: "fit" });
+    const plain = xs({ align: "start" });
+    // Each letter one advance plus (50 - 3 advances) / 2 after the last.
+    const pitch = adv + (50 - 3 * adv) / 2;
+    fit.forEach((g, k) =>
+      expect(Math.min(...g), `letter ${k}`).toBeCloseTo(
+        Math.min(...plain[0]) + k * pitch,
+        9,
+      ),
+    );
+    expect(Math.max(...fit[2]), "the last letter's right edge").toBeCloseTo(
+      50 - (adv - Math.max(...plain[0])),
+      9,
+    );
+  });
+
+  it("fits the text round a circle, the gap after the last letter like the rest, carried on past the start", () => {
+    const circle = { type: "circle", cx: 0, cy: 0, r: 10 };
+    const angles = (offset) =>
+      pathTextLoops(
+        { text: "III", height: 2, font: FONT, align: "fit", offset },
+        circle,
+      ).map((l) => {
+        const x = l.pts.reduce((a, p) => a + p.x, 0) / l.pts.length;
+        const y = l.pts.reduce((a, p) => a + p.y, 0) / l.pts.length;
+        return { deg: (Math.atan2(y, x) * 180) / Math.PI, r: Math.hypot(x, y) };
+      });
+    const turn = (a, b) => (((b - a) % 360) + 360) % 360;
+    // Started most of the way round, the letters still stand on the circle
+    // and a third of a turn apart.
+    const g = angles(0.9 * 2 * Math.PI * 10);
+    for (const { r } of g)
+      expect(Math.abs(r - 10), "off the circle").toBeLessThan(2);
+    expect(turn(g[0].deg, g[1].deg)).toBeCloseTo(120, 6);
+    expect(turn(g[1].deg, g[2].deg)).toBeCloseTo(120, 6);
+    expect(turn(g[2].deg, g[0].deg)).toBeCloseTo(120, 6);
+  });
+
   it("measures an arc from its start angle, counter-clockwise", () => {
     const f = pathFrame({
       type: "arc",

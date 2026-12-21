@@ -50,6 +50,7 @@ export function pathFrame(shape) {
     const length = r * sweep;
     return {
       length,
+      closed: shape.type === "circle",
       at: (s) => {
         const clamped = Math.min(Math.max(s, 0), length);
         const a = a0 + clamped / r;
@@ -66,7 +67,8 @@ export function pathFrame(shape) {
     };
   }
   const samples = samplePath(shape);
-  return samples ? polylineFrame(samples) : null;
+  const frame = samples && polylineFrame(samples);
+  return frame && { ...frame, closed: shape.type === "ellipse" };
 }
 
 const CURVE_SAMPLES = 256;
@@ -135,7 +137,10 @@ function polylineFrame(pts) {
 // in sketch coordinates.  `offset` moves the text along the path from where
 // `align` puts it: "start" begins it `offset` from the path's start, "center"
 // centres it on the path's middle, "end" ends it `offset` before the path's
-// end.  `flip` runs the text the other way along the path, on the other side.
+// end, "fit" begins it `offset` from the start and spreads the letters by one
+// even extra gap after each (before each but the first on an open path) so
+// they fill the path -- as Fusion's Fit on Path does, measured on two of its
+// medals' rims against Fusion's own lettering.  `flip` runs the text the other way along the path, on the other side.
 // Null when the path can't carry text; [] when the font has no outlines yet.
 export function pathTextLoops(
   { text, height, font, offset = 0, align = "start", flip = false },
@@ -147,6 +152,8 @@ export function pathTextLoops(
   const chars = [...String(text).replace(/\n/g, " ")];
   const advances = chars.map((ch) => glyphAdvance(ch, height, font));
   const width = advances.reduce((a, b) => a + b, 0);
+  const gaps = frame.closed ? chars.length : chars.length - 1;
+  const gap = align === "fit" && gaps > 0 ? (frame.length - width) / gaps : 0;
   const start =
     align === "center"
       ? (frame.length - width) / 2 + offset
@@ -163,7 +170,11 @@ export function pathTextLoops(
   let pen = start;
   chars.forEach((ch, i) => {
     const half = advances[i] / 2;
-    const { x, y, tx, ty } = at(pen + half);
+    // Round a closed path the text carries on past its start, not off it.
+    const s = pen + half;
+    const { x, y, tx, ty } = at(
+      frame.closed ? ((s % frame.length) + frame.length) % frame.length : s,
+    );
     // The glyph's baseline middle goes onto the path, turned to its direction.
     const place = (p) => {
       const u = p.x - half;
@@ -180,7 +191,7 @@ export function pathTextLoops(
           p3: place(r.p3),
         })),
       });
-    pen += advances[i];
+    pen += advances[i] + gap;
   });
   return out;
 }

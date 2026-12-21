@@ -47,8 +47,9 @@ const BOX_SOLVABLE = 0.05;
 // Fusion's texts in a sketch, in its order -- the order an extrude's text
 // items are matched against.  Each is what placing it needs, or a reason it
 // can't be placed; either way with its characters, corner and token, to be
-// found by.  `boxLines` is textBoxLines' map.
-export function planTexts(sk, boxLines = new Map()) {
+// found by.  `boxLines` is textBoxLines' map; `paths` the sketch's shapes by
+// the token of the Fusion curve each was made from.
+export function planTexts(sk, boxLines = new Map(), paths = new Map()) {
   const lines = new Map(sk.curves.map((c) => [c.token, c]));
   return (sk.texts ?? []).map((t) => {
     const first = lines.get(boxLines.get(t.entityToken)?.[0]);
@@ -58,7 +59,11 @@ export function planTexts(sk, boxLines = new Map()) {
         first.end.xyz[1] - first.start.xyz[1],
         first.end.xyz[0] - first.start.xyz[0],
       );
-    return { ...planText(t, lineAngle), token: t.entityToken, lineAngle };
+    return {
+      ...planText(t, lineAngle, paths),
+      token: t.entityToken,
+      lineAngle,
+    };
   });
 }
 
@@ -88,13 +93,13 @@ export function textBoxLines(probe) {
 // Fusion wouldn't give the angle, `lineAngle` is its box's line 0, and where
 // it wouldn't give the corner, the corner is half the box back from the
 // bounding box's middle, which is the box's middle whatever its angle.
-export function planText(t, lineAngle) {
+export function planText(t, lineAngle, paths = new Map()) {
   let pos = t.position?.array;
   const at = { text: t.text, position: pos && [pos[0], pos[1]] };
   if (t.isHorizontalFlip || t.isVerticalFlip)
     return { ...at, reason: "it is mirrored" };
   if (/OnPath|AlongPath/.test(t.definition?.type ?? ""))
-    return { ...at, reason: "it follows a curve" };
+    return pathText(t, at, paths);
   const angle = typeof t.angle === "number" ? t.angle : lineAngle;
   const min = t.boundingBox?.minPoint?.array;
   const max = t.boundingBox?.maxPoint?.array;
@@ -127,6 +132,51 @@ export function planText(t, lineAngle) {
     h,
   };
 }
+
+// A text Fusion lays along a sketch curve.  Probe version 14 names the curve
+// (`pathDefinition`); an older dump doesn't.
+function pathText(t, at, paths) {
+  const d = t.pathDefinition;
+  if (!d?.path)
+    return { ...at, reason: "the dump doesn't say which curve it follows" };
+  const shape = paths.get(d.path.entityToken);
+  if (!shape)
+    return {
+      ...at,
+      reason: `PurpleCAD can't lay text along its ${kindOf(d.path.type)}`,
+    };
+  if (!d.isAbovePath) return { ...at, reason: "it hangs below its curve" };
+  if (d.characterSpacing)
+    return { ...at, reason: "it has extra letter spacing" };
+  if (!t.fontName || !(t.height > 0))
+    return { ...at, reason: "the dump has no font or height for it" };
+  const fit = /FitOnPath/.test(d.type);
+  return {
+    ...at,
+    fontName: t.fontName,
+    height: t.height,
+    capHeight: true,
+    path: {
+      shape,
+      align: fit
+        ? "fit"
+        : (["start", "center", "end"][d.horizontalAlignment] ?? "start"),
+      // Above an arc or line is on its left, as PurpleCAD lays text; above a
+      // circle is outside it, read clockwise from its leftmost point, where
+      // PurpleCAD's would stand inside, read anticlockwise from its right.
+      flip: shape.type === "circle",
+      offset: shape.type === "circle" ? Math.PI * shape.r : 0,
+    },
+  };
+}
+
+const kindOf = (type) =>
+  String(type ?? "curve")
+    .split("::")
+    .pop()
+    .replace(/^Sketch/, "")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .toLowerCase();
 
 // An extrude's text item read in full, in place of the sketch's planned text
 // when that one lacked its box.
@@ -204,6 +254,32 @@ export async function placeTexts(step, notes) {
     const pts = textToLoops(t.text, height, font).flatMap((l) => l.pts);
     if (!pts.length) {
       left(`${t.fontName} has no outlines for it`);
+      continue;
+    }
+    if (t.path) {
+      const path = { ...t.path.shape, dashed: true };
+      const text = makePathTextShape(
+        {
+          text: t.text,
+          height,
+          font,
+          align: t.path.align,
+          flip: t.path.flip,
+          offset: t.path.offset,
+        },
+        path,
+        0,
+      );
+      const pathIdx = shapes.length;
+      shapes.push(path, text);
+      constraints.push(
+        { type: "text", shapeIdx: pathIdx + 1 },
+        { type: "textPath", shapeIdx: pathIdx + 1, pathIdx },
+      );
+      textShapes.push(pathIdx + 1);
+      notes.push(
+        `${step.name}: text "${t.text}" in ${t.fontName}, laid along its ${path.type}${t.path.align === "fit" ? " and spread to fill it" : ""}`,
+      );
       continue;
     }
     const xs = pts.map((p) => p.x);

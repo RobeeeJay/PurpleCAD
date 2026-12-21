@@ -1548,6 +1548,178 @@ describe("executeFusionPlan", () => {
     60000,
   );
 
+  // Fusion text along a sketch curve (probe version 14 names the curve).
+  // Measured against Fusion's own lettering in two medals' STEP exports and
+  // a bin latch's: above a circle the letters stand outside it, read
+  // clockwise from its leftmost point, and Fit on Path spreads them round the
+  // whole circle; above an arc they stand inside it, read from its start.
+  const pathTextProbe = (path, definition) => ({
+    format: "purplecad-fusion-probe",
+    version: 14,
+    userParameters: [],
+    timeline: [
+      {
+        name: "Rim",
+        entityType: "adsk::fusion::Sketch",
+        entity: {
+          name: "Rim",
+          transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+          curves: [{ token: "path", construction: true, ...path }],
+          constraints: [],
+          dimensions: [],
+          texts: [
+            {
+              type: "adsk::fusion::SketchText",
+              entityToken: "words",
+              text: "OK",
+              fontName: "Helvetiker",
+              height: 0.6,
+              isHorizontalFlip: false,
+              isVerticalFlip: false,
+              definition: { type: definition.type },
+              ...(definition.path && {
+                pathDefinition: {
+                  ...definition,
+                  path: { type: path.type, entityToken: "path" },
+                },
+              }),
+            },
+          ],
+        },
+      },
+    ],
+    bodies: [],
+  });
+  const rimText = async (path, definition) => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(pathTextProbe(path, definition)),
+    );
+    const sketch = useStore.getState().items.find((i) => i.name === "Rim text");
+    const textIdx = sketch?.shapes.findIndex((s) => s.type === "text");
+    const text = sketch?.shapes[textIdx];
+    const glyphs = (text?.contours ?? []).map((c) =>
+      c.map((p) => ({ x: p.x + text.x, y: p.y + text.y })),
+    );
+    return { result, sketch, textIdx, text, glyphs };
+  };
+  const centroid = (pts) => ({
+    x: pts.reduce((a, p) => a + p.x, 0) / pts.length,
+    y: pts.reduce((a, p) => a + p.y, 0) / pts.length,
+  });
+
+  it("lays a Fit on Path text round the outside of a circle, from its leftmost point clockwise", async () => {
+    const r = 3;
+    const { result, sketch, textIdx, text, glyphs } = await rimText(
+      {
+        type: "adsk::fusion::SketchCircle",
+        center: { token: "c", xyz: [0, 0, 0] },
+        radius: r,
+      },
+      {
+        type: "adsk::fusion::FitOnPathTextDefintion",
+        path: true,
+        isAbovePath: true,
+      },
+    );
+    expect(result.notes.join("\n")).toMatch(
+      /text "OK" in Helvetiker, laid along its circle and spread to fill it/,
+    );
+    expect(sketch.shapes[textIdx - 1]).toMatchObject({
+      type: "circle",
+      r,
+      dashed: true,
+    });
+    expect(sketch.constraints).toContainEqual({
+      type: "textPath",
+      shapeIdx: textIdx,
+      pathIdx: textIdx - 1,
+    });
+    expect(text.path.align).toBe("fit");
+    // Every letter outside the circle.
+    for (const g of glyphs) {
+      const c = centroid(g);
+      expect(Math.hypot(c.x, c.y), "a letter's distance out").toBeGreaterThan(
+        r,
+      );
+    }
+    // The O (its outline is the first contour) just past the leftmost point
+    // going clockwise, over the top; the K half the circle on, at the right.
+    const angle = (g) => {
+      const c = centroid(g);
+      return (Math.atan2(c.y, c.x) * 180) / Math.PI;
+    };
+    const o = angle(glyphs[0]);
+    const k = angle(glyphs.at(-1));
+    expect(o, "the O's angle").toBeGreaterThan(90);
+    expect(o, "the O's angle").toBeLessThan(180);
+    expect(k, "the K's angle").toBeLessThan(0);
+    expect(k, "the K's angle").toBeGreaterThan(-90);
+    // Sized as Fusion's newer texts are: a capital H as tall as its height.
+    const h = textToLoops("H", text.height, text.font).flatMap((l) =>
+      l.pts.map((p) => p.y),
+    );
+    expect(Math.max(...h) - Math.min(...h)).toBeCloseTo(0.6, 9);
+  }, 60000);
+
+  it("centres a text along an arc, its letters standing inside it", async () => {
+    // A smile under the centre: from -120 to -60 degrees.
+    const r = 3;
+    const at = (deg) => [
+      r * Math.cos((deg * Math.PI) / 180),
+      r * Math.sin((deg * Math.PI) / 180),
+      0,
+    ];
+    const { result, glyphs } = await rimText(
+      {
+        type: "adsk::fusion::SketchArc",
+        center: { token: "c", xyz: [0, 0, 0] },
+        start: { token: "s", xyz: at(-120) },
+        end: { token: "e", xyz: at(-60) },
+        mid: at(-90),
+        radius: r,
+      },
+      {
+        type: "adsk::fusion::AlongPathTextDefinition",
+        path: true,
+        isAbovePath: true,
+        horizontalAlignment: 1,
+        characterSpacing: 0,
+      },
+    );
+    expect(result.notes.join("\n")).toMatch(
+      /text "OK" in Helvetiker, laid along its arc$/m,
+    );
+    const pts = glyphs.flat();
+    for (const g of glyphs) {
+      const c = centroid(g);
+      expect(Math.hypot(c.x, c.y), "a letter's distance out").toBeLessThan(r);
+    }
+    // Read left to right, upright: the O to the left of the K.
+    expect(centroid(glyphs[0]).x).toBeLessThan(centroid(glyphs.at(-1)).x);
+    const xs = pts.map((p) => p.x);
+    const mid = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const width = Math.max(...xs) - Math.min(...xs);
+    expect(Math.abs(mid), `ink centred on x = 0 (width ${width})`).toBeLessThan(
+      0.1 * width,
+    );
+  }, 60000);
+
+  it("leaves out a text along a curve the dump doesn't name", async () => {
+    const { result, sketch } = await rimText(
+      {
+        type: "adsk::fusion::SketchCircle",
+        center: { token: "c", xyz: [0, 0, 0] },
+        radius: 3,
+      },
+      { type: "adsk::fusion::FitOnPathTextDefintion" },
+    );
+    expect(sketch).toBeUndefined();
+    expect(result.notes.join("\n")).toMatch(
+      /text "OK" left out, because the dump doesn't say which curve it follows/,
+    );
+  }, 60000);
+
   // A later step on the body the text would have made has nothing to work
   // on, so it is left out too and says why, rather than throwing.
   it("leaves out text in a font that isn't installed, the extrude of it, and steps on its body", async () => {

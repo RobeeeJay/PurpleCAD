@@ -456,7 +456,7 @@ const TextDialog = () => {
                 />
               </label>
               <label
-                data-tooltip="Where on the path the text goes: from its start, centred on its middle, or ending at its end."
+                data-tooltip="Where on the path the text goes: from its start, centred on its middle, ending at its end, or spread out to fill it."
                 style={{
                   display: "flex",
                   flexDirection: "column",
@@ -474,6 +474,7 @@ const TextDialog = () => {
                   <option value="start">Start</option>
                   <option value="center">Centre</option>
                   <option value="end">End</option>
+                  <option value="fit">Fit</option>
                 </select>
               </label>
               <label
