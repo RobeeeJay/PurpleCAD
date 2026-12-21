@@ -6,7 +6,11 @@
 
 import { it, beforeAll } from "vitest";
 import fs from "fs";
+import os from "os";
+import path from "path";
 import { createRequire } from "module";
+import opentype from "opentype.js";
+import { setLocalFontSource } from "../../sketchText.js";
 import { ensureOcc } from "../../occ/init.js";
 import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
@@ -23,6 +27,47 @@ const occAddon = createRequire(import.meta.url)(
 beforeAll(async () => {
   if (dump) await ensureOcc();
 }, 60000);
+
+// The app finds installed fonts through the browser, which hands back each
+// font file; this lists the same files from the OS's font folders (macOS's;
+// elsewhere none are found and texts are left out as before).  A collection
+// (.ttc) is left out: the app's font loader can't read one either.  Read only
+// when a design has text, about 0.6 s for this Mac's 266 fonts.
+setLocalFontSource(async () => {
+  const dirs = [
+    "/System/Library/Fonts",
+    "/System/Library/Fonts/Supplemental",
+    "/Library/Fonts",
+    path.join(os.homedir(), "Library/Fonts"),
+  ];
+  const fonts = [];
+  for (const dir of dirs.filter((d) => fs.existsSync(d)))
+    for (const name of fs.readdirSync(dir)) {
+      if (!/\.(ttf|otf)$/i.test(name)) continue;
+      const bytes = fs.readFileSync(path.join(dir, name));
+      const buffer = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.length,
+      );
+      try {
+        const font = opentype.parse(buffer, { lowMemory: true });
+        // getEnglishName misses a name kept only per platform (Kefa III's).
+        const name = (key) =>
+          ["windows", "macintosh", "unicode"]
+            .map((p) => font.names[p]?.[key]?.en)
+            .find(Boolean);
+        if (name("fontFamily"))
+          fonts.push({
+            family: name("fontFamily"),
+            style: name("fontSubfamily") ?? "",
+            blob: async () => new Blob([buffer]),
+          });
+      } catch {
+        // A font opentype.js can't read, which the app can't load either.
+      }
+    }
+  return fonts;
+});
 
 const kindOf = (t) =>
   String(t ?? "")

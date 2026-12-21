@@ -36,6 +36,15 @@ const SYS_PREFIX = "sys:";
 let systemFontData = null; // Map<family, FontData>, only cached once non-empty
 let systemFontPromise = null; // in-flight queryLocalFonts(), shared by callers
 const loadedSystemFonts = new Map(); // id → parsed Font
+// Where the font list comes from: the browser's API in the app.  The Fusion
+// survey runs in node, which has none, and lists the OS's font files instead
+// (fusionSurvey.test.js), so its texts are measured in the fonts the app finds.
+let queryFonts = null;
+export function setLocalFontSource(query) {
+  queryFonts = query;
+  systemFontData = null;
+  systemFontPromise = null;
+}
 
 // List installed font families (after the bundled ones). Returns [] when the
 // API or permission is unavailable, so the bundled fonts always work.
@@ -47,11 +56,16 @@ const loadedSystemFonts = new Map(); // id → parsed Font
 // and only cache a NON-empty result — an empty/failed attempt clears the promise
 // so the next open (once permission is granted / the gesture lands) retries.
 export async function enumerateSystemFonts() {
-  if (typeof window === "undefined" || !window.queryLocalFonts) return [];
+  const query =
+    queryFonts ??
+    (typeof window !== "undefined" && window.queryLocalFonts
+      ? () => window.queryLocalFonts()
+      : null);
+  if (!query) return [];
   if (!systemFontData) {
     if (!systemFontPromise) {
       systemFontPromise = (async () => {
-        const fonts = await window.queryLocalFonts();
+        const fonts = await query();
         const map = new Map();
         for (const f of fonts) {
           // Keep one representative file per family, preferring its Regular cut.
