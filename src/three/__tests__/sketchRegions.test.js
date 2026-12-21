@@ -596,6 +596,51 @@ describe("sketch region detection", () => {
       expect(polyContainsPoint(outer, polyCentroid(inner))).toBe(true);
       expect(polyContainsPoint(inner, polyCentroid(outer))).toBe(false);
     });
+
+    // A keyring's house: an outline with a door notch, and inside it an
+    // outline with a wider, taller door.  The inner house's vertex centroid
+    // lies in its own doorway and in the outer one's too, so the outer house
+    // was refused as its parent and the plate took it as a hole of its own:
+    // the plate lost the inner house's area twice, and Fusion's profile of
+    // it matched nothing.
+    it("nests a loop whose centroid is outside it in the loop round it", () => {
+      const plate = [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+        { x: 10, y: 10 },
+        { x: 0, y: 10 },
+      ];
+      const house = [
+        { x: 2, y: 2 },
+        { x: 4.5, y: 2 },
+        { x: 4.5, y: 5 },
+        { x: 5.5, y: 5 },
+        { x: 5.5, y: 2 },
+        { x: 8, y: 2 },
+        { x: 8, y: 6 },
+        { x: 5, y: 9 },
+        { x: 2, y: 6 },
+      ];
+      const inner = [
+        { x: 3, y: 3 },
+        { x: 4, y: 3 },
+        { x: 4, y: 6 },
+        { x: 6, y: 6 },
+        { x: 6, y: 3 },
+        { x: 7, y: 3 },
+        { x: 7, y: 6 },
+        { x: 5, y: 8 },
+        { x: 3, y: 6 },
+      ];
+      // The premise: the centroid is in both doorways.
+      expect(polyContainsPoint(inner, polyCentroid(inner))).toBe(false);
+      expect(polyContainsPoint(house, polyCentroid(inner))).toBe(false);
+
+      const [root, ...others] = groupLoopsWithHoles([plate, house, inner]);
+      expect(others).toEqual([]);
+      expect(root.holes, "the plate's holes").toEqual([house]);
+      expect(root.entries[0].holes, "the house's holes").toEqual([inner]);
+    });
   });
 
   // ══ Hover region simulation ═══════════════════════════════════════════════

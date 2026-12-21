@@ -272,6 +272,31 @@ function nearOutline(poly, pt, eps) {
   return false;
 }
 
+// A point inside closed polygon `poly`: the middle of the widest span a
+// horizontal line cuts through it, tried at a few heights so that one through
+// a vertex doesn't decide alone.  Null for a polygon with no inside.
+export function interiorPoint(poly) {
+  const box = polyBox(poly);
+  let best = null;
+  for (const f of [0.5, 0.31, 0.69, 0.17, 0.83]) {
+    const y = box.y0 + (box.y1 - box.y0) * f;
+    const xs = [];
+    for (let k = 0; k < poly.length; k++) {
+      const a = poly[k],
+        b = poly[(k + 1) % poly.length];
+      if (a.y > y !== b.y > y)
+        xs.push(a.x + ((y - a.y) * (b.x - a.x)) / (b.y - a.y));
+    }
+    xs.sort((u, v) => u - v);
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const w = xs[k + 1] - xs[k];
+      if (w > 0 && (!best || w > best.w))
+        best = { w, x: (xs[k] + xs[k + 1]) / 2, y };
+    }
+  }
+  return best && { x: best.x, y: best.y };
+}
+
 function polyBox(poly) {
   let x0 = Infinity,
     y0 = Infinity,
@@ -296,7 +321,7 @@ function polyBox(poly) {
 //              higher renderOrder.
 //
 // Each loop's "direct parent" is the smallest-area loop that contains
-// its centroid, which prevents the symmetric false-containment bug that
+// a point inside it (its centroid where that is), which prevents the symmetric false-containment bug that
 // arises when the outer loop's centroid happens to sit inside a smaller
 // inner loop (e.g. a circle centred inside a rectangle — both centroids
 // are at the same point).
@@ -305,6 +330,18 @@ export function groupLoopsWithHoles(loops) {
   const areas = loops.map(polyArea);
   const centroids = loops.map(polyCentroid);
   const boxes = loops.map(polyBox);
+  // The point a parent has to hold.  A loop's vertex centroid can lie outside
+  // the loop itself: a house outline with a door notch has it in the doorway,
+  // and when the house sits in a larger one with a narrower door, that point
+  // is in the larger one's doorway too.  The larger house was then refused as
+  // its parent and the plate around both took it as a hole of its own -- a
+  // keyring that Fusion imports as a plate with one house-shaped hole lost
+  // the inner house's area twice.
+  const inside = loops.map((l, i) =>
+    polyContainsPoint(l, centroids[i])
+      ? centroids[i]
+      : (interiorPoint(l) ?? centroids[i]),
+  );
 
   // A loop is only a valid parent when the child is FULLY contained —
   // i.e. every polygon point of the child is inside (or exactly on the
@@ -363,7 +400,7 @@ export function groupLoopsWithHoles(loops) {
         areas[j] > areas[idx] &&
         areas[j] < bestArea &&
         boxInside(boxes[idx], boxes[j]) &&
-        polyContainsPoint(loops[j], centroids[idx]) &&
+        polyContainsPoint(loops[j], inside[idx]) &&
         isFullyContained(idx, j)
       ) {
         best = j;

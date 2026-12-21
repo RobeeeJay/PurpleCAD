@@ -1820,7 +1820,11 @@ sources are picked) that reuses the creation UI.
   the rest one piece, pinched there, which is Fusion's profile): the parts
   either side of such a line touch the outline they tile, and as holes they
   left the outer loop a region of no area that OCC built into a broken prism
-  -- fused with the parts, it lost the strip from the extrude. Splitting at T-junctions also
+  -- fused with the parts, it lost the strip from the extrude. A loop's
+  parent has to hold a point INSIDE the loop, not its vertex centroid, which
+  for a house outline with a door notch lies in the doorway: a keyring's
+  inner house was refused by the house round it and became a second hole in
+  the plate (`interiorPoint`, polygonUtil.js). Splitting at T-junctions also
   makes a construction leg laid ALONG a side (the project box's screw-hole
   legs) duplicate the piece of side it covers; duplicate straight pieces
   between the same two nodes are dropped, keeping the earlier shape's, or the
