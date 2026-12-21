@@ -1,7 +1,7 @@
 // Build a Fusion import plan (plan.js) into the open document: variables,
-// sketches, extrudes, lofts and fillets, each through the same commit path
-// its tool uses, waiting for the model to settle after every step.  Lofts
-// are in sweeps.js.
+// sketches, extrudes, lofts, revolves and fillets, each through the same
+// commit path its tool uses, waiting for the model to settle after every
+// step.  Lofts and revolves are in sweeps.js.
 
 import { placeTexts, textRegions } from "./texts.js";
 import * as THREE from "three";
@@ -31,7 +31,7 @@ import { polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
 import { extrudeProfile } from "../../api/profiles.js";
 import { waitForSettled } from "../../api/settle.js";
 import { duplicateBody, patternBody } from "../duplicateBody.js";
-import { addLoft } from "./sweeps.js";
+import { addLoft, addRevolve } from "./sweeps.js";
 import { commitBoolean } from "../booleanCommit.js";
 import {
   isSliver,
@@ -648,8 +648,9 @@ export async function executeFusionPlan(plan) {
         else
           for (const n of step.bodyNames)
             if (!bodies.has(n)) tainted.set(`body:${n}`, step.name);
-      } else if (step.kind === "loft") {
-        for (const id of await addLoft(step, sketches, bodies, shown))
+      } else if (step.kind === "loft" || step.kind === "revolve") {
+        const add = step.kind === "loft" ? addLoft : addRevolve;
+        for (const id of await add(step, sketches, bodies, shown))
           built.push({ step: step.name, id });
       } else if (step.kind === "combine") {
         const store = useStore.getState();

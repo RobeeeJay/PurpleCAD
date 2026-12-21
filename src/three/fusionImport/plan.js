@@ -32,7 +32,13 @@ import {
 } from "./constraints.js";
 import { rotateShapeGeometry } from "../sketchCircularPattern.js";
 import { mirrorShapeGeometry } from "../sketchMirror.js";
-import { OFF_PLANE, extrudeStep, kind, loftStep } from "./features.js";
+import {
+  OFF_PLANE,
+  extrudeStep,
+  kind,
+  loftStep,
+  revolveStep,
+} from "./features.js";
 import {
   bevelSteps,
   combineStep,
@@ -452,12 +458,13 @@ function curvePoints(c) {
   );
 }
 
-function sketchStep(entry, toScene, variables, report, boxLines) {
+function sketchStep(entry, toScene, variables, report, boxLines, curves) {
   const sk = entry.entity;
   const { shapes, index, splineDeviationMm, ...copies } = sketchShapes(
     sk,
     report,
   );
+  curves?.set(sk.name, index.curves);
   const total = sk.constraints.length + sk.dimensions.length;
   const m = mapConstraints(sk, shapes, index, variables, copies);
   if (m.rejected)
@@ -542,6 +549,11 @@ export function stepIO(step) {
         // A join merges its targets into the body Fusion reports after it.
         writes: bodies([...step.bodyNames, ...targets]),
       };
+    case "revolve":
+      return {
+        reads: [...sketches([step.sketch]), ...bodies(targets)],
+        writes: bodies([...step.bodyNames, ...targets]),
+      };
     case "loft":
       return {
         reads: [
@@ -622,6 +634,39 @@ function forEachExpression(node, visit) {
       else forEachExpression(v, visit);
 }
 
+// A revolve's axis as a construction line in its profile's sketch, where the
+// Revolve tool reads it (features.js#revolveStep says which way it runs).
+// When Fusion's axis is a line of that sketch, the copy's ends are held on
+// the line's, so it follows the line when the sketch changes.
+function addAxisLine(step, steps, sketchCurves) {
+  const sketch = steps.findLast(
+    (s) => s.kind === "sketch" && s.name === step.sketch,
+  );
+  const axisIdx = sketch.shapes.length;
+  const { x1, y1, x2, y2 } = step.axis;
+  sketch.shapes.push({ type: "line", x1, y1, x2, y2, dashed: true });
+  const own = sketchCurves.get(step.sketch)?.get(step.axisToken);
+  const line = own?.type === "line" && sketch.shapes[own.shapeIdx];
+  if (line) {
+    sketch.constraints ??= [];
+    // The copy may run the other way from the line it copies.
+    const along =
+      Math.hypot(line.x1 - x1, line.y1 - y1) <=
+      Math.hypot(line.x1 - x2, line.y1 - y2);
+    const ends = along ? ["start", "end"] : ["end", "start"];
+    for (const [k, key] of ["start", "end"].entries())
+      sketch.constraints.push({
+        type: "coincident",
+        shapeAIdx: axisIdx,
+        pointA: key,
+        shapeBIdx: own.shapeIdx,
+        pointB: ends[k],
+      });
+  }
+  step.axisIdx = axisIdx;
+  delete step.axisToken;
+}
+
 export function planFromProbe(probe, { up } = {}) {
   const report = [];
   // Told, else the preference the probe recorded (version 3), else Z.
@@ -675,6 +720,8 @@ export function planFromProbe(probe, { up } = {}) {
   const bodies = new Set();
   const sketchTransforms = new Map();
   const sketchLevels = new Map();
+  // Each sketch's curves by token: which shape each became.
+  const sketchCurves = new Map();
   // The same in Fusion's world, for canvases to find the sketches on their
   // plane whatever component either is in.
   const sketchWorld = new Map();
@@ -715,7 +762,14 @@ export function planFromProbe(probe, { up } = {}) {
               .transpose().elements
           : entry.entity.transform,
       );
-      const step = sketchStep(entry, here, variables, report, boxLines);
+      const step = sketchStep(
+        entry,
+        here,
+        variables,
+        report,
+        boxLines,
+        sketchCurves,
+      );
       sketchTexts.set(step.name, step.texts);
       steps.push(Object.assign(step, tag));
     } else if (k === "ExtrudeFeature")
@@ -731,6 +785,10 @@ export function planFromProbe(probe, { up } = {}) {
         ),
       ];
     else if (k === "LoftFeature") planned = [loftStep(entry, bodies, report)];
+    else if (k === "RevolveFeature")
+      planned = [
+        revolveStep(entry, bodies, sketchTransforms, sketchLevels, report),
+      ];
     else if (k === "FilletFeature")
       planned = bevelSteps(entry, bodies, here, report);
     else if (k === "ChamferFeature")
@@ -780,6 +838,7 @@ export function planFromProbe(probe, { up } = {}) {
     }
     for (const s of planned) {
       if (s.kind === "pattern") patterns.set(s.bodyName ?? s.name, s.copies);
+      if (s.kind === "revolve") addAxisLine(s, steps, sketchCurves);
       steps.push(Object.assign(s, tag));
     }
   }

@@ -1,9 +1,11 @@
-// Lofts: bodies made from sketch regions by a tool that isn't the extrude,
-// committed the way the tool commits one.  Split out of execute.js.
+// Lofts and revolves: bodies made from sketch regions by the tools that
+// aren't the extrude, each committed the way its tool commits one.  Split
+// out of execute.js.
 
 import { useStore } from "../../store";
 import { maxItemId } from "../../store/internals.js";
-import { loftItem, withCommitGuard } from "../occClient.js";
+import { loftItem, revolveItem, withCommitGuard } from "../occClient.js";
+import { chamferResultTransform } from "../cameraControls/chamferCommit.js";
 import { activePrecision } from "../resolution.js";
 import { extrudeProfile } from "../../api/profiles.js";
 import { waitForSettled } from "../../api/settle.js";
@@ -123,6 +125,57 @@ export async function addLoft(step, sketches, bodies, shown) {
     geometryData: result.geometryData,
     position: result.position,
     rotation: { x: 0, y: 0, z: 0 },
+    scale: { x: 1, y: 1, z: 1 },
+  });
+  return finishBody(step, id, bodies);
+}
+
+// A revolve the way the Revolve tool commits one (cameraControls/sweep.js
+// #commitSweep): the profile's live region turned about the construction
+// line the planner drew for its axis (features.js#revolveStep).
+export async function addRevolve(step, sketches, bodies, shown) {
+  const store = useStore.getState();
+  const sketchId = sketches.get(step.sketch);
+  const source = sectionSource(
+    store.items.find((i) => i.id === sketchId),
+    step,
+    step.name,
+  );
+  const axis = { sketchId, shapeIdx: step.axisIdx };
+  const printPrecision = activePrecision();
+  const recipe = {
+    source,
+    axis,
+    angleRad: step.angle,
+    prismSides: 0,
+    offsetPerRotation: 0,
+  };
+  const result = await withCommitGuard(() =>
+    revolveItem({
+      ...recipe,
+      allItems: useStore.getState().items,
+      printPrecision,
+    }),
+  );
+  if (!result) throw new Error(`${step.name}: the revolve produced nothing`);
+  const { position } = chamferResultTransform(source, result.centerOffset);
+  const id = maxItemId(useStore.getState().history) + 1;
+  useStore.getState().addItem({
+    id,
+    name: shown(step.op === "new" ? step.bodyNames[0] : step.name),
+    type: "csg",
+    children: [],
+    regenerator: {
+      kind: "revolve",
+      ...recipe,
+      centerOffset: result.centerOffset,
+      // The frame centerOffset is measured in (occOps.js#revolveArgs).
+      centroid: "area",
+      regeneratedAt: printPrecision,
+    },
+    geometryData: result.geometryData,
+    position,
+    rotation: source.rotation,
     scale: { x: 1, y: 1, z: 1 },
   });
   return finishBody(step, id, bodies);
