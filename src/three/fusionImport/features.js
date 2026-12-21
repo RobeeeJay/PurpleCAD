@@ -121,6 +121,56 @@ function extrudeDepth(f, sketchTransform, start) {
   return { reason: `it extends to a ${k}, not a distance or a face` };
 }
 
+// Where an extrude runs along its sketch's normal: where it starts and its
+// depth from there.  Two sides run each way from Fusion's start, side one
+// along the normal and side two against it (the edging stake's 80 and 60 mm
+// sides span -60 to 80 mm); a symmetric one runs its distance each way, or
+// half of it when that is the whole length.  PurpleCAD extrudes one way, so
+// either becomes one extrude from side two's end, a start that is a number,
+// fixed at the import.
+function extrudeSpan(f, sketchTransform, start) {
+  const fixed = (from, formulas, depth) => {
+    const names = [...new Set(formulas.join(" ").match(/[A-Za-z_]\w*/g) ?? [])];
+    return {
+      start: from,
+      formula: depth,
+      note: names.length
+        ? `runs both ways, so it starts at ${Number((from * 10).toPrecision(6))} mm, fixed at the import: a new ${names.join(" or ")} changes its length but not where it starts`
+        : null,
+    };
+  };
+  const sym = f.symmetricExtent;
+  if (sym) {
+    const d = length(sym.distance);
+    const each = sym.isFullLength ? sym.distance.value / 2 : sym.distance.value;
+    return fixed(
+      start - each,
+      [d.formula],
+      sym.isFullLength ? d.formula : `2 * (${d.formula})`,
+    );
+  }
+  if (!f.hasTwoExtents) {
+    const depth = extrudeDepth(f, sketchTransform, start);
+    return depth.reason ? depth : { start, ...depth };
+  }
+  const sides = [f.extentOne, f.extentTwo];
+  const other = sides.find((e) => kind(e?.type) !== "DistanceExtentDefinition");
+  if (other)
+    return {
+      reason: `a side of it extends to a ${kind(other?.type)}, not a distance`,
+    };
+  const [one, two] = sides.map((e) => length(e.distance));
+  const [a, b] = sides.map((e) => e.distance.value);
+  // Side two against the normal: a side one along it the same way would
+  // overlap it, and how Fusion takes that isn't known.
+  if (a * b < 0) return { reason: "its two sides run the same way" };
+  return fixed(
+    start - b,
+    [one.formula, two.formula],
+    `(${one.formula}) + (${two.formula})`,
+  );
+}
+
 // Which way a face extrude went in Fusion, from where its bodies gained or
 // lost material half its distance either side of its start (the probe's
 // `sides`, version 11): 1 the way its distance says along the outward normal,
@@ -304,16 +354,22 @@ export function extrudeStep(
     return null;
   };
   if (!op) return skip("only new-body, join and cut extrudes are imported");
-  if (f.hasTwoExtents || f.symmetricExtent || f.isThinExtrude)
-    return skip("it is two-sided, symmetric or thin");
-  if (Math.abs(f.taperAngleOne?.value ?? 0) > 1e-12)
+  if (f.isThinExtrude) return skip("it is thin");
+  const tapers = [
+    f.taperAngleOne,
+    f.taperAngleTwo,
+    f.symmetricExtent?.taperAngle,
+  ];
+  if (tapers.some((t) => Math.abs(t?.value ?? 0) > 1e-12))
     return skip("it is tapered");
   const cut =
     shortOf(f.profile, "profiles") ?? shortOf(entry.entity.bodies, "bodies");
   if (cut) return skip(cut);
   const all = items(f.profile);
   if (all.length && all.every((p) => kind(p.type) === "BRepFace"))
-    return faceExtrudeStep(entry, f, all, op, bodies, toScene, report);
+    return f.hasTwoExtents || f.symmetricExtent
+      ? skip("it extrudes faces both ways")
+      : faceExtrudeStep(entry, f, all, op, bodies, toScene, report);
   // Fusion can also extrude a sketch text object itself.  Its items name no
   // sketch; they're found by their characters and place among the sketches'
   // texts.  (Unchecked, a text's missing sketch passed the one-sketch check
@@ -349,8 +405,8 @@ export function extrudeStep(
     return skip(`its sketch ${sketch} wasn't imported`);
   const start = startOffset(f, sketchTransforms.get(sketch), level);
   if (start.reason) return skip(start.reason);
-  const depth = extrudeDepth(f, sketchTransforms.get(sketch), start.value);
-  if (depth.reason) return skip(depth.reason);
+  const span = extrudeSpan(f, sketchTransforms.get(sketch), start.value);
+  if (span.reason) return skip(span.reason);
   const bodyNames = items(entry.entity.bodies).map((b) => b.name);
   // A join or cut works on bodies that exist already: the ones Fusion was
   // told to (participantBodies, readable from probe version 3), or, when
@@ -377,7 +433,7 @@ export function extrudeStep(
     return skip(
       `it makes ${bodyNames.length} bodies from ${profiles.length} profiles`,
     );
-  if (depth.note) report.push(`${name}: ${depth.note}`);
+  if (span.note) report.push(`${name}: ${span.note}`);
   extrudeLeaves(bodies, op, bodyNames, targets);
   return {
     kind: "extrude",
@@ -393,8 +449,8 @@ export function extrudeStep(
     // Indices into the sketch step's `texts`: each extruded whole.
     texts: texts.map((t) => t.index),
     // A negative depth extrudes the other way in both programs.
-    depth: depth.formula,
-    startOffset: start.value,
+    depth: span.formula,
+    startOffset: span.start,
   };
 }
 

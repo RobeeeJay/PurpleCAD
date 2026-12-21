@@ -3,7 +3,7 @@ import fs from "fs";
 import * as THREE from "three";
 import { planFromProbe, fusionDesignName, PROBE_VERSION } from "../plan.js";
 import { solveConstraints } from "../../sketchSolver.js";
-import { variablesToMap } from "../../../utils/formulas.js";
+import { evaluateFormula, variablesToMap } from "../../../utils/formulas.js";
 import { applyDerivedShapes } from "../../sketchDerived.js";
 import { extrudeStep, loftStep } from "../features.js";
 import { tokenIdentity } from "../uniqueNames.js";
@@ -2199,6 +2199,130 @@ describe("offsets and points on circles", () => {
     expect(report).toMatch(
       /Below: not imported yet, because its profile lies off its sketch's plane/,
     );
+  });
+
+  // A two-sided or symmetric extrude runs both ways from its sketch; skipped,
+  // it took 36 steps in 19 sample designs with it.  PurpleCAD extrudes one
+  // way, from a start, so it comes in as one extrude from side two's end.
+  // Side one runs along the normal and side two against it: the edging
+  // stake's sides of 80 and 60 mm leave its stake from -60 to 80 mm.
+  describe("extrudes that run both ways", () => {
+    const param = (expression, value) => ({ expression, value });
+    const side = (expression, value) => ({
+      type: "adsk::fusion::DistanceExtentDefinition",
+      distance: param(expression, value),
+    });
+    const plan = (extents, start = undefined) => {
+      const report = [];
+      const step = extrudeStep(
+        {
+          name: "Extrude1",
+          entity: {
+            operation: 3,
+            ...extents,
+            taperAngleOne: { value: 0 },
+            profile: {
+              items: [
+                {
+                  type: "adsk::fusion::Profile",
+                  sketch: "Sketch1",
+                  centroid: [1, 1, 0],
+                  area: 1,
+                },
+              ],
+            },
+            bodies: {
+              items: [{ type: "adsk::fusion::BRepBody", name: "Stake" }],
+            },
+            startExtent: start ?? {
+              type: "adsk::fusion::ProfilePlaneStartDefinition",
+            },
+          },
+        },
+        new Set(),
+        new Map([["Sketch1", new THREE.Matrix4().elements]]),
+        new Map(),
+        new THREE.Matrix4(),
+        report,
+      );
+      return {
+        report,
+        // From and to along the normal, mm.
+        span: step && [
+          step.startOffset * 10,
+          step.startOffset * 10 +
+            Number(evaluateFormula(step.depth, new Map([["T", 3]]))),
+        ],
+      };
+    };
+    const twoSides = (one, two) => ({
+      hasTwoExtents: true,
+      extentOne: one,
+      extentTwo: two,
+      taperAngleTwo: { value: 0 },
+    });
+    const symmetric = (expression, value, isFullLength) => ({
+      symmetricExtent: {
+        distance: param(expression, value),
+        isFullLength,
+        taperAngle: { value: 0 },
+      },
+    });
+    const near = (got, want) =>
+      expect(got, JSON.stringify(got)).toEqual(
+        want.map((v) => expect.closeTo(v, 9)),
+      );
+
+    it("runs side one along the normal and side two against it", () => {
+      near(
+        plan(twoSides(side("80.00 mm", 8), side("60.00 mm", 6))).span,
+        [-60, 80],
+      );
+      // Both negative, as an enclosure's cut tool has them: side one runs
+      // back 14.2 mm, side two 0.2 mm forward.
+      near(
+        plan(twoSides(side("-14.20 mm", -1.42), side("-0.20 mm", -0.02))).span,
+        [0.2, -14.2],
+      );
+    });
+
+    it("runs a symmetric extrude its distance each way, or half when that is the whole length", () => {
+      near(plan(symmetric("1.00 mm", 0.1, false)).span, [-1, 1]);
+      near(plan(symmetric("8.3 mm", 0.83, true)).span, [-4.15, 4.15]);
+    });
+
+    it("counts both sides from an offset start", () => {
+      near(
+        plan(twoSides(side("2 mm", 0.2), side("4 mm", 0.4)), {
+          type: "adsk::fusion::OffsetStartDefinition",
+          offset: { value: 0.5 },
+        }).span,
+        [1, 7],
+      );
+    });
+
+    // The start is a number: a variable changes the length, not the start.
+    it("says when a variable can't move its start", () => {
+      const { span, report } = plan(symmetric("T", 0.3, false));
+      near(span, [-3, 3]);
+      expect(report).toEqual([
+        "Extrude1: runs both ways, so it starts at -3 mm, fixed at the import: a new T changes its length but not where it starts",
+      ]);
+    });
+
+    it("skips sides that run the same way, or to a face", () => {
+      const same = plan(twoSides(side("2 mm", 0.2), side("-1 mm", -0.1)));
+      const face = plan(
+        twoSides(side("2 mm", 0.2), {
+          type: "adsk::fusion::ToEntityExtentDefinition",
+        }),
+      );
+      expect([same.span, face.span]).toEqual([null, null]);
+      expect([...same.report, ...face.report]).toEqual([
+        "Extrude1: not imported yet, because its two sides run the same way",
+        "Extrude1: not imported yet, because a side of it extends to a ToEntityExtentDefinition, not a distance",
+      ]);
+    });
   });
 
   // Fusion's polygon keeps six lines a regular hexagon about a centre point.
