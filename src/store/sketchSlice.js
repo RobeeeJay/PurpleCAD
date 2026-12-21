@@ -25,7 +25,11 @@ import { MM_PER_UNIT } from "../three/sceneObjects/dimensions.js";
 import { resizeCorner } from "../three/sketchGeometry.js";
 import { makeTextShape, isFontAvailable } from "../three/sketchText.js";
 import { computeLineTrim } from "../three/sketchTrim.js";
-import { autoHVConstraints } from "../three/sketchConstraints.js";
+import {
+  autoHVConstraints,
+  releasedConstraints,
+} from "../three/sketchConstraints.js";
+import { solveConstraints } from "../three/sketchSolver.js";
 import {
   SHAPE_INDEX_FIELDS,
   SHAPE_INDEX_LIST_FIELDS,
@@ -105,14 +109,20 @@ const trimSplitConstraints = (constraints, lineIdx, segBIdx) => {
   return out;
 };
 
-// Commit a shapes-only change to a sketch: snapshot for undo, update items +
-// the matching CREATE history entry, persist.  Used by grouping (which only
-// adds/removes a `group` tag on shapes).
-const commitSketchShapesChange = (state, sketchId, newShapes) => {
+// Commit a shapes change to a sketch, and its constraints when given:
+// snapshot for undo, update items + the matching CREATE history entry,
+// persist.  Used by grouping (which only adds/removes a `group` tag on shapes).
+const commitSketchShapesChange = (
+  state,
+  sketchId,
+  newShapes,
+  newConstraints = null,
+) => {
   pushSketchSnapshot(state, sketchId);
+  const also = newConstraints ? { constraints: newConstraints } : {};
   const updatedItems = state.items.map((item) =>
     item.id === sketchId
-      ? Object.assign({}, item, { shapes: newShapes })
+      ? Object.assign({}, item, { shapes: newShapes }, also)
       : item,
   );
   const newHistory = state.history.map((entry) =>
@@ -120,9 +130,12 @@ const commitSketchShapesChange = (state, sketchId, newShapes) => {
     entry.instruction.item?.id === sketchId
       ? Object.assign({}, entry, {
           instruction: Object.assign({}, entry.instruction, {
-            item: Object.assign({}, entry.instruction.item, {
-              shapes: newShapes,
-            }),
+            item: Object.assign(
+              {},
+              entry.instruction.item,
+              { shapes: newShapes },
+              also,
+            ),
           }),
         })
       : entry,
@@ -443,21 +456,40 @@ export const createSketchSlice = (set) => ({
 
   // Delete a projection constraint: strip the `projection` link from its shapes
   // (or every projected shape when projKey is null), leaving plain editable
-  // sketch geometry behind.  A user action, so it snapshots for undo.
-  releaseProjection: (sketchId, projKey = null) =>
+  // sketch geometry behind.  `add` asks for horizontal / vertical (`hv`) and
+  // `coincident` constraints on what was released (releasedConstraints),
+  // solved in so they hold exactly.  A user action, so it snapshots for undo.
+  releaseProjection: (sketchId, projKey = null, add = {}) =>
     set((state) => {
       const item = state.items.find((i) => i.id === sketchId);
       if (!item) return {};
-      let changed = false;
-      const shapes = (item.shapes || []).map((s) => {
+      const released = [];
+      const shapes = (item.shapes || []).map((s, i) => {
         if (!s.projection) return s;
         if (projKey && s.projection.key !== projKey) return s;
-        changed = true;
+        released.push(i);
         const { projection, ...rest } = s; // eslint-disable-line no-unused-vars
         return rest;
       });
-      if (!changed) return {};
-      return commitSketchShapesChange(state, sketchId, shapes);
+      if (!released.length) return {};
+      const existing = item.constraints || [];
+      const extra = releasedConstraints(shapes, released, existing, add);
+      if (!extra.length)
+        return commitSketchShapesChange(state, sketchId, shapes);
+      const constraints = [...existing, ...extra];
+      const solved = solveConstraints(shapes, constraints);
+      if (!solved.ok)
+        return {
+          ...commitSketchShapesChange(state, sketchId, shapes),
+          notification:
+            "Released, without constraints: they would break one the sketch already has",
+        };
+      return commitSketchShapesChange(
+        state,
+        sketchId,
+        solved.shapes,
+        constraints,
+      );
     }),
 
   // Tag the given shape indices with a shared, fresh group id so they select /

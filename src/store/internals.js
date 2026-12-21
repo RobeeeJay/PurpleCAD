@@ -646,6 +646,10 @@ export const SNAP_DEFAULTS = {
   wheelDevice: "auto",
   // Ask GitHub for a newer release at launch (UpdateNotice.jsx).
   checkForUpdates: true,
+  // What Release projection holds of the geometry it frees: lines level or
+  // upright (horizontal / vertical) and ends that meet (coincident).
+  releaseAddsAxis: true,
+  releaseAddsJoins: true,
 };
 
 export const loadSnapSettings = () => {
@@ -677,6 +681,8 @@ export const loadSnapSettings = () => {
         : "auto",
       // Default on -- only an explicit false turns it off.
       checkForUpdates: parsed.checkForUpdates !== false,
+      releaseAddsAxis: parsed.releaseAddsAxis !== false,
+      releaseAddsJoins: parsed.releaseAddsJoins !== false,
     };
   } catch {
     return { ...SNAP_DEFAULTS };
@@ -719,6 +725,8 @@ export const saveSnapSettings = (snap) => {
         axisVisible: snap.axisVisible,
         wheelDevice: snap.wheelDevice,
         checkForUpdates: snap.checkForUpdates,
+        releaseAddsAxis: snap.releaseAddsAxis,
+        releaseAddsJoins: snap.releaseAddsJoins,
       }),
     );
   } catch (e) {

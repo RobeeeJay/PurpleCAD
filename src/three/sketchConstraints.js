@@ -149,3 +149,91 @@ export {
 // The propagating solver lives in sketchEnforce.js; re-exported so the
 // modules and tests that import it from here keep their paths.
 export { enforceConstraints, applyHVEnforcement } from "./sketchEnforce.js";
+
+// The constraints a released projection's shapes get when they are asked
+// for: a line level or upright to within RELEASED_AXIS of its length is held
+// so, and ends within RELEASED_ENDS of each other are held together.
+// Projected geometry is a float32 copy of its body's edges, so its level
+// lines are seldom exactly level: in the five sketches measured, axis lines
+// were at most 4.2e-9 of their length off, and the ends of joined edges met
+// to 1e-12.  RELEASED_ENDS is the region finder's own join distance
+// (closedLoops.js), so ends it treats as one point are made one.
+// `released` lists the shape indices released; returns the constraints to
+// add, skipping any the sketch already has.
+const RELEASED_AXIS = 1e-6;
+const RELEASED_ENDS = 1e-4;
+const END_KEYS = {
+  line: ["start", "end"],
+  arc: ["start", "end"],
+  bezier: ["p0", "p3"],
+};
+export function releasedConstraints(
+  shapes,
+  released,
+  existing = [],
+  { hv = false, coincident = false } = {},
+) {
+  const out = [];
+  if (hv) {
+    const held = new Set(
+      existing
+        .filter((c) => c.type === "horizontal" || c.type === "vertical")
+        .map((c) => c.shapeIdx),
+    );
+    for (const i of released) {
+      const s = shapes[i];
+      if (s?.type !== "line" || held.has(i)) continue;
+      const dx = s.x2 - s.x1,
+        dy = s.y2 - s.y1;
+      const len = Math.hypot(dx, dy);
+      if (!(len > 0)) continue;
+      if (Math.abs(dy) <= RELEASED_AXIS * len)
+        out.push({ type: "horizontal", shapeIdx: i });
+      else if (Math.abs(dx) <= RELEASED_AXIS * len)
+        out.push({ type: "vertical", shapeIdx: i });
+    }
+  }
+  if (coincident) {
+    const ends = released.flatMap((i) =>
+      (END_KEYS[shapes[i]?.type] ?? []).map((key) => ({
+        i,
+        key,
+        p: getShapePoint(shapes[i], key),
+      })),
+    );
+    const joined = (a, b) =>
+      existing.some(
+        (c) =>
+          c.type === "coincident" &&
+          ((c.shapeAIdx === a.i &&
+            c.pointA === a.key &&
+            c.shapeBIdx === b.i &&
+            c.pointB === b.key) ||
+            (c.shapeAIdx === b.i &&
+              c.pointA === b.key &&
+              c.shapeBIdx === a.i &&
+              c.pointB === a.key)),
+      );
+    // Each end joins the first end of its cluster that isn't on its own
+    // shape: a star, so a corner of three ends gets two constraints, not three.
+    const taken = new Set();
+    ends.forEach((a, k) => {
+      if (taken.has(k)) return;
+      for (let m = k + 1; m < ends.length; m++) {
+        const b = ends[m];
+        if (taken.has(m) || b.i === a.i) continue;
+        if (Math.hypot(a.p.x - b.p.x, a.p.y - b.p.y) > RELEASED_ENDS) continue;
+        taken.add(m);
+        if (!joined(a, b))
+          out.push({
+            type: "coincident",
+            shapeAIdx: a.i,
+            pointA: a.key,
+            shapeBIdx: b.i,
+            pointB: b.key,
+          });
+      }
+    });
+  }
+  return out;
+}

@@ -57,7 +57,11 @@ const SketchModifySection = () => {
     const idx = selectedSketchElement?.shapeIdx;
     const key =
       idx != null ? activeSketch?.shapes?.[idx]?.projection?.key : null;
-    releaseProjection(selectedId, key ?? null);
+    const s = useStore.getState();
+    releaseProjection(selectedId, key ?? null, {
+      hv: s.releaseAddsAxis,
+      coincident: s.releaseAddsJoins,
+    });
   };
 
   const selectedIndices =

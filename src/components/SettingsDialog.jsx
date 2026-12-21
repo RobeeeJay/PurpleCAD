@@ -121,6 +121,9 @@ const SettingsDialog = () => {
   const setWheelDevice = useStore((s) => s.setWheelDevice);
   const checkForUpdates = useStore((s) => s.checkForUpdates);
   const setCheckForUpdates = useStore((s) => s.setCheckForUpdates);
+  const releaseAddsAxis = useStore((s) => s.releaseAddsAxis);
+  const releaseAddsJoins = useStore((s) => s.releaseAddsJoins);
+  const setReleaseAdds = useStore((s) => s.setReleaseAdds);
   const resetSettings = useStore((s) => s.resetSettings);
   const setAboutDialogOpen = useStore((s) => s.setAboutDialogOpen);
 
@@ -378,6 +381,38 @@ const SettingsDialog = () => {
               </button>,
             )}
           </div>
+
+          {[
+            [
+              "releaseAddsAxis",
+              releaseAddsAxis,
+              "Release keeps lines level",
+              "released projections get horizontal / vertical constraints",
+            ],
+            [
+              "releaseAddsJoins",
+              releaseAddsJoins,
+              "Release keeps ends joined",
+              "released projections get coincident constraints",
+            ],
+          ].map(([key, on, title, hint]) => (
+            <div style={rowStyle} key={key}>
+              <span style={labelStyle}>
+                <span>{title}</span>
+                <span style={{ fontSize: 10, opacity: 0.7 }}>{hint}</span>
+              </span>
+              {control(
+                <button
+                  className="variables-btn"
+                  data-testid={`settings-${key}`}
+                  onClick={() => setReleaseAdds(key, !on)}
+                  style={buttonStyle}
+                >
+                  {on ? "On" : "Off"}
+                </button>,
+              )}
+            </div>
+          ))}
 
           <AgentApiRow
             rowStyle={rowStyle}

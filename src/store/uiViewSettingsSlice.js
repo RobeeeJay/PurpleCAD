@@ -100,6 +100,12 @@ export const createUiViewSettingsSlice = (set) => ({
       saveSnapSettings({ ...state, checkForUpdates });
       return { checkForUpdates };
     }),
+  setReleaseAdds: (key, v) =>
+    set((state) => {
+      const patch = { [key]: !!v };
+      saveSnapSettings({ ...state, ...patch });
+      return patch;
+    }),
   // A newer release found at launch, { version, url }; null hides the notice.
   availableUpdate: null,
   setAvailableUpdate: (update) => set({ availableUpdate: update ?? null }),
