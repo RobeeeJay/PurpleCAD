@@ -641,6 +641,8 @@ export function createSketchPointerHandlers(
             offsetMm: 0,
             align: "start",
             flip: false,
+            spacing: 0,
+            below: false,
             text: "Text",
             heightMm: 10,
             font: TEXT_DEFAULT_FONT_ID,

@@ -95,7 +95,13 @@ test.describe.serial("Text on Path tool", () => {
     const { shapes, constraints } = await sketch();
     const [line, text] = shapes;
     expect(text.type).toBe("text");
-    expect(text.path).toEqual({ offset: 0, align: "start", flip: false });
+    expect(text.path).toEqual({
+      offset: 0,
+      align: "start",
+      flip: false,
+      spacing: 0,
+      below: false,
+    });
     expect(constraints).toContainEqual({
       type: "textPath",
       shapeIdx: 1,
@@ -138,7 +144,13 @@ test.describe.serial("Text on Path tool", () => {
 
     const { shapes, constraints } = await sketch();
     const [line, text] = shapes;
-    expect(text.path).toEqual({ offset: 2, align: "start", flip: true });
+    expect(text.path).toEqual({
+      offset: 2,
+      align: "start",
+      flip: true,
+      spacing: 0,
+      below: false,
+    });
     expect(constraints.filter((c) => c.type === "textPath")).toHaveLength(1);
     // Flipped: the glyphs now stand on the line's right.
     const side = sideOf(line, glyphPoints(text));
@@ -157,12 +169,21 @@ test.describe.serial("Text on Path tool", () => {
     await offset.fill("0");
     await offset.press("Tab");
     await dialog().getByLabel("Flip").uncheck();
-    await dialog().getByLabel("Align").selectOption("fit");
+    await dialog().getByLabel("Fit to path").check();
+    // Fit makes its own spacing and runs end to end.
+    await expect(dialog().getByLabel("Justify")).toBeDisabled();
+    await expect(dialog().getByLabel("Spacing (%)")).toBeDisabled();
     await dialog().getByRole("button", { name: "Update" }).click();
     await expect(dialog()).toBeHidden();
 
     const [line, text] = (await sketch()).shapes;
-    expect(text.path).toEqual({ offset: 0, align: "fit", flip: false });
+    expect(text.path).toEqual({
+      offset: 0,
+      align: "fit",
+      flip: false,
+      spacing: 0,
+      below: false,
+    });
     // How far along the line each glyph point is, from its start.
     const dx = line.x2 - line.x1;
     const dy = line.y2 - line.y1;
@@ -178,5 +199,51 @@ test.describe.serial("Text on Path tool", () => {
       Math.max(...along),
       `last letter, on a ${length} line`,
     ).toBeGreaterThan(0.95 * length);
+  });
+
+  // Turning Fit off brings back the justification chosen before it; the
+  // letters then sit centred, spaced out, and hung under the line.
+  test("Justify, Spacing and Side centre the text, spread it and hang it below its line", async () => {
+    const m = await textMarker();
+    await page.mouse.move(m.x, m.y);
+    await page.waitForTimeout(400);
+    await page.mouse.dblclick(m.x, m.y);
+    await expect(dialog()).toBeVisible();
+    await dialog().getByLabel("Fit to path").uncheck();
+    const justify = dialog().getByLabel("Justify");
+    await expect(justify).toBeEnabled();
+    await expect(justify).toHaveValue("start");
+    await justify.selectOption("center");
+    const spacing = dialog().getByLabel("Spacing (%)");
+    await spacing.fill("50");
+    await spacing.press("Tab");
+    await dialog().getByLabel("Side").selectOption("below");
+    await dialog().getByRole("button", { name: "Update" }).click();
+    await expect(dialog()).toBeHidden();
+
+    const [line, text] = (await sketch()).shapes;
+    expect(text.path).toEqual({
+      offset: 0,
+      align: "center",
+      flip: false,
+      spacing: 50,
+      below: true,
+    });
+    // Below: on the line's right, a capital's top at the line.
+    const side = sideOf(line, glyphPoints(text));
+    expect(Math.max(...side), "above the line").toBeLessThan(0.05);
+    expect(Math.min(...side), "below the line").toBeGreaterThan(-1.2);
+    // Centred on the line's middle.
+    const dx = line.x2 - line.x1;
+    const dy = line.y2 - line.y1;
+    const length = Math.hypot(dx, dy);
+    const along = glyphPoints(text).map(
+      (p) => ((p.x - line.x1) * dx + (p.y - line.y1) * dy) / length,
+    );
+    const mid = (Math.min(...along) + Math.max(...along)) / 2;
+    expect(
+      Math.abs(mid - length / 2),
+      `ink from ${Math.min(...along)} to ${Math.max(...along)} on a ${length} line`,
+    ).toBeLessThan(0.05 * length);
   });
 });

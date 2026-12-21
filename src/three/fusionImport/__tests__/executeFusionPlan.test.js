@@ -11,7 +11,11 @@ import { executeFusionPlan } from "../execute.js";
 import { edgeChains, partialBevel } from "../bodyEdits.js";
 import { recalculateTimeline } from "../../regenerateOrchestrator.js";
 import { textRegions } from "../texts.js";
-import { textToLoops } from "../../sketchText.js";
+import {
+  averageCharWidth,
+  glyphAdvance,
+  textToLoops,
+} from "../../sketchText.js";
 import { polyArea } from "../../sceneObjects/polygonUtil.js";
 import * as THREE from "three";
 import { buildBrushTransform } from "../../csgUtils.js";
@@ -1548,6 +1552,48 @@ describe("executeFusionPlan", () => {
     60000,
   );
 
+  // Character Spacing adds the same gap between every pair of letters, a
+  // percentage of the font's average letter width (measured on a blind's card
+  // suits at 40%); the spaced text is centred in Fusion's box as a whole.
+  it("spaces a box text's letters as Fusion does, centred in its box", async () => {
+    useStore.getState().newDocument();
+    const { box, position, probe } = textProbe("Helvetiker", "anticlockwise");
+    // The sketch's copy of the text shares its definition.
+    probe.timeline[2].entity.profile.items[0].definition.characterSpacing = 40;
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const sketch = useStore
+      .getState()
+      .items.find((i) => i.name === "Words text");
+    const textIdx = sketch.shapes.findIndex((s) => s.type === "text");
+    const text = sketch.shapes[textIdx];
+    const line = sketch.shapes[textIdx - 1];
+    expect(text.path.spacing).toBe(40);
+    const gap = 0.4 * averageCharWidth(text.height, text.font);
+    const advances =
+      glyphAdvance("O", text.height, text.font) +
+      glyphAdvance("K", text.height, text.font);
+    expect(
+      Math.hypot(line.x2 - line.x1, line.y2 - line.y1),
+      "the line runs the spaced text's length",
+    ).toBeCloseTo(advances + gap, 9);
+    const pts = text.contours.flat().map((p) => ({
+      x: p.x + text.x,
+      y: p.y + text.y,
+    }));
+    const xs = pts.map((p) => p.x);
+    const plain = textToLoops("OK", text.height, text.font)
+      .flatMap((l) => l.pts)
+      .map((p) => p.x);
+    expect(
+      Math.max(...xs) - Math.min(...xs),
+      "one gap wider than the unspaced letters",
+    ).toBeCloseTo(Math.max(...plain) - Math.min(...plain) + gap, 9);
+    const mid = (vs) => (Math.min(...vs) + Math.max(...vs)) / 2;
+    expect(mid(xs)).toBeCloseTo(position[0] - box.w / 2, 9);
+    expect(mid(pts.map((p) => p.y))).toBeCloseTo(position[1] - box.h / 2, 9);
+  }, 60000);
+
   // Fusion text along a sketch curve (probe version 14 names the curve).
   // Measured against Fusion's own lettering in two medals' STEP exports and
   // a bin latch's: above a circle the letters stand outside it, read
@@ -1703,6 +1749,46 @@ describe("executeFusionPlan", () => {
     expect(Math.abs(mid), `ink centred on x = 0 (width ${width})`).toBeLessThan(
       0.1 * width,
     );
+  }, 60000);
+
+  // No sample dump has a text below its curve; below is taken to hang the
+  // same letters from the curve's other side, reading the same way.
+  it("hangs a spaced text below an arc, outside it", async () => {
+    const r = 3;
+    const at = (deg) => [
+      r * Math.cos((deg * Math.PI) / 180),
+      r * Math.sin((deg * Math.PI) / 180),
+      0,
+    ];
+    const { result, text, glyphs } = await rimText(
+      {
+        type: "adsk::fusion::SketchArc",
+        center: { token: "c", xyz: [0, 0, 0] },
+        start: { token: "s", xyz: at(-120) },
+        end: { token: "e", xyz: at(-60) },
+        mid: at(-90),
+        radius: r,
+      },
+      {
+        type: "adsk::fusion::AlongPathTextDefinition",
+        path: true,
+        isAbovePath: false,
+        horizontalAlignment: 0,
+        characterSpacing: 30,
+      },
+    );
+    expect(result.notes.join("\n")).toMatch(
+      /text "OK" in Helvetiker, laid below its arc$/m,
+    );
+    expect(text.path).toMatchObject({ below: true, spacing: 30 });
+    for (const g of glyphs) {
+      const c = centroid(g);
+      expect(Math.hypot(c.x, c.y), "a letter's distance out").toBeGreaterThan(
+        r,
+      );
+    }
+    // Still read left to right along the arc: the O before the K.
+    expect(centroid(glyphs[0]).x).toBeLessThan(centroid(glyphs.at(-1)).x);
   }, 60000);
 
   it("leaves out a text along a curve the dump doesn't name", async () => {

@@ -132,6 +132,60 @@ export function glyphAdvance(ch, size, fontId) {
   return g ? (g.ha * size) / data.resolution : 0;
 }
 
+// How often each lowercase letter and the space turn up in English text, per
+// thousand: the weights OpenType once defined xAvgCharWidth by.
+const LETTER_WEIGHTS = {
+  a: 64,
+  b: 14,
+  c: 27,
+  d: 35,
+  e: 100,
+  f: 20,
+  g: 14,
+  h: 42,
+  i: 63,
+  j: 3,
+  k: 6,
+  l: 35,
+  m: 20,
+  n: 56,
+  o: 56,
+  p: 17,
+  q: 4,
+  r: 49,
+  s: 56,
+  t: 71,
+  u: 31,
+  v: 10,
+  w: 18,
+  x: 3,
+  y: 18,
+  z: 2,
+  " ": 166,
+};
+
+// A font's average character width at `size`, which character spacing is a
+// percentage of, as in Fusion.  Fonts still carry this in their OS/2 table,
+// but a typeface (bundled, or converted from an installed font) doesn't, so
+// it is worked out the way the table's value was defined: Arial Black's
+// 0.5522 em comes out 0.5523 this way, and Arial's 0.4414 as 0.4416.
+export function averageCharWidth(size, fontId) {
+  let sum = 0;
+  for (const [ch, weight] of Object.entries(LETTER_WEIGHTS))
+    sum += weight * glyphAdvance(ch, size, fontId);
+  return sum / 1000;
+}
+
+// How far a capital H stands above the baseline at `size`: where text hung
+// under a path meets it, as the baseline meets it above.  0.72 of the size
+// for a font without an H (Helvetica's proportion).
+export function capTop(size, fontId) {
+  const ys = textToLoops("H", size, fontId).flatMap((l) =>
+    l.pts.map((p) => p.y),
+  );
+  return ys.length ? Math.max(...ys) : 0.72 * size;
+}
+
 // True only when the EXACT requested font is available (a loaded system font or
 // a built-in) — NOT the silent default fallback.  Callers that regenerate cached
 // glyph contours (eg the resolution-change re-tessellation) check this so a

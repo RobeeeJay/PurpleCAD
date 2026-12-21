@@ -203,6 +203,8 @@ export function createSketchClickHandler(
                     offsetMm: ts.path.offset * MM_PER_UNIT,
                     align: ts.path.align,
                     flip: ts.path.flip,
+                    spacing: ts.path.spacing ?? 0,
+                    below: !!ts.path.below,
                   }),
               });
           }

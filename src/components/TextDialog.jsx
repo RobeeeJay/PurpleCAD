@@ -221,6 +221,22 @@ const FontPicker = ({
 // with a live on-plane preview, then commits a locked `text` shape joined to a
 // `text` constraint. Re-opened (with editIdx set) by double-clicking that
 // constraint to change an existing text.
+// A labelled field over its input, and a checkbox beside its label.
+const fieldStyle = (flex) => ({
+  display: "flex",
+  flexDirection: "column",
+  gap: 4,
+  fontSize: 12,
+  flex,
+});
+const checkStyle = {
+  display: "flex",
+  gap: 6,
+  fontSize: 12,
+  alignItems: "center",
+  paddingBottom: 4,
+};
+
 const TextDialog = () => {
   const textDraft = useStore((s) => s.textDraft);
   const updateTextDraft = useStore((s) => s.updateTextDraft);
@@ -333,6 +349,14 @@ const TextDialog = () => {
     close();
   };
 
+  // Fit has no justification of its own; the one chosen before comes back
+  // when it is turned off.
+  const fit = textDraft.align === "fit";
+  const justifyBeforeFit =
+    textDraft.justifyBeforeFit && textDraft.justifyBeforeFit !== "fit"
+      ? textDraft.justifyBeforeFit
+      : "start";
+
   return (
     <div
       className="variables-dialog-backdrop"
@@ -436,65 +460,99 @@ const TextDialog = () => {
             </label>
           </div>
           {onPath && (
-            <div style={{ display: "flex", gap: 12, alignItems: "flex-end" }}>
-              <label
-                data-tooltip="How far along the path the text sits, from where Align puts it. Negative moves it back."
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 4,
-                  fontSize: 12,
-                  flex: "0 0 110px",
-                }}
-              >
-                Offset (mm)
-                <NumberInput
-                  step="1"
-                  value={textDraft.offsetMm ?? 0}
-                  onCommit={(n) => updateTextDraft({ offsetMm: n })}
-                  onKeyDown={onFieldKey}
-                />
-              </label>
-              <label
-                data-tooltip="Where on the path the text goes: from its start, centred on its middle, ending at its end, or spread out to fill it."
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 4,
-                  fontSize: 12,
-                  flex: 1,
-                }}
-              >
-                Align
-                <select
-                  value={textDraft.align || "start"}
-                  onChange={(e) => updateTextDraft({ align: e.target.value })}
-                  onKeyDown={onFieldKey}
+            <>
+              <div style={{ display: "flex", gap: 12, alignItems: "flex-end" }}>
+                <label
+                  data-tooltip="How far along the path the text sits, from where Justify puts it. Negative moves it back."
+                  style={fieldStyle("0 0 100px")}
                 >
-                  <option value="start">Start</option>
-                  <option value="center">Centre</option>
-                  <option value="end">End</option>
-                  <option value="fit">Fit</option>
-                </select>
-              </label>
-              <label
-                data-tooltip="Run the text the other way along the path, standing on its other side."
-                style={{
-                  display: "flex",
-                  gap: 6,
-                  fontSize: 12,
-                  alignItems: "center",
-                  paddingBottom: 4,
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={!!textDraft.flip}
-                  onChange={(e) => updateTextDraft({ flip: e.target.checked })}
-                />
-                Flip
-              </label>
-            </div>
+                  Offset (mm)
+                  <NumberInput
+                    step="1"
+                    value={textDraft.offsetMm ?? 0}
+                    onCommit={(n) => updateTextDraft({ offsetMm: n })}
+                    onKeyDown={onFieldKey}
+                  />
+                </label>
+                <label
+                  data-tooltip="Where on the path the text goes, as it reads: from the path's start, centred on its middle, or ending at its end."
+                  style={fieldStyle(1)}
+                >
+                  Justify
+                  <select
+                    value={fit ? justifyBeforeFit : textDraft.align || "start"}
+                    disabled={fit}
+                    onChange={(e) => updateTextDraft({ align: e.target.value })}
+                    onKeyDown={onFieldKey}
+                  >
+                    <option value="start">Left</option>
+                    <option value="center">Centre</option>
+                    <option value="end">Right</option>
+                  </select>
+                </label>
+                <label
+                  data-tooltip="Extra space between letters, as a percentage of the font's average letter width. Negative draws them closer."
+                  style={fieldStyle("0 0 90px")}
+                >
+                  Spacing (%)
+                  <NumberInput
+                    step="5"
+                    value={textDraft.spacing ?? 0}
+                    disabled={fit}
+                    onCommit={(n) => updateTextDraft({ spacing: n })}
+                    onKeyDown={onFieldKey}
+                  />
+                </label>
+              </div>
+              <div style={{ display: "flex", gap: 16, alignItems: "flex-end" }}>
+                <label
+                  data-tooltip="Which side of the path the letters go: standing on it, or hanging under it with their tops on it. Either way they read the same way along the path."
+                  style={fieldStyle("0 0 100px")}
+                >
+                  Side
+                  <select
+                    value={textDraft.below ? "below" : "above"}
+                    onChange={(e) =>
+                      updateTextDraft({ below: e.target.value === "below" })
+                    }
+                    onKeyDown={onFieldKey}
+                  >
+                    <option value="above">Above</option>
+                    <option value="below">Below</option>
+                  </select>
+                </label>
+                <label
+                  data-tooltip="Spread the letters out, or squeeze them together, so they run the whole length of the path (all the way round a closed one)."
+                  style={checkStyle}
+                >
+                  <input
+                    type="checkbox"
+                    checked={fit}
+                    onChange={(e) =>
+                      updateTextDraft(
+                        e.target.checked
+                          ? { align: "fit", justifyBeforeFit: textDraft.align }
+                          : { align: justifyBeforeFit },
+                      )
+                    }
+                  />
+                  Fit to path
+                </label>
+                <label
+                  data-tooltip="Run the text the other way along the path, standing on its other side."
+                  style={checkStyle}
+                >
+                  <input
+                    type="checkbox"
+                    checked={!!textDraft.flip}
+                    onChange={(e) =>
+                      updateTextDraft({ flip: e.target.checked })
+                    }
+                  />
+                  Flip
+                </label>
+              </div>
+            </>
           )}
         </div>
         <div className="variables-dialog-footer">

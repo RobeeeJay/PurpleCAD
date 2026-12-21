@@ -13,7 +13,12 @@ vi.mock("../../store.js", () => ({
 
 import { createSketchSlice } from "../../store/sketchSlice.js";
 import { makePathTextShape, pathFrame, pathTextLoops } from "../textOnPath.js";
-import { glyphAdvance, textToLoops } from "../sketchText.js";
+import {
+  averageCharWidth,
+  capTop,
+  glyphAdvance,
+  textToLoops,
+} from "../sketchText.js";
 import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
 
 const FONT = "helvetiker";
@@ -133,6 +138,50 @@ describe("text on a path", () => {
     expect(turn(g[2].deg, g[0].deg)).toBeCloseTo(120, 6);
   });
 
+  // Fusion's Character Spacing is a percentage of the font's average letter
+  // width, the same extra gap between every pair (a blind's suits at 40%).
+  it("spaces the letters by a percentage of the font's average letter width", () => {
+    const path = line(0, 0, 50, 0);
+    const adv = glyphAdvance("I", 4, FONT);
+    const gap = 0.4 * averageCharWidth(4, FONT);
+    const lefts = (o) =>
+      pathTextLoops({ text: "III", height: 4, font: FONT, ...o }, path).map(
+        (l) => Math.min(...l.pts.map((p) => p.x)),
+      );
+    const plain = lefts({});
+    lefts({ spacing: 40 }).forEach((x, k) =>
+      expect(x, `letter ${k}`).toBeCloseTo(plain[0] + k * (adv + gap), 9),
+    );
+    // Centred, the spaced text is centred as a whole: two gaps wider.
+    const centred = lefts({ spacing: 40, align: "center" });
+    expect(centred[0]).toBeCloseTo(plain[0] + (50 - 3 * adv - 2 * gap) / 2, 9);
+    // Fit makes its own gap.
+    expect(lefts({ spacing: 40, align: "fit" })).toEqual(
+      lefts({ align: "fit" }),
+    );
+  });
+
+  it("hangs the letters below the path, a capital's top on it, reading the same way", () => {
+    const path = line(0, 0, 50, 0);
+    const above = allPoints(
+      pathTextLoops({ text: "HA", height: 4, font: FONT }, path),
+    );
+    const below = allPoints(
+      pathTextLoops({ text: "HA", height: 4, font: FONT, below: true }, path),
+    );
+    const top = capTop(4, FONT);
+    expect(top, "an H stands most of the size tall").toBeGreaterThan(2);
+    // The same letters, moved straight down by the height of a capital.
+    expect(
+      worst(
+        below,
+        above.map((p) => ({ x: p.x, y: p.y - top })),
+      ),
+      "largest difference",
+    ).toBeLessThan(1e-9);
+    expect(Math.max(...below.map((p) => p.y))).toBeCloseTo(0, 9);
+  });
+
   it("measures an arc from its start angle, counter-clockwise", () => {
     const f = pathFrame({
       type: "arc",
@@ -195,6 +244,47 @@ describe("text on a path in a sketch", () => {
       9,
     );
     expect(after.x).toBeCloseTo(before.x, 9);
+  });
+
+  it("keeps its spacing and side when its path moves", () => {
+    const path = line(0, 0, 30, 0);
+    const text = makePathTextShape(
+      { text: "Hi", height: 3, font: FONT, spacing: 25, below: true },
+      path,
+    );
+    expect(text.path).toEqual({
+      offset: 0,
+      align: "start",
+      flip: false,
+      spacing: 25,
+      below: true,
+    });
+    const store = create((set) => ({
+      items: [
+        {
+          id: 1,
+          type: "sketch",
+          shapes: [path, text],
+          constraints: [
+            { type: "text", shapeIdx: 1 },
+            { type: "textPath", shapeIdx: 1, pathIdx: 0 },
+          ],
+        },
+      ],
+      history: [],
+      activeHistoryId: null,
+      undoStack: [],
+      redoStack: [],
+      ...createSketchSlice(set),
+    }));
+    store.getState().updateSketchShape(1, 0, line(0, 10, 30, 10));
+    const moved = store.getState().items[0].shapes[1];
+    expect(moved.path).toEqual(text.path);
+    const laid = makePathTextShape(
+      { text: "Hi", height: 3, font: FONT, spacing: 25, below: true },
+      line(0, 10, 30, 10),
+    );
+    expect(moved.contours).toEqual(laid.contours);
   });
 
   it("keeps its outline, and loses the link, when its path is deleted", () => {

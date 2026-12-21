@@ -1,8 +1,13 @@
 // Text shape geometry: font outlines, sizing, and the shape-level integration
 // (translate moves the anchor; the cached bbox tracks the ink size).
 
+import fs from "node:fs";
 import { describe, it, expect } from "vitest";
+import opentype from "opentype.js";
 import {
+  averageCharWidth,
+  glyphAdvance,
+  setLocalFontSource,
   TEXT_FONTS,
   DEFAULT_FONT_ID,
   textToContours,
@@ -179,3 +184,47 @@ describe("sketchText", () => {
     });
   });
 });
+
+// Fusion spaces letters by a percentage of a font's average character width
+// (measured on Arial Black at 40%).  PurpleCAD's fonts carry no OS/2 table to
+// read it from, so it is worked out from the letters' advances, by the
+// letter frequencies OpenType defined it with; the installed Arial and Arial
+// Black say what the font's own value is.
+const SUPPLEMENTAL = "/System/Library/Fonts/Supplemental";
+describe.each(["Arial", "Arial Black"])(
+  "the average letter width of %s",
+  (family) => {
+    const file = `${SUPPLEMENTAL}/${family}.ttf`;
+    it.skipIf(!fs.existsSync(file))(
+      "matches the width the font file records",
+      async () => {
+        const bytes = fs.readFileSync(file);
+        const buffer = bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.length,
+        );
+        const parsed = opentype.parse(buffer);
+        setLocalFontSource(async () => [
+          { family, style: "Regular", blob: async () => new Blob([buffer]) },
+        ]);
+        try {
+          const font = (await enumerateSystemFonts()).find(
+            (f) => f.label === family,
+          );
+          expect(await ensureFontLoaded(font.id), "font loaded").toBe(true);
+          // In units of the H's advance: a TTF loads scaled to 72 points, so
+          // PurpleCAD's size 1 isn't the font's em, and the gap only has to
+          // agree with the advances it is added to.
+          const recorded =
+            parsed.tables.os2.xAvgCharWidth /
+            parsed.charToGlyph("H").advanceWidth;
+          expect(
+            averageCharWidth(1, font.id) / glyphAdvance("H", 1, font.id),
+          ).toBeCloseTo(recorded, 3);
+        } finally {
+          setLocalFontSource(null);
+        }
+      },
+    );
+  },
+);

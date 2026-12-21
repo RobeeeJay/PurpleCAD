@@ -9,12 +9,13 @@
 
 import {
   TEXT_FONTS,
+  averageCharWidth,
   enumerateSystemFonts,
   ensureFontLoaded,
   glyphAdvance,
   textToLoops,
 } from "../sketchText.js";
-import { makePathTextShape } from "../textOnPath.js";
+import { makePathTextShape, pathTextLoops } from "../textOnPath.js";
 import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
 import { activePrecision } from "../resolution.js";
 
@@ -127,6 +128,7 @@ export function planText(t, lineAngle, paths = new Map()) {
     fontName: t.fontName,
     height: t.height,
     capHeight: /TextDefinition$/.test(t.definition?.type ?? ""),
+    spacing: t.definition?.characterSpacing ?? 0,
     angle: angle ?? 0,
     w,
     h,
@@ -145,9 +147,6 @@ function pathText(t, at, paths) {
       ...at,
       reason: `PurpleCAD can't lay text along its ${kindOf(d.path.type)}`,
     };
-  if (!d.isAbovePath) return { ...at, reason: "it hangs below its curve" };
-  if (d.characterSpacing)
-    return { ...at, reason: "it has extra letter spacing" };
   if (!t.fontName || !(t.height > 0))
     return { ...at, reason: "the dump has no font or height for it" };
   const fit = /FitOnPath/.test(d.type);
@@ -166,6 +165,11 @@ function pathText(t, at, paths) {
       // PurpleCAD's would stand inside, read anticlockwise from its right.
       flip: shape.type === "circle",
       offset: shape.type === "circle" ? Math.PI * shape.r : 0,
+      // Below is taken to hang the same letters from the other side, reading
+      // the same way; no sample dump has a text below its curve to check.
+      below: d.isAbovePath === false,
+      // Fit on Path has none.
+      spacing: d.characterSpacing ?? 0,
     },
   };
 }
@@ -250,8 +254,14 @@ export async function placeTexts(step, notes) {
     }
     const height =
       (t.capHeight && capHeight(t.height, font)) || t.height * EM_PER_HEIGHT;
-    // Ink extents of the straight text, baseline at y = 0, pen from x = 0.
-    const pts = textToLoops(t.text, height, font).flatMap((l) => l.pts);
+    // Ink extents of the straight text, baseline at y = 0, pen from x = 0,
+    // letters spaced as Fusion spaces them.
+    const spacing = t.path ? 0 : t.spacing;
+    const level = { type: "line", x1: 0, y1: 0, x2: 1, y2: 0 };
+    const pts = pathTextLoops(
+      { text: t.text, height, font, spacing },
+      level,
+    ).flatMap((l) => l.pts);
     if (!pts.length) {
       left(`${t.fontName} has no outlines for it`);
       continue;
@@ -266,6 +276,8 @@ export async function placeTexts(step, notes) {
           align: t.path.align,
           flip: t.path.flip,
           offset: t.path.offset,
+          below: t.path.below,
+          spacing: t.path.spacing,
         },
         path,
         0,
@@ -278,7 +290,7 @@ export async function placeTexts(step, notes) {
       );
       textShapes.push(pathIdx + 1);
       notes.push(
-        `${step.name}: text "${t.text}" in ${t.fontName}, laid along its ${path.type}${t.path.align === "fit" ? " and spread to fill it" : ""}`,
+        `${step.name}: text "${t.text}" in ${t.fontName}, laid ${t.path.below ? "below" : "along"} its ${path.type}${t.path.align === "fit" ? " and spread to fill it" : ""}`,
       );
       continue;
     }
@@ -299,10 +311,10 @@ export async function placeTexts(step, notes) {
     });
     const bx = t.w / 2 - (ink.x0 + ink.x1) / 2;
     const by = t.h / 2 - (ink.y0 + ink.y1) / 2;
-    const length = [...t.text].reduce(
-      (a, ch) => a + glyphAdvance(ch, height, font),
-      0,
-    );
+    const chars = [...t.text];
+    const length =
+      chars.reduce((a, ch) => a + glyphAdvance(ch, height, font), 0) +
+      ((chars.length - 1) * spacing * averageCharWidth(height, font)) / 100;
     const a = at(bx, by);
     const b = at(bx + length, by);
     const line = {
@@ -313,7 +325,11 @@ export async function placeTexts(step, notes) {
       y2: b.y,
       dashed: true,
     };
-    const text = makePathTextShape({ text: t.text, height, font }, line, 0);
+    const text = makePathTextShape(
+      { text: t.text, height, font, spacing },
+      line,
+      0,
+    );
     const lineIdx = shapes.length;
     shapes.push(line, text);
     constraints.push(
