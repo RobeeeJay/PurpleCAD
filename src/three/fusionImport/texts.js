@@ -3,10 +3,9 @@
 // an angle, and the box's size, which the probe has as its axis-aligned
 // bounding box.  PurpleCAD lays the same characters, in the same installed
 // font at the same size, on a dashed line along the box's baseline
-// direction, placed so its letters' ink is centred in Fusion's box.  Fusion's
-// own layout inside the box can't be read (the probe gets an internal error
-// asking for it), so centring is the guess, and the import notes how the ink
-// compares with the box.
+// direction, placed so its letters' ink is centred in Fusion's box, which
+// is the ink's bounds in every dump measured.  The import notes how the two
+// compare.
 
 import {
   TEXT_FONTS,
@@ -22,10 +21,24 @@ import { activePrecision } from "../resolution.js";
 // PurpleCAD's text height isn't the font's em.  three.js's font converters
 // (TTFLoader, and facetype.js for the bundled typefaces) scale glyphs by
 // 100000 / (72 * unitsPerEm) against a resolution of 1000, so a text of
-// height h draws an em of h / 0.72.  Fusion's height is the em: measured on
-// the medal, Impact at Fusion's 8 mm came out 1.389 times Fusion's box both
-// ways (22.46 x 8.91 mm against 16.17 x 6.42) until scaled by this.
+// height h draws an em of h / 0.72.  The height of a text whose definition
+// Fusion won't give (the medal's, older texts) is the em: Impact at Fusion's
+// 8 mm came out 1.389 times Fusion's box both ways (22.46 x 8.91 mm against
+// 16.17 x 6.42) until scaled by this.  A text whose definition it gives
+// (Fusion's newer box text) is another matter: see capHeight.
 const EM_PER_HEIGHT = 0.72;
+
+// The PurpleCAD height at which a font's capital H stands `height` tall.
+// Fusion's newer texts are that size: on the 15 plain ones in the sample
+// dumps whose letters PurpleCAD has, Fusion's box was the em-sized ink 1.397
+// times over both ways in Arial and Arial Black and 1.366 in CutOutsFLF,
+// which is one over each font's H (0.716 and 0.732 of the em).  Null for a
+// font with no H.
+function capHeight(height, font) {
+  const ys = textToLoops("H", 1, font).flatMap((l) => l.pts.map((p) => p.y));
+  const tall = ys.length ? Math.max(...ys) - Math.min(...ys) : 0;
+  return tall > 0 ? height / tall : null;
+}
 
 // Below this |cos^2 - sin^2| a turned box's size can't be told from its
 // bounding box (at 45 degrees every box of the same perimeter fits it).
@@ -108,6 +121,7 @@ export function planText(t, lineAngle) {
     position: [pos[0], pos[1]],
     fontName: t.fontName,
     height: t.height,
+    capHeight: /TextDefinition$/.test(t.definition?.type ?? ""),
     angle: angle ?? 0,
     w,
     h,
@@ -180,11 +194,12 @@ export async function placeTexts(step, notes) {
       continue;
     }
     const font = await fontFor(t.fontName);
-    const height = t.height * EM_PER_HEIGHT;
     if (!font) {
       left(`the font ${t.fontName} isn't installed here`);
       continue;
     }
+    const height =
+      (t.capHeight && capHeight(t.height, font)) || t.height * EM_PER_HEIGHT;
     // Ink extents of the straight text, baseline at y = 0, pen from x = 0.
     const pts = textToLoops(t.text, height, font).flatMap((l) => l.pts);
     if (!pts.length) {

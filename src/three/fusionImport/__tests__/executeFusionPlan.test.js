@@ -11,6 +11,7 @@ import { executeFusionPlan } from "../execute.js";
 import { edgeChains, partialBevel } from "../bodyEdits.js";
 import { recalculateTimeline } from "../../regenerateOrchestrator.js";
 import { textRegions } from "../texts.js";
+import { textToLoops } from "../../sketchText.js";
 import { polyArea } from "../../sceneObjects/polygonUtil.js";
 import * as THREE from "three";
 import { buildBrushTransform } from "../../csgUtils.js";
@@ -1471,12 +1472,15 @@ describe("executeFusionPlan", () => {
     };
   };
 
+  // A text Fusion gives a corner and an angle for (the medal's) is as tall as
+  // its em; one it gives a definition for (a box text) has its capital H
+  // that tall, and the two are 1.4 apart in Arial.
   it.each([
     ["its corner and angle", null],
     ["its four lines traced anticlockwise", "anticlockwise"],
     ["its four lines traced clockwise", "clockwise"],
   ])(
-    "brings Fusion text across on a line, centred in its box read from %s, and extrudes it",
+    "brings Fusion text across on a line, sized and centred in its box read from %s, and extrudes it",
     async (_, lines) => {
       useStore.getState().newDocument();
       const { box, position, probe } = textProbe("Helvetiker", lines);
@@ -1505,6 +1509,15 @@ describe("executeFusionPlan", () => {
       const mid = (vs) => (Math.min(...vs) + Math.max(...vs)) / 2;
       expect(mid(pts.map((p) => p.x))).toBeCloseTo(position[0] - box.w / 2, 9);
       expect(mid(pts.map((p) => p.y))).toBeCloseTo(position[1] - box.h / 2, 9);
+      if (lines) {
+        const h = textToLoops("H", text.height, text.font).flatMap((l) =>
+          l.pts.map((p) => p.y),
+        );
+        expect(
+          Math.max(...h) - Math.min(...h),
+          `an H at the text's height ${text.height}`,
+        ).toBeCloseTo(0.6, 9);
+      } else expect(text.height, "an em of 0.6").toBeCloseTo(0.6 * 0.72, 12);
       // Upside down: the O comes first along the line, at the larger x.
       expect(sketch.shapes[textIdx - 1].x2).toBeLessThan(
         sketch.shapes[textIdx - 1].x1,
