@@ -32,19 +32,16 @@ import {
 } from "./constraints.js";
 import { rotateShapeGeometry } from "../sketchCircularPattern.js";
 import { mirrorShapeGeometry } from "../sketchMirror.js";
+import { OFF_PLANE, extrudeStep, kind, loftStep } from "./features.js";
 import {
-  OFF_PLANE,
   bevelSteps,
   combineStep,
   copyStep,
-  extrudeStep,
   offsetFacesStep,
-  kind,
-  loftStep,
   moveStep,
   removeStep,
   splitStep,
-} from "./features.js";
+} from "./bodySteps.js";
 
 // Fusion sketch curves as PurpleCAD shapes, in sketch-local scene units.
 // Also records which shape (and which end of it) each Fusion curve and point
