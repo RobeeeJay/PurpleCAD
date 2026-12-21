@@ -62,6 +62,12 @@ importer took them anticlockwise, which held until a Raspberry Pi case's
 copied logo had ten arcs that run clockwise: one is 9 degrees in Fusion and
 351 the other way round.  The middle settles it without assuming anything about
 which end Fusion's own geometry starts from.
+
+Version 14 writes the curve a text along a path follows, by token, and how it
+sits on it (above or below, its alignment and spacing).  The sketch's texts
+were reflected one level too shallow to show more than the definition's type,
+so the importer had no curve to lay them on: a medal's rim lettering was
+left out, and the medal came out 10.6% heavy without the cut of it.
 """
 import base64
 import json
@@ -71,7 +77,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 13
+VERSION = 14
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -433,6 +439,24 @@ def sketch_curve(c):
     return out
 
 
+def sketch_text(t):
+    out = reflect(t, MAX_DEPTH)
+    # The text's list reflects its definition too shallow to show anything
+    # but its type, so a text along a curve is written by hand: the curve,
+    # by token, and how the text sits on it.
+    try:
+        d = downcast(t.definition)
+        if "Path" in kind_of(d):
+            path = {"type": d.objectType}
+            attempt(path, "path", lambda: ref(downcast(d.path)))
+            for key in ("isAbovePath", "horizontalAlignment", "characterSpacing"):
+                attempt(path, key, lambda key=key: getattr(d, key))
+            out["pathDefinition"] = path
+    except Exception as e:
+        out["pathDefinitionError"] = short_error(e)
+    return out
+
+
 def sketch(sk):
     out = {"type": sk.objectType, "name": sk.name, "token": sk.entityToken}
     try:
@@ -450,7 +474,7 @@ def sketch(sk):
     out["dimensions"] = [
         reflect(downcast(d), MAX_DEPTH) for d in each(sk.sketchDimensions)
     ]
-    out["texts"] = [reflect(downcast(t), MAX_DEPTH) for t in each(sk.sketchTexts)]
+    out["texts"] = [sketch_text(downcast(t)) for t in each(sk.sketchTexts)]
     out["profiles"] = [profile(p) for p in each(sk.profiles)]
     return out
 
