@@ -314,13 +314,24 @@ function curveShapes(c, report, sketchName) {
       };
     }
     case "SketchArc": {
-      // Fusion's sketch arcs run counter-clockwise about the sketch normal
-      // from start to end (checked against every profile area in the
-      // sample designs); a PurpleCAD arc sweeps from startAngle to
-      // endAngle, so the end angle is taken past the start.
+      // A PurpleCAD arc sweeps counter-clockwise from startAngle to
+      // endAngle.  Fusion's mostly run that way from start to end, but not
+      // always: a Raspberry Pi case's copied logo has ten arcs that run
+      // clockwise, and one of them, 9 degrees long, swept 351 taken the
+      // other way, through the case's rim, and cut the rim's profile in two.
+      // The point half way along says which (probe version 13); a dump
+      // without one is taken anticlockwise.
       const [cx, cy] = c.center.xyz;
-      const startAngle = Math.atan2(c.start.xyz[1] - cy, c.start.xyz[0] - cx);
-      let endAngle = Math.atan2(c.end.xyz[1] - cy, c.end.xyz[0] - cx);
+      const turn = (p, from) => {
+        let a = Math.atan2(p[1] - cy, p[0] - cx);
+        while (a <= from) a += 2 * Math.PI;
+        return a;
+      };
+      const s0 = Math.atan2(c.start.xyz[1] - cy, c.start.xyz[0] - cx);
+      const clockwise = c.mid && turn(c.mid, s0) > turn(c.end.xyz, s0);
+      const [from, to] = clockwise ? [c.end, c.start] : [c.start, c.end];
+      const startAngle = Math.atan2(from.xyz[1] - cy, from.xyz[0] - cx);
+      let endAngle = Math.atan2(to.xyz[1] - cy, to.xyz[0] - cx);
       while (endAngle <= startAngle) endAngle += 2 * Math.PI;
       return {
         type: "arc",
@@ -329,8 +340,8 @@ function curveShapes(c, report, sketchName) {
           { type: "arc", cx, cy, r: c.radius, startAngle, endAngle, ...dashed },
         ],
         ends: [
-          { pt: c.start, offset: 0, key: "start" },
-          { pt: c.end, offset: 0, key: "end" },
+          { pt: from, offset: 0, key: "start" },
+          { pt: to, offset: 0, key: "end" },
           { pt: c.center, offset: 0, key: "center" },
         ],
       };
@@ -615,7 +626,7 @@ export function fusionDesignName(probe, fileName = "") {
 
 // The probe version this importer was written against: VERSION in
 // tools/fusion-probe/PurpleCADProbe/PurpleCADProbe.py.
-export const PROBE_VERSION = 12;
+export const PROBE_VERSION = 13;
 
 // A first line for the import's alert when the dump isn't from the current
 // probe: an older one can't carry everything (and the notes below may come

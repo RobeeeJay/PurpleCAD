@@ -1463,6 +1463,84 @@ describe("components", () => {
   });
 });
 
+// A Raspberry Pi case's copied logo has arcs that run clockwise from start
+// to end.  Taken anticlockwise, as every arc was, one of 9 degrees swept
+// 351 through the case's rim and cut the rim's profile in two.  Probe version 13 writes the point half way along the arc, which
+// says which way.
+describe("sketch arcs", () => {
+  const at = (deg) => [
+    Math.cos((deg * Math.PI) / 180),
+    Math.sin((deg * Math.PI) / 180),
+    0,
+  ];
+  const arcProbe = (mid) => {
+    const probe = read("fusion-block-probe.json");
+    probe.version = PROBE_VERSION;
+    probe.userParameters = [];
+    probe.timeline = [
+      {
+        name: "Sketch1",
+        entityType: "adsk::fusion::Sketch",
+        entity: {
+          name: "Sketch1",
+          transform: probe.timeline[0].entity.transform,
+          points: [],
+          curves: [
+            {
+              type: "adsk::fusion::SketchArc",
+              token: "arc",
+              construction: false,
+              center: { token: "c", xyz: [0, 0, 0] },
+              radius: 1,
+              start: { token: "s", xyz: at(134) },
+              end: { token: "e", xyz: at(125) },
+              ...(mid && { mid }),
+            },
+            {
+              type: "adsk::fusion::SketchLine",
+              token: "line",
+              construction: false,
+              start: { token: "s", xyz: at(134) },
+              end: { token: "o", xyz: [0, 0, 0] },
+            },
+          ],
+          constraints: [],
+          dimensions: [],
+        },
+      },
+    ];
+    return probe;
+  };
+  const sweep = (probe) => {
+    const [arc] = planFromProbe(probe).steps[0].shapes;
+    return ((arc.endAngle - arc.startAngle) * 180) / Math.PI;
+  };
+
+  it("runs an arc clockwise from start to end when its middle is that way round", () => {
+    expect(sweep(arcProbe(at(129.5)))).toBeCloseTo(9, 9);
+  });
+
+  // Turned round, Fusion's start is the arc's end here, so a line drawn from
+  // Fusion's start has to stay joined to that end and not to the other.
+  it("joins a line at Fusion's start of a clockwise arc to the arc's end", () => {
+    const [step] = planFromProbe(arcProbe(at(129.5))).steps;
+    expect(step.constraints.filter((k) => k.type === "coincident")).toEqual([
+      {
+        type: "coincident",
+        shapeAIdx: 0,
+        pointA: "end",
+        shapeBIdx: 1,
+        pointB: "start",
+      },
+    ]);
+  });
+
+  it("runs an arc anticlockwise when its middle is that way round, or isn't given", () => {
+    expect(sweep(arcProbe(at(-50.5)))).toBeCloseTo(351, 9);
+    expect(sweep(arcProbe(null))).toBeCloseTo(351, 9);
+  });
+});
+
 describe("offsets and points on circles", () => {
   const ref = (kind, token) => ({
     type: `adsk::fusion::${kind}`,

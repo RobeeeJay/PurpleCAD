@@ -54,6 +54,13 @@ geometry is in its component's own frame, and Fusion places the component by
 its occurrence's transform, so the importer needs the component to build the
 feature where Fusion shows it.  The component itself is still never walked
 (parentComponent is in SKIP); only its name is read.
+
+Version 13 writes the point half way along each sketch arc, in sketch space.
+Start, end and centre don't say which way round the arc goes, and the
+importer took them anticlockwise, which held until a Raspberry Pi case's
+copied logo had ten arcs that run clockwise: one is 9 degrees in Fusion and
+351 the other way round.  The middle settles it without assuming anything about
+which end Fusion's own geometry starts from.
 """
 import base64
 import json
@@ -63,7 +70,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 12
+VERSION = 13
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -392,6 +399,10 @@ def sketch_curve(c):
             out["start"] = sketch_point(c.startSketchPoint)
             out["end"] = sketch_point(c.endSketchPoint)
             out["radius"] = c.radius
+            ev = c.geometry.evaluator
+            ok, a, b = ev.getParameterExtents()
+            ok, p = ev.getPointAtParameter((a + b) / 2)
+            out["mid"] = arr(p)
         elif kind in ("SketchEllipse", "SketchEllipticalArc"):
             out["center"] = sketch_point(c.centerSketchPoint)
             out["majorRadius"] = c.majorAxisRadius
