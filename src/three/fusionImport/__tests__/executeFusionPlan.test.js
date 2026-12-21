@@ -1579,6 +1579,30 @@ describe("executeFusionPlan", () => {
     expect(result.built.map((b) => b.step)).not.toContain("Raised");
   }, 60000);
 
+  // A text that can't be placed costs the extrude its letters, not the body
+  // its other profiles make: here the disc.
+  it("builds an extrude of profiles and text without the text it couldn't place", async () => {
+    useStore.getState().newDocument();
+    const { probe } = textProbe("No Such Font");
+    const [, boss, raised] = probe.timeline;
+    raised.entity.profile.items.push(boss.entity.profile.items[0]);
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.notes).toContain(
+      "Raised: built without the text that couldn't be placed",
+    );
+    expect(result.built.map((b) => b.step)).toContain("Raised");
+    const letters = useStore
+      .getState()
+      .items.find((i) => i.name === "Letters" && i.visible !== false);
+    const { volume } = measureRebuilt(letters);
+    const disc = Math.PI * 12 * 12 * 2;
+    expect(
+      Math.abs(volume - disc) / disc,
+      `${volume} mm3, a 12 mm disc 2 mm thick is ${disc}`,
+    ).toBeLessThan(0.01);
+  }, 60000);
+
   // A Fusion chamfer by a face bevels all of that face's edges by its one
   // distance -- the coaster's Chamfer1 picks its bottom face this way.  The
   // block's bottom chamfered 1 mm loses (a + b) d^2 - 4 d^3 / 3, exactly:

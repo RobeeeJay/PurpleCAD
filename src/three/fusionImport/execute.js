@@ -194,13 +194,22 @@ async function addExtrude(
   const sketch = useStore.getState().items.find((i) => i.id === sketchId);
   const shown = (n) => finished.names[n] ?? n;
   // A text Fusion extruded whole is every letter of it.  One that couldn't be
-  // placed (its font isn't installed) leaves the extrude out, with the note
-  // placeTexts already wrote, rather than building it without the letters.
-  const textIdx = (step.texts ?? []).map((i) => texts?.textShapes[i]);
-  if (textIdx.some((i) => i == null)) {
+  // placed (its font isn't installed, or it follows a curve) leaves an
+  // extrude of nothing else out, with the note placeTexts already wrote.
+  // Among other profiles it is left out of the extrude, which is built from
+  // the rest and says so: leaving the whole extrude out lost a medal's body
+  // to the one line of lettering set round its rim, and every step after it.
+  const allText = (step.texts ?? []).map((i) => texts?.textShapes[i]);
+  const textIdx = allText.filter((i) => i != null);
+  const unplaced = allText.length - textIdx.length;
+  if (unplaced && !textIdx.length && !step.profiles.length && !step.faces) {
     notes.push(`${step.name}: not built, because its text wasn't placed`);
     return false;
   }
+  if (unplaced)
+    notes.push(
+      `${step.name}: built without ${unplaced === 1 ? "the text" : `the ${unplaced} texts`} that couldn't be placed`,
+    );
   const textSketch = useStore
     .getState()
     .items.find((i) => i.id === texts?.sketchId);
