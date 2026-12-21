@@ -5,6 +5,7 @@ import {
   shapeHopDistance,
 } from "../sketchSolver.js";
 import { buildChamferEdit } from "../sketchGeometry.js";
+import { findClosedLoopsWithShapes } from "../sceneObjects/closedLoops.js";
 
 const L = (x1, y1, x2, y2) => ({ type: "line", x1, y1, x2, y2 });
 const coin = (ai, pa, bi, pb) => ({
@@ -390,6 +391,57 @@ describe("drag locality (nearest connected points absorb the change)", () => {
     // and a clear gap end-to-end, not a near-uniform shift.
     expect(dB - dD).toBeGreaterThan(0.1);
   });
+});
+
+describe("a drag that moves a whole outline", () => {
+  // A stepped outline, every side horizontal or vertical and every length
+  // held but two, so dragging a corner can only move the whole thing.  The
+  // drag's stiffened far points held back, and the corners were left up to
+  // 6e-4 apart: "solved", drawn closed, and no region to extrude, since the
+  // region finder joins points within 1e-4.
+  const outline = () => {
+    const P = [
+      [0, 0],
+      [6, 0],
+      [6, 1],
+      [5, 1],
+      [5, 2],
+      [4, 2],
+      [4, 3],
+      [3, 3],
+      [3, 4],
+      [0, 4],
+    ];
+    const shapes = P.map((p, i) => L(...p, ...P[(i + 1) % P.length]));
+    const constraints = shapes.flatMap((s, i) => [
+      coin(i, "end", (i + 1) % shapes.length, "start"),
+      { type: s.y1 === s.y2 ? "horizontal" : "vertical", shapeIdx: i },
+      ...(i === 0 || i === 9
+        ? []
+        : [fixed(i, "start", i, "end", Math.hypot(s.x2 - s.x1, s.y2 - s.y1))]),
+    ]);
+    return { shapes, constraints };
+  };
+
+  it.each([0.05, 0.17, 0.3])(
+    "leaves its corners joined and its region whole after a drag of %f",
+    (dy) => {
+      const { shapes, constraints } = outline();
+      const dragged = shapes.slice();
+      dragged[9] = { ...dragged[9], y2: dragged[9].y2 + dy };
+      const fixedSet = new Set(
+        fieldsForPoint(dragged[9], "end").map((f) => `9:${f}`),
+      );
+      const r = solveConstraints(dragged, constraints, { fixed: fixedSet });
+      expect(r.ok).toBe(true);
+      const gaps = r.shapes.map((a, i) => {
+        const b = r.shapes[(i + 1) % r.shapes.length];
+        return Math.hypot(a.x2 - b.x1, a.y2 - b.y1);
+      });
+      expect(Math.max(...gaps), `corner gaps ${gaps}`).toBeLessThan(1e-6);
+      expect(findClosedLoopsWithShapes(r.shapes)).toHaveLength(1);
+    },
+  );
 });
 
 describe("dragging an edge past a chamfer's feasible range", () => {

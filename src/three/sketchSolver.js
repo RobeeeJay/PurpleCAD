@@ -523,6 +523,11 @@ export function solveConstraints(inputShapes, constraints, options = {}) {
   };
 }
 
+// How near solved a sketch is left when it can be: far inside the region
+// finder's 1e-4, and above where a converged solve already sits (about 1e-9),
+// so the polish below costs nothing then.
+const POLISH_TOL = 1e-7;
+
 // Core Levenberg–Marquardt solve of the raw constraint system (no corner
 // handling — see solveConstraints).  options:
 //   variables  - variable map for formula-valued distances/angles
@@ -606,9 +611,9 @@ function solveCore(inputShapes, constraints, options = {}) {
   let r = fullRes(x);
   let c = cost(r);
   const h = 1e-6;
-  const iterate = (iters) => {
+  const iterate = (iters, done = () => false) => {
     for (let iter = 0; iter < iters; iter++) {
-      if (c < 1e-18) break;
+      if (c < 1e-18 || done()) break;
       const M = r.length;
       // Numerical Jacobian J (M×N).
       const J = Array.from({ length: M }, () => new Array(N).fill(0));
@@ -665,17 +670,21 @@ function solveCore(inputShapes, constraints, options = {}) {
     for (const v of rr) m = Math.max(m, Math.abs(v));
     return m;
   };
-  // The weak gauge-fixing reg can floor a larger system's convergence a little
-  // above successTol (the virtual-corner sharp polygon is the usual culprit).
-  // The reg pass has already chosen the LOCAL solution — its purpose is served
-  // — so a short polish from here with the reg scaled down tightens the actual
-  // constraint satisfaction without disturbing that locality.
-  if (realResidual(x) > successTol) {
+  // The weak gauge-fixing reg can floor a larger system's convergence above
+  // successTol (the virtual-corner sharp polygon is the usual culprit), and a
+  // drag's stiffened far points floor it below: a drag that made a stepped
+  // outline translate left its corners 2e-4 apart, which passed as solved,
+  // drew as closed, and had no region to extrude, since the region finder
+  // joins points within 1e-4 (closedLoops.js).  The reg pass has already
+  // chosen the LOCAL solution -- its purpose is served -- so a short polish
+  // from here with the reg scaled down tightens the actual constraint
+  // satisfaction without disturbing that locality.
+  if (realResidual(x) > POLISH_TOL) {
     regWeight = regWeight.map((w, j) => (isFixed[j] ? w : w * 1e-3));
     r = fullRes(x);
     c = cost(r);
     lambda = 1e-3;
-    iterate(40);
+    iterate(40, () => realResidual(x) <= POLISH_TOL);
   }
   const finalShapes = shapesAt(x);
   const maxResidual = realResidual(x);
