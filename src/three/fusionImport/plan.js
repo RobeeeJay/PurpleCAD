@@ -70,10 +70,17 @@ function sketchShapes(sketch, report) {
   // plane (the fridge clip's Plugs lies wholly in a plane square to its own,
   // and Plug base has layers 1.5 and 8 mm below its circles).  Flattened,
   // they landed on the curves beside them, and no region matched the
-  // extrude of those circles.  So they're left out, and said so.
+  // extrude of those circles.  So they're left out, and said so -- unless
+  // every curve lies at one height (sketchLevel), when nothing lands on
+  // anything else and they're drawn on the plane.
+  const level = sketchLevel(sketch);
+  if (level)
+    report.push(
+      `${sketch.name}: its curves all lie ${Number((level * 10).toPrecision(6))} mm off the sketch's plane; they are drawn on it, and an extrude of its profiles starts that far out, as Fusion's does`,
+    );
   const off = [];
   sketch.curves.forEach((c, i) => {
-    const z = depthOff(c);
+    const z = depthOff(c, level);
     if (z > OFF_PLANE) {
       off.push(z);
       return;
@@ -173,7 +180,7 @@ function sketchShapes(sketch, report) {
       owned.has(p.token) ||
       index.points.has(p.token) ||
       !held.has(p.token) ||
-      Math.abs(p.xyz[2]) > OFF_PLANE
+      Math.abs(p.xyz[2] - level) > OFF_PLANE
     )
       continue;
     at(p, shapes.length, "p");
@@ -413,13 +420,32 @@ function nearestEnd(own, base, xyz) {
   return best.at;
 }
 
-// How far a curve strays from its sketch's plane: its points' and its
-// spline poles' largest |z|.
-function depthOff(c) {
-  return Math.max(
-    ...curvePoints(c).map((p) => Math.abs(p.xyz[2] ?? 0)),
-    ...(c.nurbs?.controlPoints ?? []).map((q) => Math.abs(q[2] ?? 0)),
-  );
+// The heights of a curve's points and spline poles above its sketch's plane.
+function curveHeights(c) {
+  return [
+    ...curvePoints(c).map((p) => p.xyz[2] ?? 0),
+    ...(c.nurbs?.controlPoints ?? []).map((q) => q[2] ?? 0),
+  ];
+}
+
+// How far a curve strays from the height its sketch is drawn at.
+function depthOff(c, level) {
+  return Math.max(...curveHeights(c).map((z) => Math.abs(z - level)));
+}
+
+// The height every curve of a sketch lies at, when that isn't its plane:
+// the medal's footballs are drawn 5 mm above theirs.  0 otherwise, and when
+// the curves lie at several heights.  Fusion starts an extrude of such a
+// sketch's profiles from the profiles, but one of its texts from the
+// sketch's plane (the medal's lettering tops out where the offset from the
+// plane puts it).
+export function sketchLevel(sketch) {
+  const z = sketch.curves.flatMap(curveHeights);
+  if (!z.length) return 0;
+  const lo = Math.min(...z);
+  const hi = Math.max(...z);
+  const mid = (lo + hi) / 2;
+  return hi - lo <= OFF_PLANE && Math.abs(mid) > OFF_PLANE ? mid : 0;
 }
 
 // Every Fusion point that belongs to a curve.
@@ -651,6 +677,7 @@ export function planFromProbe(probe, { up } = {}) {
   const steps = [];
   const bodies = new Set();
   const sketchTransforms = new Map();
+  const sketchLevels = new Map();
   // The same in Fusion's world, for canvases to find the sketches on their
   // plane whatever component either is in.
   const sketchWorld = new Map();
@@ -680,6 +707,7 @@ export function planFromProbe(probe, { up } = {}) {
     let planned = [];
     if (k === "Sketch") {
       sketchTransforms.set(entry.entity.name, entry.entity.transform);
+      sketchLevels.set(entry.entity.name, sketchLevel(entry.entity));
       sketchWorld.set(
         entry.entity.name,
         frame
@@ -694,7 +722,15 @@ export function planFromProbe(probe, { up } = {}) {
       steps.push(Object.assign(step, tag));
     } else if (k === "ExtrudeFeature")
       planned = [
-        extrudeStep(entry, bodies, sketchTransforms, sketchTexts, here, report),
+        extrudeStep(
+          entry,
+          bodies,
+          sketchTransforms,
+          sketchTexts,
+          here,
+          report,
+          sketchLevels,
+        ),
       ];
     else if (k === "LoftFeature") planned = [loftStep(entry, bodies, report)];
     else if (k === "FilletFeature")

@@ -2120,6 +2120,87 @@ describe("offsets and points on circles", () => {
     ]);
   });
 
+  // A sketch can hold all its curves at one height off its plane: a fun-run
+  // medal draws its footballs 5 mm above theirs.  Left out as off the plane,
+  // the extrudes joining them to the medal's rings were skipped.  Fusion
+  // starts such an extrude from the profile, but a text's from the sketch's
+  // plane (the medal's lettering tops out where its offset from the plane
+  // puts it), so the profile's height is added to the start, not the frame.
+  it("draws a sketch whose curves all lie at one height on its plane, and starts its extrudes there", () => {
+    const up = (token, x, y) => ({ token, xyz: [x, y, 0.5] });
+    const probe = probeOf(
+      [
+        circle("ball", up("c", 1, 1), 0.4),
+        line("seam", up("e", 0.7, 1), up("f", 1.3, 1)),
+      ],
+      [],
+      [],
+    );
+    const extrude = (name, startExtent, z = 0.5) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation: 3,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne: {
+          type: "adsk::fusion::DistanceExtentDefinition",
+          distance: { expression: "-1 mm", value: -0.1 },
+        },
+        taperAngleOne: { value: 0 },
+        profile: {
+          items: [
+            {
+              type: "adsk::fusion::Profile",
+              sketch: "Sketch1",
+              centroid: [1, 1.08, z],
+              area: 0.25,
+            },
+          ],
+        },
+        bodies: {
+          items: [{ type: "adsk::fusion::BRepBody", name: `${name} body` }],
+        },
+        startExtent,
+      },
+    });
+    probe.timeline.push(
+      extrude("Offset", {
+        type: "adsk::fusion::OffsetStartDefinition",
+        offset: { value: -0.04 },
+      }),
+      extrude("Plane", {
+        type: "adsk::fusion::ProfilePlaneStartDefinition",
+      }),
+      extrude(
+        "Below",
+        { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+        0,
+      ),
+    );
+    const plan = planFromProbe(probe);
+    const report = plan.report.join("\n");
+    expect(report, report).toMatch(
+      /Sketch1: its curves all lie 5 mm off the sketch's plane; they are drawn on it/,
+    );
+    expect(plan.steps[0].shapes, "both curves, on the plane").toEqual([
+      { type: "circle", cx: 1, cy: 1, r: 0.4 },
+      { type: "line", x1: 0.7, y1: 1, x2: 1.3, y2: 1 },
+    ]);
+    const starts = Object.fromEntries(
+      plan.steps
+        .filter((s) => s.kind === "extrude")
+        .map((s) => [s.name, s.startOffset]),
+    );
+    expect(starts.Offset, JSON.stringify(starts)).toBeCloseTo(0.46, 12);
+    expect(starts.Plane, JSON.stringify(starts)).toBeCloseTo(0.5, 12);
+    // A profile at the plane belongs to no curve here: still left out.
+    expect(starts.Below, JSON.stringify(starts)).toBeUndefined();
+    expect(report).toMatch(
+      /Below: not imported yet, because its profile lies off its sketch's plane/,
+    );
+  });
+
   // Fusion's polygon keeps six lines a regular hexagon about a centre point.
   // The lines and their shared corners always came across; regularity did
   // not, so a new distance from the centre to one side moved that side alone

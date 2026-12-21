@@ -54,7 +54,10 @@ const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
 // 0.1 um.  A PurpleCAD sketch is flat, and the planner leaves out curves
 // further off than this, so a profile there has no region to be.
 export const OFF_PLANE = 1e-5;
-const offPlane = (profile) => Math.abs(profile.centroid?.[2] ?? 0) > OFF_PLANE;
+// Off the height its sketch is drawn at: the plane, unless every curve of the
+// sketch lies at another one height (plan.js#sketchLevel).
+const offPlane = (profile, level = 0) =>
+  Math.abs((profile.centroid?.[2] ?? 0) - level) > OFF_PLANE;
 
 // How far a flat face parallel to a sketch lies along the sketch's normal
 // (scene units), or null with a reason.
@@ -79,12 +82,13 @@ function faceAlong(face, sketchTransform, what) {
 // Where an extrude starts, as a distance along its sketch's normal (scene
 // units), or null with a reason.  A start from a face is supported when the
 // face is flat and parallel to the sketch: then it is PurpleCAD's startOffset.
-function startOffset(f, sketchTransform) {
+// Fusion's profile plane is `level` above the sketch's.
+function startOffset(f, sketchTransform, level = 0) {
   const start = f.startExtent;
   const k = kind(start?.type);
-  if (!start || k === "ProfilePlaneStartDefinition") return { value: 0 };
+  if (!start || k === "ProfilePlaneStartDefinition") return { value: level };
   const offset = start.offset?.value ?? 0;
-  if (k === "OffsetStartDefinition") return { value: offset };
+  if (k === "OffsetStartDefinition") return { value: level + offset };
   if (
     k === "FromEntityStartDefinition" &&
     kind(start.entity?.type) === "BRepFace"
@@ -290,6 +294,7 @@ export function extrudeStep(
   sketchTexts,
   toScene,
   report,
+  sketchLevels = new Map(),
 ) {
   const f = { ...entry.entity, ...entry.inputs };
   const name = entry.name;
@@ -320,8 +325,12 @@ export function extrudeStep(
   );
   if (other)
     return skip(`it extrudes a ${kind(other.type)} rather than profiles`);
-  if (profiles.some(offPlane))
+  const level = sketchLevels.get(profiles[0]?.sketch) ?? 0;
+  if (profiles.some((p) => offPlane(p, level)))
     return skip("its profile lies off its sketch's plane");
+  // A text's start counts from the sketch's plane, a profile's from its own.
+  if (level && textItems.length)
+    return skip("its profiles and texts start from different planes");
   const texts = textItems.map((t) => findText(t, sketchTexts));
   if (texts.includes(null))
     return skip("its text isn't in any sketch the dump has");
@@ -338,7 +347,7 @@ export function extrudeStep(
   // In a Base Feature, or a timeline group an older probe didn't list.
   if (!sketchTransforms.has(sketch))
     return skip(`its sketch ${sketch} wasn't imported`);
-  const start = startOffset(f, sketchTransforms.get(sketch));
+  const start = startOffset(f, sketchTransforms.get(sketch), level);
   if (start.reason) return skip(start.reason);
   const depth = extrudeDepth(f, sketchTransforms.get(sketch), start.value);
   if (depth.reason) return skip(depth.reason);
@@ -432,7 +441,7 @@ export function loftStep(entry, bodies, report) {
       );
     if (new Set(profiles.map((p) => p.sketch)).size !== 1)
       return skip("a section's profiles are not all from one sketch");
-    if (profiles.some(offPlane))
+    if (profiles.some((p) => offPlane(p)))
       return skip("a section lies off its sketch's plane");
     const area = profiles.reduce((a, p) => a + p.area, 0);
     planned.push({
