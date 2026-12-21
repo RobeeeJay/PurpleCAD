@@ -298,7 +298,8 @@ test("the settings dialog's inputs and buttons share one column", async ({}, tes
   await page.evaluate(() =>
     window.__store.getState().setSettingsDialogOpen(false),
   );
-  expect(boxes.length).toBe(13);
+  // 15 since Release projection's two On/Off settings joined the column.
+  expect(boxes.length, JSON.stringify(boxes.map((b) => b.what))).toBe(15);
   const one = (k) => new Set(boxes.map((b) => b[k])).size;
   const at = JSON.stringify(boxes);
   expect(one("left"), `left edges ${at}`).toBe(1);
