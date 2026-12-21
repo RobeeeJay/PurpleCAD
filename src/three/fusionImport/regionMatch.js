@@ -31,7 +31,7 @@ const MATCH_SAMPLING = MATCH_PRECISION_MM / MM_PER_UNIT;
 const mm2 = (a) =>
   a * 100 >= 1 ? (a * 100).toFixed(1) : (a * 100).toPrecision(2);
 
-const regionArea = (r) =>
+export const regionArea = (r) =>
   polyArea(r.polygon) - r.holes.reduce((s, h) => s + polyArea(h), 0);
 
 // A region narrower on average than the union's fuzzy value (1e-5, scene
@@ -164,4 +164,78 @@ export function shapesBetween(shapes, indices, faces) {
       return inFace(x + D * nx, y + D * ny) && inFace(x - D * nx, y - D * ny);
     }),
   );
+}
+
+// How near an edge's middle must come to another region's outline for the
+// two to share it, in scene units.  Regions of one sketch share their
+// pieces' samples exactly, so this only absorbs rounding.
+const TOUCH = 1e-7;
+
+// Whether `m` is on the segment p-q.
+function onSegment(m, p, q) {
+  const dx = q.x - p.x;
+  const dy = q.y - p.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2
+    ? Math.max(0, Math.min(1, ((m.x - p.x) * dx + (m.y - p.y) * dy) / len2))
+    : 0;
+  return Math.hypot(p.x + t * dx - m.x, p.y + t * dy - m.y) <= TOUCH;
+}
+
+// Whether a point of `a`'s loops lies on `b`'s outline: an edge's middle
+// (an edge along `b`'s), or with `points` any vertex too (a corner on it).
+// The middle, not the ends, so regions meeting at a corner aren't taken
+// for sharing an edge, and a short edge along part of a long one is.
+function touches(a, b, points) {
+  const on = (m) =>
+    b.some((lb) => lb.some((p, j) => onSegment(m, p, lb[(j + 1) % lb.length])));
+  for (const la of a)
+    for (let i = 0; i < la.length; i++) {
+      const p = la[i];
+      const q = la[(i + 1) % la.length];
+      if (points && on(p)) return true;
+      if (Math.hypot(q.x - p.x, q.y - p.y) <= TOUCH) continue;
+      if (on({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 })) return true;
+    }
+  return false;
+}
+
+// Which of an extrude's regions become one body: those that share an edge
+// (a ring and the disc in its hole make one solid disc), and with `points`
+// also those that only meet at a point.  Fusion does fuse some of those: a
+// Pac-Man earring's eye pieces meet the face only at the two ends of a
+// 0.12 mm arc, with an unpicked sliver between, and Fusion's body is all of
+// them.  Returns lists of indices into `regions`, in the order of their
+// first region.
+export function regionGroups(regions, { points = false } = {}) {
+  const loops = regions.map((r) => [r.polygon, ...r.holes]);
+  const boxes = regions.map((r) => {
+    const xs = r.polygon.map((p) => p.x);
+    const ys = r.polygon.map((p) => p.y);
+    return [
+      Math.min(...xs) - TOUCH,
+      Math.min(...ys) - TOUCH,
+      Math.max(...xs) + TOUCH,
+      Math.max(...ys) + TOUCH,
+    ];
+  });
+  const parent = regions.map((_, i) => i);
+  const root = (i) => (parent[i] === i ? i : (parent[i] = root(parent[i])));
+  for (let i = 0; i < regions.length; i++)
+    for (let j = i + 1; j < regions.length; j++) {
+      const [a, b] = [boxes[i], boxes[j]];
+      if (a[0] > b[2] || b[0] > a[2] || a[1] > b[3] || b[1] > a[3]) continue;
+      if (root(i) === root(j)) continue;
+      if (
+        touches(loops[i], loops[j], points) ||
+        touches(loops[j], loops[i], points)
+      )
+        parent[root(j)] = root(i);
+    }
+  const groups = new Map();
+  regions.forEach((_, i) => {
+    const k = root(i);
+    groups.set(k, [...(groups.get(k) ?? []), i]);
+  });
+  return [...groups.values()];
 }

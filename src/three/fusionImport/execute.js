@@ -31,7 +31,13 @@ import { extrudeProfile } from "../../api/profiles.js";
 import { waitForSettled } from "../../api/settle.js";
 import { duplicateBody, patternBody } from "../duplicateBody.js";
 import { commitBoolean } from "../booleanCommit.js";
-import { isSliver, matchRegion, shapesBetween } from "./regionMatch.js";
+import {
+  isSliver,
+  matchRegion,
+  regionArea,
+  regionGroups,
+  shapesBetween,
+} from "./regionMatch.js";
 
 // Fusion's areas and volumes are exact, so a body unchanged since its
 // extrude agrees with its prism far inside this.
@@ -73,6 +79,47 @@ function prismCentre(def) {
   return new THREE.Vector3(c.x, c.y, (def.startOffset ?? 0) + depth / 2)
     .applyEuler(new THREE.Euler(r.x, r.y, r.z))
     .add(new THREE.Vector3(at.x, at.y, at.z));
+}
+
+// Which of Fusion's new bodies each of ours is, given each one's volume and
+// middle.  Fusion doesn't say.  A body no later step changes still has that
+// volume, so that names it first; the rest take the nearest of Fusion's
+// finished bodies.  Nearest alone swapped the medal's spindle and ring: both
+// prisms are centred where the finished ring is, and the spindle grows
+// taller later.  When several have that volume the body takes the nearest
+// of them: the first in Fusion's order took it, and a drum stick holder's
+// two equal sticks swapped.
+function nameNewBodies(bodyNames, made, finished) {
+  const names = new Array(made.length);
+  const free = new Set(bodyNames);
+  const centre = (n) =>
+    new THREE.Vector3(...(finished.centres[n] ?? [0, 0, 0]));
+  const byVolume = new Map();
+  made.forEach(({ volume: v }, i) => {
+    const same = bodyNames.filter(
+      (n) => Math.abs(finished.volumes[n] - v) <= VOLUME_MATCH * v,
+    );
+    if (same.length === 1)
+      byVolume.set(same[0], [...(byVolume.get(same[0]) ?? []), i]);
+  });
+  for (const [n, which] of byVolume) {
+    const [i] = which.sort(
+      (a, b) =>
+        made[a].centre.distanceTo(centre(n)) -
+        made[b].centre.distanceTo(centre(n)),
+    );
+    names[i] = n;
+    free.delete(n);
+  }
+  made.forEach(({ centre: at }, i) => {
+    if (names[i]) return;
+    const [near] = [...free].sort(
+      (a, b) => at.distanceTo(centre(a)) - at.distanceTo(centre(b)),
+    );
+    names[i] = near;
+    free.delete(near);
+  });
+  return names;
 }
 
 // A face extrude's profiles, as the Extrude tool takes a clicked face's:
@@ -202,49 +249,69 @@ async function addExtrude(
     const maxId = maxItemId(store.history);
     await runExtrudeUnion(defsFrom(maxId + 2), [], maxId + 1);
     named(maxId + 1, step.bodyNames[0]);
+  } else if (step.op === "new" && step.bodyNames.length < profiles.length) {
+    // Fewer bodies than profiles: the profiles that meet are one body.
+    // Those sharing an edge are.  Those meeting only at a point were in the
+    // one design that shows it (regionMatch.js#regionGroups); whether they
+    // always are isn't known, so Fusion's count decides.  Joining at points
+    // only merges edge groups, so where both counts fit, the groupings are
+    // the same.
+    const n = step.bodyNames.length;
+    let groups = regionGroups(regions);
+    if (groups.length !== n) {
+      const joined = regionGroups(regions, { points: true });
+      if (joined.length !== n)
+        throw new Error(
+          `${step.name}: its ${regions.length} profiles meet in ${groups.length} groups here (${joined.length} counting those that touch at a point), and Fusion made ${n} bodies of them`,
+        );
+      groups = joined;
+    }
+    const vars = variablesToMap(useStore.getState().variables);
+    const probes = defsFrom(0);
+    const names = nameNewBodies(
+      step.bodyNames,
+      groups.map((g) => {
+        const areas = g.map((k) => regionArea(regions[k]));
+        const total = areas.reduce((a, b) => a + b, 0);
+        return {
+          volume: total * Math.abs(resolveItemDepth(probes[g[0]], vars)),
+          centre: g.reduce(
+            (c, k, i) =>
+              c.addScaledVector(prismCentre(probes[k]), areas[i] / total),
+            new THREE.Vector3(),
+          ),
+        };
+      }),
+      finished,
+    );
+    for (const [u, g] of groups.entries()) {
+      const maxId = maxItemId(useStore.getState().history);
+      if (g.length === 1) {
+        useStore
+          .getState()
+          .addItem({ ...defsFrom(maxId + 1, g)[0], name: shown(names[u]) });
+        bodies.set(names[u], maxId + 1);
+      } else {
+        await runExtrudeUnion(defsFrom(maxId + 2, g), [], maxId + 1);
+        named(maxId + 1, names[u]);
+      }
+    }
+    notes.push(
+      `${step.name}: its ${regions.length} profiles meet in ${groups.length} bodies, named by matching them to Fusion's by volume, then by position`,
+    );
   } else if (step.op === "new") {
-    // One body per profile.  Fusion doesn't say which is which.  A body no
-    // later step changes still has its prism's volume, so that names it
-    // first; the rest take the nearest of Fusion's finished bodies.  Nearest
-    // alone swapped the medal's spindle and ring: both prisms are centred
-    // where the finished ring is, and the spindle grows taller later.  When
-    // several prisms have that volume the body takes the nearest of them:
-    // the first in Fusion's order took it, and a drum stick holder's two
-    // equal sticks swapped.
+    // One body per profile (nameNewBodies).
     const maxId = maxItemId(store.history);
     const defs = defsFrom(maxId + 1);
     const vars = variablesToMap(useStore.getState().variables);
-    const names = new Array(defs.length);
-    const free = new Set(step.bodyNames);
-    const centre = (n) =>
-      new THREE.Vector3(...(finished.centres[n] ?? [0, 0, 0]));
-    const byVolume = new Map();
-    defs.forEach((def, i) => {
-      const v = step.profiles[i].area * Math.abs(resolveItemDepth(def, vars));
-      const same = step.bodyNames.filter(
-        (n) => Math.abs(finished.volumes[n] - v) <= VOLUME_MATCH * v,
-      );
-      if (same.length === 1)
-        byVolume.set(same[0], [...(byVolume.get(same[0]) ?? []), i]);
-    });
-    for (const [n, prisms] of byVolume) {
-      const [i] = prisms.sort(
-        (a, b) =>
-          prismCentre(defs[a]).distanceTo(centre(n)) -
-          prismCentre(defs[b]).distanceTo(centre(n)),
-      );
-      names[i] = n;
-      free.delete(n);
-    }
-    defs.forEach((def, i) => {
-      if (names[i]) return;
-      const at = prismCentre(def);
-      const [near] = [...free].sort(
-        (a, b) => at.distanceTo(centre(a)) - at.distanceTo(centre(b)),
-      );
-      names[i] = near;
-      free.delete(near);
-    });
+    const names = nameNewBodies(
+      step.bodyNames,
+      defs.map((def, i) => ({
+        volume: step.profiles[i].area * Math.abs(resolveItemDepth(def, vars)),
+        centre: prismCentre(def),
+      })),
+      finished,
+    );
     // Named before they are added: a group step keeps the names it was
     // created with, and renaming afterwards doesn't reach it.
     const prisms = defs.map((def, i) => ({ ...def, name: shown(names[i]) }));

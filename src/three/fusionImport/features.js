@@ -358,10 +358,12 @@ export function extrudeStep(
   }
   if (op === "new" && texts.length && bodyNames.length !== 1)
     return skip(`it makes ${bodyNames.length} bodies from text`);
+  // Fewer bodies than profiles: those that meet are fused, which the
+  // import works out once it has the regions (execute.js).
   if (
     op === "new" &&
     bodyNames.length !== 1 &&
-    bodyNames.length !== profiles.length
+    bodyNames.length > profiles.length
   )
     return skip(
       `it makes ${bodyNames.length} bodies from ${profiles.length} profiles`,

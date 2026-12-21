@@ -1106,6 +1106,163 @@ describe("executeFusionPlan", () => {
     expect(v.Changed, JSON.stringify(v)).toBeCloseTo(1, 9);
   }, 60000);
 
+  // An extrude can make fewer bodies than it has profiles: Fusion fuses the
+  // profiles that meet.  Skipped until now, it was the commonest extrude
+  // left out of the sample dumps (a Pi case's 15 profiles make 4 bodies).
+  describe("an extrude making fewer bodies than profiles", () => {
+    const rect = (x0, y0, x1, y1) => [
+      line(`${x0},${y0}`, `${x1},${y0}`),
+      line(`${x1},${y0}`, `${x1},${y1}`),
+      line(`${x1},${y1}`, `${x0},${y1}`),
+      line(`${x0},${y1}`, `${x0},${y0}`),
+    ];
+    const profile = (area, x, y) => ({
+      type: "adsk::fusion::Profile",
+      sketch: "Parts",
+      area,
+      centroid: [x, y, 0],
+    });
+    // Everything 5 mm tall, so a body's volume is half its area.
+    const probe = (curves, profiles, bodies) => ({
+      format: "purplecad-fusion-probe",
+      version: 5,
+      userParameters: [],
+      timeline: [
+        {
+          name: "Parts",
+          entityType: "adsk::fusion::Sketch",
+          entity: {
+            name: "Parts",
+            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            curves,
+            constraints: [],
+            dimensions: [],
+          },
+        },
+        {
+          name: "Extrude1",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          entity: {
+            operation: 3,
+            hasTwoExtents: false,
+            isThinExtrude: false,
+            extentOne: {
+              type: "adsk::fusion::DistanceExtentDefinition",
+              distance: { expression: "5 mm", value: 0.5 },
+            },
+            taperAngleOne: { value: 0 },
+            profile: { items: profiles },
+            bodies: {
+              items: bodies.map(({ name }) => ({
+                type: "adsk::fusion::BRepBody",
+                name,
+              })),
+            },
+            startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+          },
+        },
+      ],
+      bodies,
+    });
+
+    // Two squares sharing a side are one body; a third that only touches
+    // them at a corner is a body of its own when Fusion says it is.
+    it("fuses profiles that share an edge, and keeps apart one meeting them at a corner when Fusion did", async () => {
+      useStore.getState().newDocument();
+      const result = await executeFusionPlan(
+        planFromProbe(
+          probe(
+            [...rect(0, 0, 1, 1), ...rect(1, 0, 2, 1), ...rect(2, 1, 3, 2)],
+            [profile(1, 2.5, 1.5), profile(1, 0.5, 0.5), profile(1, 1.5, 0.5)],
+            [
+              { name: "Pair", volume: 1, min: [0, 0, 0], max: [2, 1, 0.5] },
+              { name: "Corner", volume: 0.5, min: [2, 1, 0], max: [3, 2, 0.5] },
+            ],
+          ),
+        ),
+      );
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      const v = blockVolumes();
+      expect(Object.keys(v).sort(), JSON.stringify(v)).toEqual([
+        "Corner",
+        "Pair",
+      ]);
+      expect(v.Pair, JSON.stringify(v)).toBeCloseTo(1, 9);
+      expect(v.Corner, JSON.stringify(v)).toBeCloseTo(0.5, 9);
+    }, 60000);
+
+    // Fusion fused a Pac-Man earring's eye pieces with its face, though
+    // they meet only at points.  Where its count of bodies says so, profiles
+    // touching at a corner are one body too.
+    it("fuses profiles that meet only at a corner when Fusion made them one body", async () => {
+      useStore.getState().newDocument();
+      const result = await executeFusionPlan(
+        planFromProbe(
+          probe(
+            [...rect(0, 0, 1, 1), ...rect(1, 1, 2, 2), ...rect(3, 0, 4, 1)],
+            [profile(1, 0.5, 0.5), profile(1, 1.5, 1.5), profile(1, 3.5, 0.5)],
+            [
+              { name: "Steps", volume: 1, min: [0, 0, 0], max: [2, 2, 0.5] },
+              { name: "Apart", volume: 0.5, min: [3, 0, 0], max: [4, 1, 0.5] },
+            ],
+          ),
+        ),
+      );
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      const v = blockVolumes();
+      expect(Object.keys(v).sort(), JSON.stringify(v)).toEqual([
+        "Apart",
+        "Steps",
+      ]);
+      expect(v.Steps, JSON.stringify(v)).toBeCloseTo(1, 9);
+      expect(v.Apart, JSON.stringify(v)).toBeCloseTo(0.5, 9);
+    }, 60000);
+
+    // A ring and the square in its hole share the hole's outline: one solid
+    // plate, with no hole left, beside a tab of its own.
+    it("fills a ring with the profile in its hole", async () => {
+      useStore.getState().newDocument();
+      const result = await executeFusionPlan(
+        planFromProbe(
+          probe(
+            [...rect(0, 0, 3, 3), ...rect(1, 1, 2, 2), ...rect(5, 0, 6, 1)],
+            [profile(8, 1.5, 1.5), profile(1, 5.5, 0.5), profile(1, 1.5, 1.5)],
+            [
+              { name: "Plate", volume: 4.5, min: [0, 0, 0], max: [3, 3, 0.5] },
+              { name: "Tab", volume: 0.5, min: [5, 0, 0], max: [6, 1, 0.5] },
+            ],
+          ),
+        ),
+      );
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      const v = blockVolumes();
+      expect(v.Plate, JSON.stringify(v)).toBeCloseTo(4.5, 9);
+      expect(v.Tab, JSON.stringify(v)).toBeCloseTo(0.5, 9);
+    }, 60000);
+
+    // When the profiles don't meet the way Fusion's bodies say, guessing
+    // which to fuse would build something Fusion didn't.
+    it("refuses when the profiles don't meet in as many groups as Fusion made bodies", async () => {
+      useStore.getState().newDocument();
+      const result = await executeFusionPlan(
+        planFromProbe(
+          probe(
+            [...rect(0, 0, 1, 1), ...rect(2, 0, 3, 1), ...rect(4, 0, 5, 1)],
+            [profile(1, 0.5, 0.5), profile(1, 2.5, 0.5), profile(1, 4.5, 0.5)],
+            [
+              { name: "A", volume: 1, min: [0, 0, 0], max: [3, 1, 0.5] },
+              { name: "B", volume: 0.5, min: [4, 0, 0], max: [5, 1, 0.5] },
+            ],
+          ),
+        ),
+      );
+      expect(result.ok).toBe(false);
+      expect(result.notes.join("\n")).toContain(
+        "Failed: Extrude1: its 3 profiles meet in 3 groups here (3 counting those that touch at a point), and Fusion made 2 bodies of them",
+      );
+    }, 60000);
+  });
+
   // One Fusion fillet can round edges of several bodies.  Run on the first
   // body alone, the second's edges weren't on it and stayed sharp.
   it("fillets the edges of two bodies in one Fusion fillet, each on its own body", async () => {
