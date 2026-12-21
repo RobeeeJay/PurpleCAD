@@ -108,16 +108,7 @@ export function roundOnRound(a, b, eps) {
 // Fusion lamp diffuser's ellipse crossing the edge of a plate made no region
 // with it.
 export function lineEllipseContacts(line, ell, eps) {
-  const cos = Math.cos(ell.rotation ?? 0);
-  const sin = Math.sin(ell.rotation ?? 0);
-  const local = (x, y) => {
-    const dx = x - ell.cx,
-      dy = y - ell.cy;
-    return {
-      x: (dx * cos + dy * sin) / ell.rx,
-      y: (-dx * sin + dy * cos) / ell.ry,
-    };
-  };
+  const local = (x, y) => ellipseLocal(ell, x, y);
   const a = local(line.x1, line.y1);
   const b = local(line.x2, line.y2);
   const out = { line: [], ellipse: [] };
@@ -139,6 +130,81 @@ export function lineEllipseContacts(line, ell, eps) {
     const t = normalizeAngle(Math.atan2(q.y, q.x));
     const on = ellipsePoint(ell, t);
     if (Math.hypot(on.x - x, on.y - y) <= eps) out.ellipse.push({ t, x, y });
+  }
+  return out;
+}
+
+// A point in an ellipse's own frame, scaled so the ellipse is the unit
+// circle: its angle there is the ellipse's parameter.
+function ellipseLocal(ell, x, y) {
+  const cos = Math.cos(ell.rotation ?? 0);
+  const sin = Math.sin(ell.rotation ?? 0);
+  const dx = x - ell.cx,
+    dy = y - ell.cy;
+  return {
+    x: (dx * cos + dy * sin) / ell.rx,
+    y: (-dx * sin + dy * cos) / ell.ry,
+  };
+}
+
+// Where an ellipse and a circle, arc or another ellipse divide each other:
+// where they cross, and where an arc ends on the ellipse.  Points on the
+// ellipse are at its parameter `t`; on the other, at its parameter (an
+// ellipse) or angle (a round), as `value`.  Found by stepping round the
+// ellipse and halving each step across which it passes from one side of the
+// other curve to the other: crossings a step apart would hide, and a step is
+// 1/1024 of a turn, where a bookmark's two ellipses, overlapping in a lens
+// 0.03 mm wide, cross 0.32 rad apart.  A touch without a crossing isn't
+// found, as for two circles.
+const ELLIPSE_STEPS = 1024;
+export function ellipseCurveContacts(ell, other, eps) {
+  const out = { ellipse: [], other: [] };
+  const side =
+    other.type === "ellipse"
+      ? (x, y) => {
+          const q = ellipseLocal(other, x, y);
+          return Math.hypot(q.x, q.y) - 1;
+        }
+      : (x, y) => Math.hypot(x - other.cx, y - other.cy) - other.r;
+  const valueOn = (x, y) => {
+    if (other.type !== "ellipse") return angleOn(other, x, y, eps);
+    const q = ellipseLocal(other, x, y);
+    return normalizeAngle(Math.atan2(q.y, q.x));
+  };
+  const f = (t) => {
+    const p = ellipsePoint(ell, t);
+    return side(p.x, p.y);
+  };
+  const step = (2 * Math.PI) / ELLIPSE_STEPS;
+  let t0 = 0;
+  let f0 = f(0);
+  for (let k = 1; k <= ELLIPSE_STEPS; k++) {
+    const t1 = k * step;
+    const f1 = f(t1);
+    if (f0 === 0 || f0 < 0 !== f1 < 0) {
+      let [a, b, fa] = [t0, t1, f0];
+      for (let n = 0; n < 60 && fa !== 0; n++) {
+        const m = (a + b) / 2;
+        const fm = f(m);
+        if (fa < 0 === fm < 0) [a, fa] = [m, fm];
+        else b = m;
+      }
+      const t = normalizeAngle(fa === 0 ? a : (a + b) / 2);
+      const { x, y } = ellipsePoint(ell, t);
+      const value = valueOn(x, y);
+      if (value != null) {
+        out.ellipse.push({ t, x, y });
+        out.other.push({ value, x, y });
+      }
+    }
+    [t0, f0] = [t1, f1];
+  }
+  for (const q of arcEnds(other)) {
+    const l = ellipseLocal(ell, q.x, q.y);
+    const t = normalizeAngle(Math.atan2(l.y, l.x));
+    const on = ellipsePoint(ell, t);
+    if (Math.hypot(on.x - q.x, on.y - q.y) <= eps)
+      out.ellipse.push({ t, x: q.x, y: q.y });
   }
   return out;
 }
@@ -348,6 +414,35 @@ export function bezierRoundContacts(b, round, eps) {
     out.round.push({ angle, x: p.x, y: p.y });
   }
   out.bezier.push(...endsOnBezier(b, arcEnds(round), eps));
+  return out;
+}
+
+// The same for an ellipse, which has no ends of its own: crossings divide
+// both, and a bezier ending on the ellipse divides it.  A Fusion bookmark's
+// snowman wears a hat of splines over an elliptical head.
+export function bezierEllipseContacts(b, ell, eps) {
+  const out = { bezier: [], ellipse: [] };
+  const r = Math.max(ell.rx, ell.ry) + eps;
+  const box = [ell.cx - r, ell.cy - r, ell.cx + r, ell.cy + r];
+  if (!boxesMeet(bezierBox(b), box, 0)) return out;
+  const paramOf = (p) => {
+    const q = ellipseLocal(ell, p.x, p.y);
+    return {
+      t: normalizeAngle(Math.atan2(q.y, q.x)),
+      off: Math.hypot(q.x, q.y) - 1,
+    };
+  };
+  for (const t of rootsAlong(b, (p) => paramOf(p).off)) {
+    const p = bezierAt(b, t);
+    out.bezier.push({ t, x: p.x, y: p.y });
+    out.ellipse.push({ t: paramOf(p).t, x: p.x, y: p.y });
+  }
+  for (const p of [b.p0, b.p3]) {
+    const { t } = paramOf(p);
+    const on = ellipsePoint(ell, t);
+    if (Math.hypot(on.x - p.x, on.y - p.y) <= eps)
+      out.ellipse.push({ t, x: p.x, y: p.y });
+  }
   return out;
 }
 

@@ -1938,3 +1938,70 @@ describe("an ellipse crossing a line", () => {
     expect(bite, `region areas ${areas}`).toBeTruthy();
   });
 });
+
+// A Fusion bookmark's eye is two ellipses, the smaller poking 0.03 mm out
+// past the larger's end: Fusion's profiles are the lens between them and each
+// ellipse less it.  An ellipse was divided only by lines, so the lens was no
+// region and the bookmark's extrude of it matched nothing.
+describe("an ellipse crossing an ellipse or a circle", () => {
+  const E = (cx, cy, rx, ry) => ({ type: "ellipse", cx, cy, rx, ry });
+  const net = (r) =>
+    polyArea(r.polygon) - r.holes.reduce((a, h) => a + polyArea(h), 0);
+  // The overlap: a region whose area, taken from either whole, leaves another.
+  const overlapOf = (regions, a, b) => {
+    const areas = regions.map(net);
+    const has = (x) => areas.some((y) => Math.abs(y - x) < 1e-3);
+    return areas.find((x) => x < Math.min(a, b) && has(a - x) && has(b - x));
+  };
+
+  it("divides two ellipses where they cross, and their overlap is a region", () => {
+    const regions = regionsWithShapes(
+      [E(0, 0, 1, 0.6), E(0.8, 0, 0.5, 0.3)],
+      32,
+      0.0001,
+    );
+    const overlap = overlapOf(regions, Math.PI * 0.6, Math.PI * 0.15);
+    expect(overlap, `region areas ${regions.map(net)}`).toBeTruthy();
+  });
+
+  it("divides an ellipse and a circle where they cross", () => {
+    const circle = { type: "circle", cx: 1, cy: 0, r: 0.3 };
+    const regions = regionsWithShapes([E(0, 0, 1, 0.5), circle], 32, 0.0001);
+    const overlap = overlapOf(regions, Math.PI * 0.5, Math.PI * 0.09);
+    expect(overlap, `region areas ${regions.map(net)}`).toBeTruthy();
+  });
+
+  it("finds a lens where one ellipse pokes just past another's end", () => {
+    // The bookmark's two ellipses, near enough: the small one's left end is
+    // 0.003 past the large one's, and they cross 0.3 rad apart on it.
+    const regions = regionsWithShapes(
+      [E(0, 0, 0.6906, 0.9861), E(-0.322, 0, 0.3713, 0.4649)],
+      32,
+      0.0001,
+    );
+    const lens = regions.find((r) => net(r) < 0.001);
+    expect(lens, `region areas ${regions.map(net)}`).toBeTruthy();
+    const xs = lens.polygon.map((p) => p.x);
+    expect(Math.min(...xs), "the lens's left end").toBeCloseTo(-0.6933, 3);
+  });
+
+  it("divides an ellipse and a bezier where they cross", () => {
+    // A straight bezier across the ellipse at y = 0.1: the cap above it is
+    // the unit disc's above v = 1/6, stretched by 1 x 0.6.
+    const bezier = {
+      type: "bezier",
+      p0: { x: -2, y: 0.1 },
+      p1: { x: -0.7, y: 0.1 },
+      p2: { x: 0.7, y: 0.1 },
+      p3: { x: 2, y: 0.1 },
+    };
+    const regions = regionsWithShapes([E(0, 0, 1, 0.6), bezier], 32, 0.0001);
+    const d = 1 / 6;
+    const cap = 0.6 * (Math.acos(d) - d * Math.sqrt(1 - d * d));
+    const areas = regions.map(net);
+    expect(
+      areas.some((a) => Math.abs(a - cap) < 1e-3),
+      `the cap ${cap} among region areas ${areas}`,
+    ).toBe(true);
+  });
+});

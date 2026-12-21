@@ -1855,7 +1855,9 @@ sources are picked) that reuses the creation UI.
   An ellipse is divided where a line crosses it or ends on it, into
   `ellipseArc` pieces whose curve run is the whole ellipse (the addon builds
   the stretch between the run's ends, the way round its middle vertex lies).
-  Circles, arcs, beziers and other ellipses don't divide one yet. In a loft
+  Circles, arcs, beziers and other ellipses divide one where they cross it
+  (`ellipseCurveContacts`, found by stepping round it: a bookmark's two
+  ellipses overlap in a lens 0.03 mm wide; `bezierEllipseContacts`). In a loft
   or sweep (`BuildWorldCurveWire`) such a piece stays sampled segments: that
   path only knows a WHOLE ellipse.
 - **The 3D ground ruler is centred on the RAW camera target — never add a

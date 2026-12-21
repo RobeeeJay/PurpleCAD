@@ -16,6 +16,8 @@ import {
   bezierPieces,
   arcSweepParam,
   lineEllipseContacts,
+  ellipseCurveContacts,
+  bezierEllipseContacts,
 } from "./loopIntersect.js";
 
 // The pieces `solidEntries` ({ shape, origIdx }) divide each other into, the
@@ -101,6 +103,24 @@ export function dividePieces(solidEntries, EPS) {
     for (const p of c.ellipse)
       splitPts[ei].push({ value: p.t, x: p.x, y: p.y, isAngle: true });
   };
+  const ellipseMeets = (ei, oi) => {
+    const other = expandedEntries[oi].shape;
+    const c = ellipseCurveContacts(expandedEntries[ei].shape, other, EPS);
+    for (const p of c.ellipse)
+      splitPts[ei].push({ value: p.t, x: p.x, y: p.y, isAngle: true });
+    for (const p of c.other)
+      splitPts[oi].push({ value: p.value, x: p.x, y: p.y, isAngle: true });
+  };
+  const bezierMeetsEllipse = (bi, ei) => {
+    const c = bezierEllipseContacts(
+      expandedEntries[bi].shape,
+      expandedEntries[ei].shape,
+      EPS,
+    );
+    for (const p of c.bezier) splitPts[bi].push({ value: p.t, x: p.x, y: p.y });
+    for (const p of c.ellipse)
+      splitPts[ei].push({ value: p.t, x: p.x, y: p.y, isAngle: true });
+  };
   const dividesAtEnds = (s) => s.type === "line" || isRound(s);
   const roundMeetsRound = (ai, bi) => {
     for (const p of roundOnRound(
@@ -136,6 +156,17 @@ export function dividePieces(solidEntries, EPS) {
         lineMeetsEllipse(i, j);
       } else if (si.type === "ellipse" && sj.type === "line") {
         lineMeetsEllipse(j, i);
+      } else if (
+        si.type === "ellipse" &&
+        (sj.type === "ellipse" || isRound(sj))
+      ) {
+        ellipseMeets(i, j);
+      } else if (isRound(si) && sj.type === "ellipse") {
+        ellipseMeets(j, i);
+      } else if (si.type === "bezier" && sj.type === "ellipse") {
+        bezierMeetsEllipse(i, j);
+      } else if (si.type === "ellipse" && sj.type === "bezier") {
+        bezierMeetsEllipse(j, i);
       } else if (si.type === "line" && isRound(sj)) {
         lineMeetsRound(i, j);
       } else if (isRound(si) && sj.type === "line") {
