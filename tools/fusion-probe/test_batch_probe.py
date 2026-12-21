@@ -665,6 +665,55 @@ class BatchProbe(unittest.TestCase):
             [k for k in out if k.startswith("surfaceNormal")], out
         )
 
+    def test_the_probe_writes_where_a_path_texts_curve_starts_and_every_texts_letters(self):
+        probe = batch.load_probe()
+        ns = types.SimpleNamespace
+        # A circle's centre and radius don't say where Fusion starts it: a
+        # blind's rim suits, laid from the circle's leftmost point, came in
+        # 3 degrees from Fusion's.
+        rim = ns(
+            objectType="adsk::fusion::SketchCircle",
+            entityToken="rim",
+            geometry=ns(
+                evaluator=ns(
+                    getParameterExtents=lambda: (True, 0.0, 6.28),
+                    getPointAtParameter=lambda t: (True, Vec(-3, 0, 0)),
+                    getFirstDerivative=lambda t: (True, Vec(0, 3, 0)),
+                )
+            ),
+        )
+        stroke = ns(
+            objectType="adsk::core::Line3D",
+            evaluator=ns(getEndPoints=lambda: (True, Vec(1.0000004, 2, 0), Vec(3, 4, 0))),
+        )
+        text = lambda definition: ns(
+            objectType="adsk::fusion::SketchText",
+            entityToken="words",
+            definition=definition,
+            asCurves=lambda: [stroke],
+        )
+        out = probe.sketch_text(
+            text(
+                ns(
+                    objectType="adsk::fusion::FitOnPathTextDefintion",
+                    path=rim,
+                    isAbovePath=True,
+                )
+            )
+        )
+        self.assertEqual(
+            out["pathDefinition"].get("start"),
+            {"point": [-3, 0, 0], "tangent": [0, 3, 0]},
+            out,
+        )
+        self.assertEqual(out.get("outline"), [["Line3D", 1.0, 2, 3, 4]], out)
+        # A box text has no curve, and still writes its letters.
+        out = probe.sketch_text(
+            text(ns(objectType="adsk::fusion::MultiLineTextDefinition"))
+        )
+        self.assertNotIn("pathDefinition", out)
+        self.assertEqual(out.get("outline"), [["Line3D", 1.0, 2, 3, 4]], out)
+
     def test_the_probe_writes_the_faces_an_extrude_of_body_faces_made(self):
         probe = batch.load_probe()
         rolled = []

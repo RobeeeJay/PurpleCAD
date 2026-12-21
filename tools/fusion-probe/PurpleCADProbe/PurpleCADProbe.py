@@ -68,6 +68,13 @@ sits on it (above or below, its alignment and spacing).  The sketch's texts
 were reflected one level too shallow to show more than the definition's type,
 so the importer had no curve to lay them on: a medal's rim lettering was
 left out, and the medal came out 10.6% heavy without the cut of it.
+
+Version 15 writes where Fusion's own parametrisation of that curve starts and
+which way it runs, and every text's letters as Fusion draws them (the end
+points of the curves SketchText.asCurves gives).  A circle's centre and
+radius don't say where Fusion starts it, and laid from its leftmost point a
+blind's rim suits came in 3 degrees from Fusion's while a medal's matched;
+the letters themselves settle that, and which way text runs along a line.
 """
 import base64
 import json
@@ -77,7 +84,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 14
+VERSION = 15
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -451,9 +458,35 @@ def sketch_text(t):
             attempt(path, "path", lambda: ref(downcast(d.path)))
             for key in ("isAbovePath", "horizontalAlignment", "characterSpacing"):
                 attempt(path, key, lambda key=key: getattr(d, key))
+            attempt(path, "start", lambda: curve_start(downcast(d.path)))
             out["pathDefinition"] = path
     except Exception as e:
         out["pathDefinitionError"] = short_error(e)
+    attempt(out, "outline", lambda: text_outline(t))
+    return out
+
+
+def curve_start(c):
+    # Where the curve's parameter starts, and which way it runs from there.
+    ev = c.geometry.evaluator
+    ok, a, b = ev.getParameterExtents()
+    ok, p = ev.getPointAtParameter(a)
+    ok, v = ev.getFirstDerivative(a)
+    return {"point": arr(p), "tangent": arr(v)}
+
+
+MAX_OUTLINE = 5000
+
+
+def text_outline(t):
+    # Each curve of the letters as [kind, x0, y0, x1, y1]: enough to see where
+    # every letter stands, without the size of the curves themselves.
+    out = []
+    for c in t.asCurves():
+        if len(out) == MAX_OUTLINE:
+            break
+        ok, a, b = c.evaluator.getEndPoints()
+        out.append([kind_of(c)] + [round(x, 6) for x in arr(a)[:2] + arr(b)[:2]])
     return out
 
 
