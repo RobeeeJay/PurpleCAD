@@ -160,8 +160,8 @@ const SketchModifySection = () => {
       </button>
       <button
         className="toolbar-btn"
-        data-tooltip="Offset — parallel copy of the selected lines, linked by a distance constraint (hold Shift for the other side)"
-        aria-label="Offset — parallel copy of the selected lines, linked by a distance constraint (hold Shift for the other side)"
+        data-tooltip="Offset — parallel copy of the selected lines and curves, linked by a distance constraint; a closed outline grows (hold Shift to shrink it)"
+        aria-label="Offset — parallel copy of the selected lines and curves, linked by a distance constraint; a closed outline grows (hold Shift to shrink it)"
         disabled={selectedIndices.length === 0}
         onClick={handleOffset}
       >

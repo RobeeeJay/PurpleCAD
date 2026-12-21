@@ -12,6 +12,8 @@ vi.mock("../../store.js", () => ({
 
 import { createSketchSlice } from "../sketchSlice.js";
 import { buildChamferEdit } from "../../three/sketchGeometry.js";
+import { getShapePoint } from "../../three/sceneObjects.js";
+import { findClosedLoopsWithShapes } from "../../three/sceneObjects/closedLoops.js";
 
 const makeStore = (items) =>
   create((set) => ({
@@ -245,8 +247,9 @@ describe("offsetSketchGeometry + updateSketchOffsetDistance", () => {
           mm,
         );
 
-      // The offset side is each leg's own normal: +5mm moves the profile inward
-      // on a CW loop, outward on a CCW one — yet the fillet must stay attached.
+      // +5mm enlarges the closed profile whichever way it was drawn.  It used
+      // to take each leg's own normal, moving a CW loop inward and a CCW one
+      // outward; either way the fillet must stay attached.
       offsetAll("5");
       let item = store.getState().items.find((i) => i.id === 1);
       const off = item.constraints.find(
@@ -270,9 +273,9 @@ describe("offsetSketchGeometry + updateSketchOffsetDistance", () => {
         }
         return arc;
       };
-      // CW loop offsets inward here (radius shrinks to 1.5); CCW outward (2.5).
+      // Outward, so the fillet's radius grows to 2.5 on both loops.
       const arc1 = checkConnected(item);
-      expect(arc1.r).toBeCloseTo(cw ? 1.5 : 2.5, 2);
+      expect(arc1.r).toBeCloseTo(2.5, 2);
 
       // The distance edit (the real second step of the tool) must re-size the
       // fillet, not stall — bump to 8mm and re-check the radius and the joins.
@@ -281,7 +284,7 @@ describe("offsetSketchGeometry + updateSketchOffsetDistance", () => {
         .updateSketchOffsetDistance(1, off.offsetGroup, null, "8");
       item = store.getState().items.find((i) => i.id === 1);
       const arc2 = checkConnected(item);
-      expect(arc2.r).toBeCloseTo(cw ? 1.2 : 2.8, 2);
+      expect(arc2.r).toBeCloseTo(2.8, 2);
     });
   }
 
@@ -430,9 +433,11 @@ describe("offsetSketchGeometry + updateSketchOffsetDistance", () => {
 
     // 2mm inward shrinks the 0.354-long chamfer; 5mm outward grows it.  Each
     // stays a CLOSED loop with a sane chamfer — never the multi-unit wedge.
+    // A positive distance enlarges a closed outline now; on this CW square it
+    // used to shrink it, so the signs here were the other way round.
     for (const [d, lo, hi] of [
-      ["2", 0.05, 0.354],
-      ["-5", 0.354, 1],
+      ["-2", 0.05, 0.354],
+      ["5", 0.354, 1],
     ]) {
       const store = makeStore([
         {
@@ -452,7 +457,8 @@ describe("offsetSketchGeometry + updateSketchOffsetDistance", () => {
 
     // The two-step tool flow: a 5mm seed, then the distance editor.  Editing the
     // value must actually move the offset (it was getting pinned before) and stay
-    // a closed loop.  The top edge (copy 5) sits `d` below its 4.5 original.
+    // a closed loop.  The top edge (copy 5) sits `d` above its 4.5 original:
+    // outward, as a positive offset of a closed outline now always is.
     const store = makeStore([
       {
         id: 1,
@@ -467,8 +473,8 @@ describe("offsetSketchGeometry + updateSketchOffsetDistance", () => {
       .items.find((i) => i.id === 1)
       .constraints.find((c) => c.type === "offset");
     for (const [mm, expY] of [
-      ["1", 4.4],
-      ["3", 4.2],
+      ["1", 4.6],
+      ["3", 4.8],
     ]) {
       store.getState().updateSketchOffsetDistance(1, off.offsetGroup, null, mm);
       const item = store.getState().items.find((i) => i.id === 1);
@@ -512,5 +518,245 @@ describe("offsetSketchGeometry + updateSketchOffsetDistance", () => {
     );
     // Original bezier stays put.
     expect(item.shapes[0].p0.y).toBeCloseTo(0);
+  });
+});
+
+// An outline offsets as ONE outline: every side out (or in) by the distance,
+// each copy lengthened or shortened to meet its neighbours.  Each shape used
+// to take its side from its own direction, which says nothing about the
+// outline: drawn by hand, sides run every which way, and the copy came out as
+// the outline moved, half its sides out and half in, lengths unchanged.
+describe("offsetting a whole outline", () => {
+  const join = (a, pa, b, pb) => ({
+    type: "coincident",
+    shapeAIdx: a,
+    pointA: pa,
+    shapeBIdx: b,
+    pointB: pb,
+  });
+  const offsetAll = (shapes, constraints, mm) => {
+    const store = makeStore([{ id: 1, type: "sketch", shapes, constraints }]);
+    store.getState().offsetSketchGeometry(
+      1,
+      shapes.map((_, i) => i),
+      mm,
+    );
+    return store;
+  };
+  const sketchOf = (store) => store.getState().items.find((i) => i.id === 1);
+  const copies = (store, n) => sketchOf(store).shapes.slice(n);
+  // Every end of the copies meets an end of another copy.
+  const unjoined = (cs, keysOf) =>
+    cs.flatMap((s, i) =>
+      keysOf(s)
+        .map((k) => [k, getShapePoint(s, k)])
+        .filter(
+          ([, p]) =>
+            !cs.some(
+              (t, j) =>
+                j !== i &&
+                keysOf(t).some((k2) => {
+                  const q = getShapePoint(t, k2);
+                  return Math.hypot(p.x - q.x, p.y - q.y) < 1e-6;
+                }),
+            ),
+        )
+        .map(([k]) => `${i}.${k}`),
+    );
+  const ENDS = {
+    line: ["start", "end"],
+    arc: ["start", "end"],
+    bezier: ["p0", "p3"],
+  };
+  const endsOf = (s) => ENDS[s.type];
+
+  // A stepped outline, its sides drawn in no particular direction, one corner
+  // 2e-4 apart and held only by its coincident constraint (as a hand-drawn
+  // sketch's corners can be, beyond the 1e-4 at which ends meet by position).
+  const stepped = () => ({
+    shapes: [
+      L(0, 0, 6, 0),
+      L(6, 2, 6, 0),
+      L(3, 2, 6, 2),
+      L(3, 2, 3, 4),
+      L(0, 4, 3, 4),
+      L(0, 4, 0, 2e-4),
+    ],
+    constraints: [
+      join(0, "end", 1, "end"),
+      join(1, "start", 2, "end"),
+      join(2, "start", 3, "start"),
+      join(3, "end", 4, "end"),
+      join(4, "start", 5, "start"),
+      join(5, "end", 0, "start"),
+    ],
+  });
+
+  it.each([
+    ["5", [-0.5, 2.5, 4.5], [-0.5, 3.5, 6.5]],
+    ["-5", [0.5, 1.5, 3.5], [0.5, 2.5, 5.5]],
+  ])(
+    "offsets a stepped outline drawn every which way by %s mm, every side the same way",
+    (mm, ys, xs) => {
+      const { shapes, constraints } = stepped();
+      const store = offsetAll(shapes, constraints, mm);
+      const cs = copies(store, shapes.length);
+      const level = cs
+        .filter((s) => Math.abs(s.y1 - s.y2) < 1e-6)
+        .map((s) => +s.y1.toFixed(4))
+        .sort((a, b) => a - b);
+      const upright = cs
+        .filter((s) => Math.abs(s.x1 - s.x2) < 1e-6)
+        .map((s) => +s.x1.toFixed(4))
+        .sort((a, b) => a - b);
+      expect({ level, upright }).toEqual({ level: ys, upright: xs });
+      expect(unjoined(cs, endsOf), "copy ends meeting nothing").toEqual([]);
+      expect(findClosedLoopsWithShapes(cs).length).toBe(1);
+    },
+  );
+
+  it("offsets a slot of lines and arcs as one, and keeps it joined through a distance edit", () => {
+    // Bottom drawn right to left, top left to right; the arcs run
+    // counter-clockwise, as every arc does.
+    const shapes = [
+      L(4, 0, 0, 0),
+      L(0, 2, 4, 2),
+      {
+        type: "arc",
+        cx: 4,
+        cy: 1,
+        r: 1,
+        startAngle: -Math.PI / 2,
+        endAngle: Math.PI / 2,
+      },
+      {
+        type: "arc",
+        cx: 0,
+        cy: 1,
+        r: 1,
+        startAngle: Math.PI / 2,
+        endAngle: (3 * Math.PI) / 2,
+      },
+    ];
+    const constraints = [
+      join(0, "start", 2, "start"),
+      join(2, "end", 1, "end"),
+      join(1, "start", 3, "start"),
+      join(3, "end", 0, "end"),
+    ];
+    const store = offsetAll(shapes, constraints, "5");
+    const check = (grow) => {
+      const [bottom, top, right, left] = copies(store, 4);
+      expect(
+        [bottom.y1, bottom.y2, top.y1, top.y2].map((v) => +v.toFixed(4)),
+      ).toEqual([-grow, -grow, 2 + grow, 2 + grow]);
+      expect([right.r, left.r].map((v) => +v.toFixed(4))).toEqual([
+        1 + grow,
+        1 + grow,
+      ]);
+      expect(
+        unjoined(copies(store, 4), endsOf),
+        "copy ends meeting nothing",
+      ).toEqual([]);
+    };
+    check(0.5);
+    // The lines' copies are held at the arcs' ends, so they stay there when
+    // the distance changes rather than sliding along themselves.
+    const c = sketchOf(store).constraints.filter(
+      (k) => k.type === "coincident" && k.shapeAIdx >= 4,
+    );
+    expect(c.length).toBe(4);
+    const group = sketchOf(store).constraints.find(
+      (k) => k.type === "offset",
+    ).offsetGroup;
+    store.getState().updateSketchOffsetDistance(1, group, null, "10");
+    check(1);
+  });
+
+  it("offsets an outline with bezier ends outward, and keeps them outward through a distance edit", () => {
+    // A stadium with bezier ends tangent to its sides; the right end and the
+    // top run against the outline.
+    const shapes = [
+      L(0, 0, 4, 0),
+      {
+        type: "bezier",
+        p0: { x: 4, y: 2 },
+        p1: { x: 16 / 3, y: 2 },
+        p2: { x: 16 / 3, y: 0 },
+        p3: { x: 4, y: 0 },
+      },
+      L(0, 2, 4, 2),
+      {
+        type: "bezier",
+        p0: { x: 0, y: 2 },
+        p1: { x: -4 / 3, y: 2 },
+        p2: { x: -4 / 3, y: 0 },
+        p3: { x: 0, y: 0 },
+      },
+    ];
+    const constraints = [
+      join(0, "end", 1, "p3"),
+      join(1, "p0", 2, "end"),
+      join(2, "start", 3, "p0"),
+      join(3, "p3", 0, "start"),
+    ];
+    const store = offsetAll(shapes, constraints, "5");
+    const mid = (b) => (b.p0.x + 3 * b.p1.x + 3 * b.p2.x + b.p3.x) / 8;
+    const check = (grow) => {
+      const [bottom, right, top, left] = copies(store, 4);
+      expect(+bottom.y1.toFixed(4), "bottom").toBe(-grow);
+      expect(+top.y1.toFixed(4), "top").toBe(2 + grow);
+      // The ends' middles lie 1 out from the sides; offset, further out (by
+      // less than the distance: a bezier's offset moves its control points).
+      expect(mid(right), "right end's middle").toBeGreaterThan(5 + grow * 0.5);
+      expect(mid(left), "left end's middle").toBeLessThan(-1 - grow * 0.5);
+      expect(
+        unjoined(copies(store, 4), endsOf),
+        "copy ends meeting nothing",
+      ).toEqual([]);
+    };
+    check(0.5);
+    const group = sketchOf(store).constraints.find(
+      (k) => k.type === "offset",
+    ).offsetGroup;
+    store.getState().updateSketchOffsetDistance(1, group, null, "10");
+    check(1);
+  });
+
+  it("still joins an outline's straight corners where an arc meets it at a sharp corner", () => {
+    // Three sides of a box and an arch over it: the arch's copy keeps its
+    // angles, so it can't reach the side copies -- joining it would fail the
+    // solve, and leave the straight corners unjoined with it.
+    const r = Math.SQRT2 * 2;
+    const shapes = [
+      L(0, 0, 4, 0),
+      L(4, 0, 4, 2),
+      {
+        type: "arc",
+        cx: 2,
+        cy: 0,
+        r,
+        startAngle: Math.PI / 4,
+        endAngle: (3 * Math.PI) / 4,
+      },
+      L(0, 2, 0, 0),
+    ];
+    const constraints = [
+      join(0, "end", 1, "start"),
+      join(1, "end", 2, "start"),
+      join(2, "end", 3, "start"),
+      join(3, "end", 0, "start"),
+    ];
+    const store = offsetAll(shapes, constraints, "5");
+    const [bottom, right, arch, left] = copies(store, 4);
+    const gaps = [
+      Math.hypot(bottom.x1 - left.x2, bottom.y1 - left.y2),
+      Math.hypot(bottom.x2 - right.x1, bottom.y2 - right.y1),
+    ];
+    expect(Math.max(...gaps), `bottom corner gaps ${gaps}`).toBeLessThan(1e-6);
+    expect([bottom.y1, right.x1, left.x1].map((v) => +v.toFixed(4))).toEqual([
+      -0.5, 4.5, -0.5,
+    ]);
+    expect(arch.r).toBeCloseTo(r + 0.5, 6);
   });
 });
