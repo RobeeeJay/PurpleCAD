@@ -93,10 +93,13 @@ export const createSketchConstraintSlice = (set) => ({
         if (i === shapeIdx) return;
         for (const f of varFields(sh)) othersFixed.add(`${i}:${f}`);
       });
+      // A pinned try counts only when it solves the sketch exactly: levelling
+      // a line a hair off level between pinned neighbours came back "ok" with
+      // its corners 1.3e-4 open, and the outline had no region to extrude.
       let solved = null;
       for (const opts of [{ fixed: othersFixed }, undefined]) {
         const res = solveConstraints(inputShapes, constraints, opts);
-        if (res.ok) {
+        if (res.ok && (!opts || res.exact)) {
           solved = res.shapes;
           break;
         }
@@ -286,7 +289,8 @@ export const createSketchConstraintSlice = (set) => ({
           constraints,
           free ? { fixed: stagedFixed(free) } : undefined,
         );
-        if (res.ok) {
+        // As in applySketchHVConstraint: a pinned stage must solve exactly.
+        if (res.ok && (!free || res.exact)) {
           solved = res.shapes;
           break;
         }

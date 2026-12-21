@@ -519,6 +519,7 @@ export function solveConstraints(inputShapes, constraints, options = {}) {
   return {
     shapes: rederiveAllCorners(finalArr),
     ok: res.ok,
+    exact: res.exact,
     maxResidual: res.maxResidual,
   };
 }
@@ -534,8 +535,10 @@ const POLISH_TOL = 1e-7;
 //   fixed      - Set of "shapeIdx:field" coordinates to hold (e.g. a dragged point)
 //   reg        - weak regularization weight toward the start positions
 //   maxIter, successTol
-// Returns { shapes, ok, maxResidual }.  ok is false if it couldn't get every
-// constraint within successTol — the caller rejects the change in that case.
+// Returns { shapes, ok, exact, maxResidual }.  ok is false if it couldn't get
+// every constraint within successTol — the caller rejects the change in that
+// case.  exact says it got them within POLISH_TOL: a try that pins most of
+// the sketch is ok while the pins hold a constraint just short of true.
 function solveCore(inputShapes, constraints, options = {}) {
   const {
     variables = null,
@@ -555,7 +558,7 @@ function solveCore(inputShapes, constraints, options = {}) {
   const N = specs.length;
   const cs = (constraints || []).filter((c) => c.type !== undefined);
   if (N === 0 || cs.length === 0)
-    return { shapes: base, ok: true, maxResidual: 0 };
+    return { shapes: base, ok: true, exact: true, maxResidual: 0 };
 
   let x = specs.map(({ i, f }) => base[i][f]);
   const x0 = x.slice();
@@ -688,7 +691,12 @@ function solveCore(inputShapes, constraints, options = {}) {
   }
   const finalShapes = shapesAt(x);
   const maxResidual = realResidual(x);
-  return { shapes: finalShapes, ok: maxResidual < successTol, maxResidual };
+  return {
+    shapes: finalShapes,
+    ok: maxResidual < successTol,
+    exact: maxResidual <= POLISH_TOL,
+    maxResidual,
+  };
 }
 
 // Join two points with a coincident constraint by SOLVING the whole sketch.
