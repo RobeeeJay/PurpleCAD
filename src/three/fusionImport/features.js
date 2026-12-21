@@ -576,7 +576,7 @@ export function revolveStep(
 ) {
   const f = { ...entry.entity, ...entry.inputs };
   const name = entry.name;
-  let op = OPERATIONS[f.operation];
+  const op = OPERATIONS[f.operation];
   const skip = (why) => {
     report.push(`${name}: not imported yet, because ${why}`);
     return null;
@@ -646,15 +646,6 @@ export function revolveStep(
   const participants = Array.isArray(f.participantBodies)
     ? f.participantBodies.map((b) => b.name).filter(Boolean)
     : [];
-  // A join with nothing to join to makes its body, as in Fusion: the Drill
-  // Dust Catcher's first feature is a join.
-  if (
-    op === "join" &&
-    !participants.length &&
-    bodyNames.length === 1 &&
-    !bodies.has(bodyNames[0])
-  )
-    op = "new";
   const targets = participants.length ? participants : bodyNames;
   if (op !== "new") {
     const missing = targets.filter((b) => !bodies.has(b));

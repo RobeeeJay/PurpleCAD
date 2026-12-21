@@ -45,9 +45,8 @@ const angle = (deg) => ({
 // In cm, on the XY plane, Z up.  A unit square from x = -11 to -10 and an
 // axis line at x = -9.5 drawn DOWN the sketch, along -Y, as the Drill Dust
 // Catcher's Revolve2 is: turned right-handed about it, the square would go
-// to -Z.  The first revolve is a join with nothing to join, which makes the
-// body in Fusion.  The second turns a square at x = -4 a full turn about
-// the Y construction axis and joins it on.
+// to -Z.  The second turns a square at x = -4 a full turn about the Y
+// construction axis and joins it on.
 function revolveProbe(first = {}) {
   const axisLine = line(-9.5, -1.25, -9.5, -1.75);
   return {
@@ -71,7 +70,7 @@ function revolveProbe(first = {}) {
         name: "Revolve1",
         entityType: "adsk::fusion::RevolveFeature",
         entity: {
-          operation: 0,
+          operation: 3,
           isSolid: true,
           axis: {
             type: "adsk::fusion::SketchLine",
