@@ -346,6 +346,97 @@ function curveShapes(c, report, sketchName) {
         ],
       };
     }
+    case "SketchEllipticalArc": {
+      // As cubic beziers, the way splines come in, so it needs no shape of
+      // its own in a sketch: each piece spans at most an eighth of a turn of
+      // the ellipse's parameter, a few nanometres off it.  A bookmark's
+      // snowman wears a hat of them, and left out, the brim no longer
+      // divided the head.  Anticlockwise from start to end unless the point
+      // half way along says otherwise (probe version 13), as for an arc.
+      const [cx, cy] = c.center.xyz;
+      const [ax, ay] = c.majorAxis;
+      const rot = Math.atan2(ay, ax);
+      const [rx, ry] = [c.majorRadius, c.minorRadius];
+      const [cos, sin] = [Math.cos(rot), Math.sin(rot)];
+      const param = ([x, y]) => {
+        const [dx, dy] = [x - cx, y - cy];
+        return Math.atan2(
+          (-dx * sin + dy * cos) / ry,
+          (dx * cos + dy * sin) / rx,
+        );
+      };
+      const past = (t, from) => {
+        while (t <= from) t += 2 * Math.PI;
+        return t;
+      };
+      const s0 = param(c.start.xyz);
+      const clockwise =
+        c.mid && past(param(c.mid), s0) > past(param(c.end.xyz), s0);
+      const [from, to] = clockwise ? [c.end, c.start] : [c.start, c.end];
+      const t0 = param(from.xyz);
+      const t1 = past(param(to.xyz), t0);
+      const n = Math.max(1, Math.ceil((t1 - t0) / (Math.PI / 8) - 1e-9));
+      const step = (t1 - t0) / n;
+      const k = (4 / 3) * Math.tan(step / 4);
+      const at = (t) => [
+        cx + rx * Math.cos(t) * cos - ry * Math.sin(t) * sin,
+        cy + rx * Math.cos(t) * sin + ry * Math.sin(t) * cos,
+      ];
+      const along = (t) => [
+        -rx * Math.sin(t) * cos - ry * Math.cos(t) * sin,
+        -rx * Math.sin(t) * sin + ry * Math.cos(t) * cos,
+      ];
+      const cubics = [];
+      for (let j = 0; j < n; j++) {
+        const [ta, tb] = [t0 + j * step, t0 + (j + 1) * step];
+        const [a, b, da, db] = [at(ta), at(tb), along(ta), along(tb)];
+        cubics.push([
+          a,
+          [a[0] + k * da[0], a[1] + k * da[1]],
+          [b[0] - k * db[0], b[1] - k * db[1]],
+          b,
+        ]);
+      }
+      cubics[0][0] = from.xyz;
+      cubics.at(-1)[3] = to.xyz;
+      // Measured in the ellipse's own frame, where it is the unit circle:
+      // how far off it a piece strays there, times the larger radius, bounds
+      // how far it strays from the ellipse.
+      let deviation = 0;
+      for (const q of cubics)
+        for (let j = 1; j < 16; j++) {
+          const u = j / 16;
+          const w = [
+            (1 - u) ** 3,
+            3 * u * (1 - u) ** 2,
+            3 * u * u * (1 - u),
+            u ** 3,
+          ];
+          const x = w.reduce((s, wi, i) => s + wi * q[i][0], 0) - cx;
+          const y = w.reduce((s, wi, i) => s + wi * q[i][1], 0) - cy;
+          const off = Math.hypot(
+            (x * cos + y * sin) / rx,
+            (-x * sin + y * cos) / ry,
+          );
+          deviation = Math.max(deviation, Math.abs(off - 1) * Math.max(rx, ry));
+        }
+      return {
+        type: null,
+        deviation,
+        shapes: cubics.map((q) => ({
+          type: "bezier",
+          p0: { x: q[0][0], y: q[0][1] },
+          p1: { x: q[1][0], y: q[1][1] },
+          p2: { x: q[2][0], y: q[2][1] },
+          p3: { x: q[3][0], y: q[3][1] },
+          ...dashed,
+        })),
+        ends: [
+          { pt: from, offset: 0, key: "p0" },
+          { pt: to, offset: n - 1, key: "p3" },
+        ],
+      };
+    }
     case "SketchFittedSpline":
     case "SketchControlPointSpline":
     case "SketchFixedSpline": {

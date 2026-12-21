@@ -55,7 +55,8 @@ its occurrence's transform, so the importer needs the component to build the
 feature where Fusion shows it.  The component itself is still never walked
 (parentComponent is in SKIP); only its name is read.
 
-Version 13 writes the point half way along each sketch arc, in sketch space.
+Version 13 writes the point half way along each sketch arc and elliptical
+arc, in sketch space.
 Start, end and centre don't say which way round the arc goes, and the
 importer took them anticlockwise, which held until a Raspberry Pi case's
 copied logo had ten arcs that run clockwise: one is 9 degrees in Fusion and
@@ -411,6 +412,10 @@ def sketch_curve(c):
             if kind == "SketchEllipticalArc":
                 out["start"] = sketch_point(c.startSketchPoint)
                 out["end"] = sketch_point(c.endSketchPoint)
+                ev = c.geometry.evaluator
+                ok, a, b = ev.getParameterExtents()
+                ok, p = ev.getPointAtParameter((a + b) / 2)
+                out["mid"] = arr(p)
         elif kind == "SketchFittedSpline":
             pts = c.fitPoints
             out["fitPoints"] = [sketch_point(p) for p in each(pts)]

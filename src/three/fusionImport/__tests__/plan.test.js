@@ -1473,7 +1473,7 @@ describe("sketch arcs", () => {
     Math.sin((deg * Math.PI) / 180),
     0,
   ];
-  const arcProbe = (mid) => {
+  const arcProbe = (mid, curves = null) => {
     const probe = read("fusion-block-probe.json");
     probe.version = PROBE_VERSION;
     probe.userParameters = [];
@@ -1485,7 +1485,7 @@ describe("sketch arcs", () => {
           name: "Sketch1",
           transform: probe.timeline[0].entity.transform,
           points: [],
-          curves: [
+          curves: curves ?? [
             {
               type: "adsk::fusion::SketchArc",
               token: "arc",
@@ -1515,6 +1515,83 @@ describe("sketch arcs", () => {
     const [arc] = planFromProbe(probe).steps[0].shapes;
     return ((arc.endAngle - arc.startAngle) * 180) / Math.PI;
   };
+
+  // A bookmark's snowman wears a hat of elliptical arcs, and left out, its
+  // brim no longer divided the head: two of Fusion's profiles were one
+  // region here.  They come in as beziers, the way splines do.
+  describe("elliptical arcs", () => {
+    // Centre (1, 2), radii 2 and 1, the major axis turned 30 degrees.
+    const turn = Math.PI / 6;
+    const on = (deg) => {
+      const t = (deg * Math.PI) / 180;
+      const [x, y] = [2 * Math.cos(t), Math.sin(t)];
+      return [
+        1 + x * Math.cos(turn) - y * Math.sin(turn),
+        2 + x * Math.sin(turn) + y * Math.cos(turn),
+        0,
+      ];
+    };
+    const ellipticalArc = (mid) => ({
+      type: "adsk::fusion::SketchEllipticalArc",
+      token: "earc",
+      construction: false,
+      center: { token: "c", xyz: [1, 2, 0] },
+      majorRadius: 2,
+      minorRadius: 1,
+      majorAxis: [2 * Math.cos(turn), 2 * Math.sin(turn), 0],
+      start: { token: "s", xyz: on(10) },
+      end: { token: "e", xyz: on(100) },
+      ...(mid && { mid }),
+    });
+    const point = (b, u) => {
+      const w = [
+        (1 - u) ** 3,
+        3 * u * (1 - u) ** 2,
+        3 * u * u * (1 - u),
+        u ** 3,
+      ];
+      const ps = [b.p0, b.p1, b.p2, b.p3];
+      return [0, 1].map((k) =>
+        ps.reduce((s, p, i) => s + w[i] * (k ? p.y : p.x), 0),
+      );
+    };
+    // How far a point is off the ellipse, bounded in its own frame.
+    const off = ([x, y]) => {
+      const [dx, dy] = [x - 1, y - 2];
+      const u = (dx * Math.cos(turn) + dy * Math.sin(turn)) / 2;
+      const v = -dx * Math.sin(turn) + dy * Math.cos(turn);
+      return Math.abs(Math.hypot(u, v) - 1) * 2;
+    };
+    const plan = (mid) => planFromProbe(arcProbe(null, [ellipticalArc(mid)]));
+
+    it("comes in as beziers along the ellipse, anticlockwise from start to end", () => {
+      const p = plan(null);
+      const shapes = p.steps[0].shapes;
+      expect(shapes.map((s) => s.type)).toEqual(Array(4).fill("bezier"));
+      expect([shapes[0].p0.x, shapes[0].p0.y]).toEqual(on(10).slice(0, 2));
+      expect([shapes[3].p3.x, shapes[3].p3.y]).toEqual(on(100).slice(0, 2));
+      let worst = 0;
+      for (const b of shapes)
+        for (let j = 0; j <= 16; j++)
+          worst = Math.max(worst, off(point(b, j / 16)));
+      expect(worst, "furthest off the ellipse").toBeLessThan(1e-6);
+      const middle = point(shapes[2], 0);
+      expect(
+        Math.hypot(middle[0] - on(55)[0], middle[1] - on(55)[1]),
+      ).toBeLessThan(1e-12);
+      expect(p.report.join("\n")).not.toMatch(/left out/);
+    });
+
+    it("runs the other way round when its middle is there", () => {
+      const shapes = plan(on(235)).steps[0].shapes;
+      expect(shapes).toHaveLength(12);
+      expect([shapes[0].p0.x, shapes[0].p0.y]).toEqual(on(100).slice(0, 2));
+      const middle = point(shapes[6], 0);
+      expect(
+        Math.hypot(middle[0] - on(235)[0], middle[1] - on(235)[1]),
+      ).toBeLessThan(1e-12);
+    });
+  });
 
   it("runs an arc clockwise from start to end when its middle is that way round", () => {
     expect(sweep(arcProbe(at(129.5)))).toBeCloseTo(9, 9);
