@@ -9,6 +9,7 @@ import * as THREE from "three";
 import { useStore } from "../../store";
 import { projectOntoCurve, isOnCurveTarget } from "../sketchGeometry.js";
 import {
+  fieldValue,
   solveConstraints,
   solveJoinPoints,
   varFields,
@@ -234,7 +235,10 @@ export function createSketchConstraintHandlers(
   const changedShapes = (before, after) => {
     const changed = new Map();
     after.forEach((s, i) => {
-      if (varFields(s).some((f) => s[f] !== before[i][f])) changed.set(i, s);
+      if (
+        varFields(s).some((f) => fieldValue(s, f) !== fieldValue(before[i], f))
+      )
+        changed.set(i, s);
     });
     return changed;
   };

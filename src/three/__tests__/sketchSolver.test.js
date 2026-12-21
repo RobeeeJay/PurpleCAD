@@ -3,6 +3,7 @@ import {
   solveConstraints,
   fieldsForPoint,
   shapeHopDistance,
+  varFields,
 } from "../sketchSolver.js";
 import { buildChamferEdit } from "../sketchGeometry.js";
 import { findClosedLoopsWithShapes } from "../sceneObjects/closedLoops.js";
@@ -581,5 +582,101 @@ describe("bevel fillet survives a connected-line drag", () => {
     const { shapes: r, ok } = dimensionLeg(shapes, constraints, 0, 0.5);
     expect(ok).toBe(true);
     expect(sideLen(r[0])).toBeCloseTo(0.25, 3);
+  });
+});
+
+// A bezier used to have no solver variables: the solver held it where it was.
+// In a sketch of nothing but beziers (a spline, a Fusion import's chain of
+// them) there was then nothing to solve, and a dragged curve came away from
+// the one joined to it, the coincident ignored; with a line in the sketch, a
+// drag that needed the bezier to follow failed and froze.  The pins below are
+// the ones a drag sets (sketchDragLifecycle's solveDrag): every variable of a
+// shape moved whole, the dragged point's for a point.
+describe("dragging beziers keeps them joined", () => {
+  const B = (x0, y0, x3, y3) => ({
+    type: "bezier",
+    p0: { x: x0, y: y0 },
+    p1: { x: x0 + 2, y: y0 + 3 },
+    p2: { x: x3 - 2, y: y3 + 3 },
+    p3: { x: x3, y: y3 },
+  });
+  const pinShape = (idx, s) => new Set(varFields(s).map((f) => `${idx}:${f}`));
+  const pinPoint = (idx, s, key) =>
+    new Set(fieldsForPoint(s, key).map((f) => `${idx}:${f}`));
+
+  it("pulls the next bezier of a chain along when one is dragged whole", () => {
+    const next = B(10, 0, 20, 0);
+    const moved = { ...B(0, 0, 10, 0) };
+    for (const k of ["p0", "p1", "p2", "p3"])
+      moved[k] = { x: moved[k].x, y: moved[k].y + 4 };
+    const { shapes, ok } = solveConstraints(
+      [moved, next],
+      [coin(0, "p3", 1, "p0")],
+      { fixed: pinShape(0, moved) },
+    );
+    expect(ok).toBe(true);
+    // Pins are heavy weights, not locks: the dragged curve stays within a
+    // hair of where it was put.
+    for (const k of ["p0", "p1", "p2", "p3"]) {
+      expect(shapes[0][k].x, `dragged ${k}.x`).toBeCloseTo(moved[k].x, 6);
+      expect(shapes[0][k].y, `dragged ${k}.y`).toBeCloseTo(moved[k].y, 6);
+    }
+    const after = shapes[1];
+    expect(after.p0.x).toBeCloseTo(10, 6);
+    expect(after.p0.y, "the joined end followed").toBeCloseTo(4, 6);
+    // Its handle rides with its end, as dragging the end does; the far end
+    // and its handle stay.
+    expect(after.p1.x - after.p0.x).toBeCloseTo(next.p1.x - next.p0.x, 6);
+    expect(after.p1.y - after.p0.y).toBeCloseTo(next.p1.y - next.p0.y, 6);
+    for (const k of ["p2", "p3"]) {
+      expect(after[k].x, `far ${k}.x`).toBeCloseTo(next[k].x, 6);
+      expect(after[k].y, `far ${k}.y`).toBeCloseTo(next[k].y, 6);
+    }
+  });
+
+  it("pulls a bezier's end along with the end of a line dragged away from it", () => {
+    const bez = B(10, 0, 20, 0);
+    const line = { ...L(0, 0, 10, -5) };
+    const { shapes, ok, maxResidual } = solveConstraints(
+      [line, bez],
+      [coin(0, "end", 1, "p0")],
+      { fixed: pinPoint(0, line, "end") },
+    );
+    expect(ok, `residual ${maxResidual}`).toBe(true);
+    expect(shapes[0].x2).toBeCloseTo(10, 6);
+    expect(shapes[0].y2, "the line's end where it was dragged").toBeCloseTo(
+      -5,
+      6,
+    );
+    expect(shapes[1].p0.x).toBeCloseTo(10, 6);
+    expect(shapes[1].p0.y, "the bezier's end followed").toBeCloseTo(-5, 6);
+    expect(shapes[1].p3.x).toBeCloseTo(bez.p3.x, 6);
+    expect(shapes[1].p3.y).toBeCloseTo(bez.p3.y, 6);
+  });
+
+  // An imported spline is dozens of beziers with no constraint between its
+  // pieces.  Given variables, 300 of them made a 1200-variable dense solve of
+  // every drag (a joined chain of 100 already takes 4 s, as 100 lines do).
+  it("leaves out of the solve the beziers no constraint names, so a long spline costs nothing", () => {
+    const pieces = Array.from({ length: 300 }, (_, i) => B(i, 0, i + 1, 0));
+    const line = L(-1, -0.5, 0, -0.5);
+    const t = performance.now();
+    const { shapes, ok } = solveConstraints(
+      [line, ...pieces],
+      [coin(0, "end", 1, "p0")],
+      { fixed: pinShape(0, line) },
+    );
+    const ms = performance.now() - t;
+    expect(ok).toBe(true);
+    expect(shapes[1].p0.y, "the joined piece followed").toBeCloseTo(-0.5, 6);
+    expect(shapes[2], "an unjoined piece").toEqual(pieces[1]);
+    expect(ms, `solve took ${ms.toFixed(0)} ms`).toBeLessThan(1000);
+  });
+
+  it("pins only the dragged end of a bezier, not its handles", () => {
+    const bez = B(0, 0, 10, 0);
+    expect(fieldsForPoint(bez, "p0")).toEqual(["p0.x", "p0.y"]);
+    expect(fieldsForPoint(bez, "p3")).toEqual(["p3.x", "p3.y"]);
+    expect(fieldsForPoint(bez, "p1")).toEqual([]);
   });
 });

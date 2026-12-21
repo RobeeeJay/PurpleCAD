@@ -1725,6 +1725,18 @@ sources are picked) that reuses the creation UI.
   exactly 30 degrees. The dimension's residual now carries a hinge on each line's
   length (`MIN_ANGLED_LINE`). Check the geometry, not just `ok`, when a test
   expects a refusal.
+- **A bezier's solver variables are its two ends, named `p0.x`, `p0.y`,
+  `p3.x`, `p3.y`.** It used to have none. In a sketch of beziers alone the
+  solver then had nothing to solve and handed a drag back unchanged, so a
+  dragged curve came away from the one joined to it; with a line in the
+  sketch, a drag that needed a bezier to follow failed its solve and froze.
+  Each handle rides with its end, as dragging the end moves it. `varFields`
+  now names nested fields, so read one with `fieldValue`, never `shape[f]`
+  (that silently reads `undefined`). A bezier no constraint names gets no
+  variables: an imported spline is dozens of unjoined pieces, and 300 of them
+  as variables took one drag solve to 97 s. A joined chain still costs what
+  the same chain of lines does (4 s a move at 100; the dense solve is the
+  sketch's whole size).
 - **Selection highlights are scene objects, not part of the sketch group, and
   each kind has to be moved by name.** A click draws a single highlight; a
   shift-click then starts a multi-selection and clears the selected ELEMENT, and

@@ -8,7 +8,11 @@
 // shape positions survive reload + replay.
 
 import { applyDerivedShapes } from "../three/sketchDerived.js";
-import { solveConstraints, varFields } from "../three/sketchSolver.js";
+import {
+  fieldValue,
+  solveConstraints,
+  varFields,
+} from "../three/sketchSolver.js";
 import { evaluateFormula, variablesToMap } from "../utils/formulas.js";
 import { resizeCorner } from "../three/sketchGeometry.js";
 import { MM_PER_UNIT } from "../three/sceneObjects/dimensions.js";
@@ -19,7 +23,10 @@ const shapesDiffer = (a, b) => {
   if (!a || !b || a.length !== b.length) return true;
   for (let i = 0; i < a.length; i++) {
     for (const f of varFields(a[i])) {
-      if (Math.abs((a[i][f] ?? 0) - (b[i][f] ?? 0)) > 1e-6) return true;
+      if (
+        Math.abs((fieldValue(a[i], f) ?? 0) - (fieldValue(b[i], f) ?? 0)) > 1e-6
+      )
+        return true;
     }
   }
   return false;

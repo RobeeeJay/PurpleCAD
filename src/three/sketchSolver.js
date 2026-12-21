@@ -36,9 +36,37 @@ export function varFields(s) {
     case "point":
     case "cog": // its centre; the outline follows it
       return ["x", "y"];
+    case "bezier": // its ends; each handle rides with its end (withField)
+      return ["p0.x", "p0.y", "p3.x", "p3.y"];
     default:
-      return []; // bezier & unknowns: treated as fixed
+      return []; // unknowns: treated as fixed
   }
+}
+
+// A solver field's value.  A bezier's are its end points' coordinates.
+export function fieldValue(s, f) {
+  const dot = f.indexOf(".");
+  return dot < 0 ? s?.[f] : s?.[f.slice(0, dot)]?.[f.slice(dot + 1)];
+}
+
+// `s` with field `f` set to `v`, in place for a plain field.  A bezier's end
+// moves its handle with it, as dragging the end does (moveShapePoint), so a
+// curve pulled along by a joined shape keeps its tangent.
+function withField(s, f, v) {
+  const dot = f.indexOf(".");
+  if (dot < 0) {
+    s[f] = v;
+    return s;
+  }
+  const end = f.slice(0, dot);
+  const axis = f.slice(dot + 1);
+  const handle = end === "p0" ? "p1" : "p2";
+  const d = v - s[end][axis];
+  return {
+    ...s,
+    [end]: { ...s[end], [axis]: v },
+    [handle]: { ...s[handle], [axis]: s[handle][axis] + d },
+  };
 }
 
 // The variable fields backing a point key — used to pin (anchor) that point.
@@ -61,6 +89,8 @@ export function fieldsForPoint(shape, key) {
     return key === "center" ? ["cx", "cy"] : [];
   if (shape.type === "point") return ["x", "y"];
   if (shape.type === "cog") return key === "center" ? ["x", "y"] : [];
+  if (shape.type === "bezier")
+    return key === "p0" || key === "p3" ? [`${key}.x`, `${key}.y`] : [];
   return [];
 }
 
@@ -524,6 +554,21 @@ export function solveConstraints(inputShapes, constraints, options = {}) {
   };
 }
 
+// The shapes any constraint names.  A bezier no constraint names has nothing
+// to move it, and an imported spline is a chain of dozens with none between
+// its pieces: given no variables, they cost the dense solve nothing.  A name
+// missed here only holds that bezier still, as every bezier once was.
+function beziersNamed(constraints) {
+  const named = new Set();
+  for (const c of constraints || [])
+    for (const [k, v] of Object.entries(c)) {
+      if (Number.isInteger(v) && /Idx$/.test(k)) named.add(v);
+      else if (Array.isArray(v) && /Idxs$|^shapes[AB]$/.test(k))
+        for (const i of v) if (Number.isInteger(i)) named.add(i);
+    }
+  return named;
+}
+
 // How near solved a sketch is left when it can be: far inside the region
 // finder's 1e-4, and above where a converged solve already sits (about 1e-9),
 // so the polish below costs nothing then.
@@ -552,7 +597,9 @@ function solveCore(inputShapes, constraints, options = {}) {
   const base = inputShapes.map((s) => ({ ...s }));
   // Variable layout.
   const specs = [];
+  const named = beziersNamed(constraints);
   base.forEach((s, i) => {
+    if (s?.type === "bezier" && !named.has(i)) return;
     for (const f of varFields(s)) specs.push({ i, f });
   });
   const N = specs.length;
@@ -560,7 +607,7 @@ function solveCore(inputShapes, constraints, options = {}) {
   if (N === 0 || cs.length === 0)
     return { shapes: base, ok: true, exact: true, maxResidual: 0 };
 
-  let x = specs.map(({ i, f }) => base[i][f]);
+  let x = specs.map(({ i, f }) => fieldValue(base[i], f));
   const x0 = x.slice();
   const regW = Math.sqrt(reg);
   const fixedW = 1e4;
@@ -598,7 +645,7 @@ function solveCore(inputShapes, constraints, options = {}) {
   const shapesAt = (xv) => {
     const out = base.map((s) => ({ ...s }));
     specs.forEach(({ i, f }, j) => {
-      out[i][f] = xv[j];
+      out[i] = withField(out[i], f, xv[j]);
     });
     return out;
   };
@@ -751,7 +798,11 @@ export function solveJoinPoints(shapes, constraints, a, b, options = {}) {
   const changed = new Map();
   res.shapes.forEach((shape, i) => {
     const before = shapes[i];
-    if (varFields(shape).some((f) => shape[f] !== before[f]))
+    if (
+      varFields(shape).some(
+        (f) => fieldValue(shape, f) !== fieldValue(before, f),
+      )
+    )
       changed.set(i, shape);
   });
   return changed;
