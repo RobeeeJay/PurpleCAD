@@ -32,6 +32,17 @@ beforeAll(async () => {
   await ensureOcc();
 }, 60000);
 
+// A sample dump by file name, wherever in fusion-exports it is: the batch
+// probe files them by Fusion project, and a fixed path at the top silently
+// skipped these tests once they moved.
+function sampleDump(name) {
+  if (!fs.existsSync("fusion-exports")) return "";
+  const hit = fs
+    .readdirSync("fusion-exports", { recursive: true })
+    .find((f) => f.split("/").pop() === name);
+  return hit ? `fusion-exports/${hit}` : "";
+}
+
 // Signed volume and world bounding box of an item's mesh, in mm, in the
 // user's Z-up frame (internal x, -z, y); `then` moves each point after.
 function measure(item, then = (p) => p) {
@@ -3522,7 +3533,7 @@ describe("executeFusionPlan", () => {
   // The designs this was built for sit in fusion-exports/, which is ignored:
   // they are the owner's own models.  Where one is present, its rebuild is
   // checked against the volume and bounding box Fusion measured.
-  const stand = "fusion-exports/Box Set Vertical Stand v4-probe.json";
+  const stand = sampleDump("Box Set Vertical Stand v4-probe.json");
   it.skipIf(!fs.existsSync(stand))(
     "rebuilds the box set stand within 0.1% of Fusion's volume",
     async () => {
@@ -3560,7 +3571,7 @@ describe("executeFusionPlan", () => {
   // across every copy; before patterns were imported only the segment came
   // across.  Measured against what Fusion reported for its one
   // body, read from the dump.
-  const cookie = "fusion-exports/Cookie Cutter v4-probe.json";
+  const cookie = sampleDump("Cookie Cutter v4-probe.json");
   it.skipIf(!fs.existsSync(cookie))(
     "rebuilds the cookie cutter's pattern to Fusion's volume",
     async () => {
@@ -3606,7 +3617,7 @@ describe("executeFusionPlan", () => {
   // edge of a periodic face spanning more than a full turn; the fillet now
   // retries on a copy with its closed faces split.  Every step the importer
   // supports builds, to the end (the lettering needs a version 5 dump).
-  const medal = "fusion-exports/Batchelor Commodore Medal v5-probe.json";
+  const medal = sampleDump("Batchelor Commodore Medal v5-probe.json");
   it.skipIf(!fs.existsSync(medal))(
     "rebuilds the medal through all of its fillets",
     async () => {
