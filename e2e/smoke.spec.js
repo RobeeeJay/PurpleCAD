@@ -298,8 +298,9 @@ test("the settings dialog's inputs and buttons share one column", async ({}, tes
   await page.evaluate(() =>
     window.__store.getState().setSettingsDialogOpen(false),
   );
-  // 15 since Release projection's two On/Off settings joined the column.
-  expect(boxes.length, JSON.stringify(boxes.map((b) => b.what))).toBe(15);
+  // 16 since the scene inspector's Inspect button moved here from the
+  // Objects panel (15 after Release projection's two On/Off settings).
+  expect(boxes.length, JSON.stringify(boxes.map((b) => b.what))).toBe(16);
   const one = (k) => new Set(boxes.map((b) => b[k])).size;
   const at = JSON.stringify(boxes);
   expect(one("left"), `left edges ${at}`).toBe(1);

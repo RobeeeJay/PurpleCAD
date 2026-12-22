@@ -1,4 +1,4 @@
-// Scene inspector: the Objects-panel debug listing.  Beyond "it opens", the
+// Scene inspector: the debug listing opened from Settings.  Beyond "it opens", the
 // thing worth pinning is that it actually SURFACES a mis-bound constraint —
 // that's its whole reason for existing, and it's the same check the e2e
 // integrity helper relies on.
@@ -11,8 +11,12 @@ import fs from "node:fs";
 let app;
 let page;
 
-const openInspector = () =>
-  page.locator(tip(/^Scene inspector/)).click();
+// It lives in Settings, and Settings closes as it opens.
+const openInspector = async () => {
+  await page.locator(tip("Settings — field of view and snap")).click();
+  await page.getByRole("button", { name: "Inspect", exact: true }).click();
+  await expect(page.locator(".scene-inspector-dialog")).toBeVisible();
+};
 // The dialog closes via its × (no Escape handler — matches the other dialogs).
 const closeInspector = () =>
   page.locator(".scene-inspector-dialog .projects-close").click();
@@ -137,7 +141,7 @@ test.describe.serial("scene inspector", () => {
     await closeInspector();
   });
 
-  // Duplicate sits beside the inspector: a copy of the selected body, in the
+  // Duplicate sits in the Objects header: a copy of the selected body, in the
   // same place, as an object of its own with a Fusion-style "(1)" name.
   test("Duplicate copies the selected body in place, and needs a body selected", async () => {
     const duplicate = page.locator(tip(/^Duplicate/));
@@ -217,5 +221,80 @@ test.describe.serial("scene inspector", () => {
         return Math.max(...b.map((v, k) => Math.abs(v - expected[k])));
       })
       .toBeLessThan(1e-3);
+  });
+
+  // The Objects header's Delete takes the whole selection, objects and
+  // components, after asking; the rows have no delete buttons of their own.
+  test("Delete removes the selected objects and components after asking", async () => {
+    const del = page.locator(".tree-view-header").locator(tip(/^Delete/));
+    await page.evaluate(() => {
+      const s = window.__store.getState();
+      s.newDocument?.();
+      for (const [id, name] of [
+        [630, "Keep me"],
+        [631, "Remove me"],
+      ])
+        s.addItem(
+          {
+            id,
+            type: "cube",
+            name,
+            children: [],
+            parentId: null,
+            position: { x: id - 630, y: 1, z: 0 },
+            rotation: { x: 0, y: 0, z: 0 },
+            scale: { x: 1, y: 1, z: 1 },
+            dimensions: { width: 2, height: 2, depth: 2 },
+          },
+          "Added",
+        );
+      s.setSelection([]);
+    });
+    await page.locator(tip(/^New component/)).click();
+    await page.keyboard.press("Enter");
+    const folderId = await page.evaluate(
+      () => window.__store.getState().folders.at(-1).id,
+    );
+    await page.evaluate(
+      ([id]) => window.__store.getState().reparentItem(630, id),
+      [folderId],
+    );
+    await expect(del).toBeDisabled();
+    await expect(page.locator(".tree-view-content .delete-btn")).toHaveCount(0);
+
+    // A component is picked by its name, an object joins with Shift.
+    const tree = page.locator(".tree-view-content");
+    const folderName = await page.evaluate(
+      () => window.__store.getState().folders.at(-1).name,
+    );
+    await tree.getByText(folderName, { exact: true }).click();
+    await tree.getByText("Remove me", { exact: true }).click({
+      modifiers: ["Shift"],
+    });
+    await expect(del).toBeEnabled();
+
+    const confirm = page.locator(".tree-delete-confirm");
+    await del.click();
+    await expect(confirm).toContainText(
+      "Delete 1 object and 1 component? The component's parts stay.",
+    );
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(confirm).toBeHidden();
+    const left = () =>
+      page.evaluate(() => {
+        const s = window.__store.getState();
+        return {
+          items: s.items.map((i) => i.id).sort(),
+          folders: s.folders.map((f) => f.id),
+        };
+      });
+    expect((await left()).items).toEqual([630, 631]);
+
+    await del.click();
+    await confirm.getByRole("button", { name: "Delete" }).click();
+    await expect.poll(async () => (await left()).items).toEqual([630]);
+    expect((await left()).folders).not.toContain(folderId);
+    await expect(tree.getByText("Keep me", { exact: true })).toBeVisible();
+    await expect(del).toBeDisabled();
   });
 });

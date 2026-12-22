@@ -13,6 +13,7 @@ import { createUiViewSettingsSlice } from "./uiViewSettingsSlice.js";
 export const uiInitial = {
   selectedId: null,
   selectedIds: [],
+  selectedFolderIds: [],
   hoveredId: null,
 
   theme: getSystemTheme(),
@@ -324,12 +325,32 @@ export const createUiSlice = (set, get) => ({
 
   // Cancel every in-progress tool operation (used when a new tool is selected).
   selectItem: (id) =>
-    set({ selectedId: id, selectedIds: id != null ? [id] : [] }),
+    set({
+      selectedId: id,
+      selectedIds: id != null ? [id] : [],
+      selectedFolderIds: [],
+    }),
+
+  // Components are selected apart from objects: the tools and the viewport
+  // read selectedIds as item ids.  A plain click selects the component
+  // alone; with Shift it joins (or leaves) the selection.
+  selectFolder: (id) =>
+    set({ selectedId: null, selectedIds: [], selectedFolderIds: [id] }),
+  toggleFolderSelected: (id) =>
+    set((state) => ({
+      selectedFolderIds: state.selectedFolderIds.includes(id)
+        ? state.selectedFolderIds.filter((f) => f !== id)
+        : [...state.selectedFolderIds, id],
+    })),
 
   // Replace the whole selection with an explicit id list (used by tools that
   // restore a previously-captured pick set, e.g. the Mirror dialog).
   setSelection: (ids) =>
-    set({ selectedIds: [...ids], selectedId: ids[ids.length - 1] ?? null }),
+    set({
+      selectedIds: [...ids],
+      selectedId: ids[ids.length - 1] ?? null,
+      selectedFolderIds: [],
+    }),
 
   addToSelection: (id) =>
     set((state) => {

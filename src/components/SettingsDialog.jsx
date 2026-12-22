@@ -126,6 +126,7 @@ const SettingsDialog = () => {
   const setReleaseAdds = useStore((s) => s.setReleaseAdds);
   const resetSettings = useStore((s) => s.resetSettings);
   const setAboutDialogOpen = useStore((s) => s.setAboutDialogOpen);
+  const setSceneInspectorOpen = useStore((s) => s.setSceneInspectorOpen);
 
   if (!open) return null;
 
@@ -444,6 +445,28 @@ const SettingsDialog = () => {
               )}
             </div>
           )}
+
+          <div style={rowStyle}>
+            <span style={labelStyle}>
+              <span>Scene inspector</span>
+              <span style={{ fontSize: 10, opacity: 0.7 }}>
+                a detailed listing of every object, for debugging
+              </span>
+            </span>
+            {control(
+              <button
+                className="variables-btn"
+                // Settings closes first: the inspector is drawn beneath it.
+                onClick={() => {
+                  close();
+                  setSceneInspectorOpen(true);
+                }}
+                style={buttonStyle}
+              >
+                Inspect
+              </button>,
+            )}
+          </div>
 
           <div style={rowStyle}>
             <span style={labelStyle}>Reset all settings</span>

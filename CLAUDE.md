@@ -1794,7 +1794,11 @@ sources are picked) that reuses the creation UI.
   eye and Solo: the eye is a `hidden` flag on the folder, applied by
   `finalizeVisibility` (`hiddenByComponents`, `soloShows`), never written into
   the timeline's `hiddenIds` -- which also hold bodies a boolean consumed, so
-  showing a component that way would bring those back. Collision detection
+  showing a component that way would bring those back. A component is
+  SELECTED apart from objects (`selectedFolderIds`, beside `selectedIds`):
+  the tools and the viewport read `selectedIds` as item ids, and a folder id
+  there would reach every one of them. The Objects header's Delete reads
+  both (`deleteSelection`). Collision detection
   (`componentCollision.js`, three-mesh-bvh) counts only surfaces that CROSS:
   coplanar faces and faces meeting along a shared edge are contact, and pairs
   already crossing at rest (a pin in its hole) are ignored for that run. The
