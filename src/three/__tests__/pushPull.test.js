@@ -547,6 +547,53 @@ describe("an Offset Faces result is a solid later steps can build on", () => {
     expect(Math.abs(v - want), `volume ${v}, want ${want}`).toBeLessThan(1e-9);
   });
 
+  // A cut can leave a body in two lumps, which Fusion keeps as one body when
+  // it names neither apart (a tape dispenser's sliver).  BRepOffset refuses
+  // shells that aren't connected, so the lump holding the face is offset on
+  // its own and the other kept as it was.
+  it("offsets a face of one solid of a body made of two", () => {
+    // A cone's side, whose caps aren't square to it, so BRepOffset moves it.
+    const cone = () => addon.makeCone(0, 1, 0.5, 1);
+    const body = addon.booleanOp(
+      [cone(), addon.makeBox(10, 0, 0, 11, 1, 1)],
+      "union",
+    );
+    const n = Math.hypot(1, 0.5);
+    const side = {
+      faces: [
+        {
+          nx: 1 / n,
+          ny: 0.5 / n,
+          nz: 0,
+          cx: 0.75,
+          cy: 0.5,
+          cz: 0,
+          onFace: true,
+        },
+      ],
+    };
+    for (const d of [0.1, -0.05]) {
+      const moved = addon.pushPullFaces(body, side, d, true);
+      // The cone offset alone, and the box as it was.
+      const want =
+        addon.shapeVolume(addon.pushPullFaces(cone(), side, d, true)) + 1;
+      const v = addon.shapeVolume(moved);
+      expect(
+        Math.abs(v - want),
+        `by ${d}: volume ${v}, want ${want}`,
+      ).toBeLessThan(1e-9);
+      const box = addon.booleanOp(
+        [moved, addon.makeBox(5, -5, -5, 15, 5, 5)],
+        "intersection",
+      );
+      const bv = addon.shapeVolume(box);
+      expect(Math.abs(bv - 1), `by ${d}: the box's volume ${bv}`).toBeLessThan(
+        1e-9,
+      );
+      expect(takesBoolean(moved), `by ${d}: a boolean takes it`).toBe(true);
+    }
+  });
+
   // Pocket ceilings offset down flush with the bottom.  BRepOffset left this
   // plate's bottom in five faces, and on a Fusion import's base gave an
   // invalid solid.  Each ceiling's neighbours are square to it, so the offset

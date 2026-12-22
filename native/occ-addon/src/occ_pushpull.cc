@@ -628,6 +628,53 @@ static std::vector<TopoDS_Shape> FaceSweeps(
   return out;
 }
 
+// One solid's faces offset together by BRepOffset; throws with the reason.
+static TopoDS_Shape OffsetSolid(const TopoDS_Shape& shape,
+                                const std::vector<TopoDS_Face>& faces,
+                                double distance) {
+  BRepOffset_MakeOffset offset;
+  offset.Initialize(shape, 0.0, 1.0e-5, BRepOffset_Skin, false, false,
+                    GeomAbs_Intersection);
+  for (const auto& face : faces) offset.SetOffsetOnFace(face, distance);
+  offset.MakeOffsetShape(CancelRange());
+  if (!offset.IsDone() || offset.Shape().IsNull())
+    throw std::runtime_error("the faces could not be offset together");
+  TopoDS_Shape moved = offset.Shape();
+  // Skin offset of a solid hands back a solid inside a compound, or a
+  // shell; push/pull returns a solid like the prism path.
+  TopoDS_Shape solid;
+  for (TopExp_Explorer ex(moved, TopAbs_SOLID); ex.More(); ex.Next()) {
+    solid = ex.Current();
+    break;
+  }
+  // A body with a hole through it comes back as a closed SHELL and no
+  // solid.  Stored as it was, it drew and measured like a solid, and every
+  // boolean after it refused it (BOPAlgo_AlertBOPNotAllowed: a shell can't
+  // be fused with a solid), so the step after it failed instead.
+  if (solid.IsNull()) {
+    for (TopExp_Explorer ex(moved, TopAbs_SHELL); ex.More(); ex.Next()) {
+      if (!BRep_Tool::IsClosed(ex.Current())) continue;
+      BRepBuilderAPI_MakeSolid mk(TopoDS::Shell(ex.Current()));
+      if (!mk.IsDone()) continue;
+      TopoDS_Solid made = mk.Solid();
+      BRepLib::OrientClosedSolid(made);
+      solid = made;
+      break;
+    }
+  }
+  if (solid.IsNull())
+    throw std::runtime_error("the offset didn't close into a solid");
+  moved = solid;
+  // An invalid result looks fine drawn and breaks every boolean after
+  // it, which then reads as that later step failing.
+  if (!BRepCheck_Analyzer(moved).IsValid()) {
+    moved = WithTolerancesMended(moved);
+    if (moved.IsNull())
+      throw std::runtime_error("the offset came out as a broken solid");
+  }
+  return moved;
+}
+
 // pushPullFaces(id, subGeo, distance[, offset]) → newShapeId
 // Moves each selected planar face along its OUTWARD normal by `distance`
 // (signed: +pull grows the solid, -push shrinks it).  Each face is swept into
@@ -690,47 +737,29 @@ Val PushPullFaces(Js& js) {
       oneWay ? TopoDS_Shape() : RingMatchingOffset(shape, faces, distance);
   auto offsetTogether = [&]() -> Val {
     try {
-      BRepOffset_MakeOffset offset;
-      offset.Initialize(shape, 0.0, 1.0e-5, BRepOffset_Skin, false, false,
-                        GeomAbs_Intersection);
-      for (const auto& face : faces) offset.SetOffsetOnFace(face, distance);
-      offset.MakeOffsetShape(CancelRange());
-      if (!offset.IsDone() || offset.Shape().IsNull())
-        throw std::runtime_error("the faces could not be offset together");
-      TopoDS_Shape moved = offset.Shape();
-      // Skin offset of a solid hands back a solid inside a compound, or a
-      // shell; push/pull returns a solid like the prism path.
-      TopoDS_Shape solid;
-      for (TopExp_Explorer ex(moved, TopAbs_SOLID); ex.More(); ex.Next()) {
-        solid = ex.Current();
-        break;
+      // A body of several solids -- the lumps a cut left, which Fusion names
+      // apart -- can't be offset as one: BRepOffset refuses shells that
+      // aren't connected (BRepOffset_NotConnectedShell).  Each solid holding
+      // a picked face is offset on its own and the others are kept as they
+      // are, as MakeShell hollows each solid.
+      std::vector<TopoDS_Shape> solids;
+      for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next())
+        solids.push_back(ex.Current());
+      if (solids.size() < 2)
+        return js.makeNumber(
+            StoreShape(OffsetSolid(shape, faces, distance)));
+      BRep_Builder bb;
+      TopoDS_Compound out;
+      bb.MakeCompound(out);
+      for (const auto& solid : solids) {
+        TopTools_IndexedMapOfShape own;
+        TopExp::MapShapes(solid, TopAbs_FACE, own);
+        std::vector<TopoDS_Face> mine;
+        for (const auto& face : faces)
+          if (own.Contains(face)) mine.push_back(face);
+        bb.Add(out, mine.empty() ? solid : OffsetSolid(solid, mine, distance));
       }
-      // A body with a hole through it comes back as a closed SHELL and no
-      // solid.  Stored as it was, it drew and measured like a solid, and every
-      // boolean after it refused it (BOPAlgo_AlertBOPNotAllowed: a shell can't
-      // be fused with a solid), so the step after it failed instead.
-      if (solid.IsNull()) {
-        for (TopExp_Explorer ex(moved, TopAbs_SHELL); ex.More(); ex.Next()) {
-          if (!BRep_Tool::IsClosed(ex.Current())) continue;
-          BRepBuilderAPI_MakeSolid mk(TopoDS::Shell(ex.Current()));
-          if (!mk.IsDone()) continue;
-          TopoDS_Solid made = mk.Solid();
-          BRepLib::OrientClosedSolid(made);
-          solid = made;
-          break;
-        }
-      }
-      if (solid.IsNull())
-        throw std::runtime_error("the offset didn't close into a solid");
-      moved = solid;
-      // An invalid result looks fine drawn and breaks every boolean after
-      // it, which then reads as that later step failing.
-      if (!BRepCheck_Analyzer(moved).IsValid()) {
-        moved = WithTolerancesMended(moved);
-        if (moved.IsNull())
-          throw std::runtime_error("the offset came out as a broken solid");
-      }
-      return js.makeNumber(StoreShape(moved));
+      return js.makeNumber(StoreShape(out));
     } catch (const std::exception& e) {
       throw std::runtime_error(
           std::string("Push/pull failed — try a smaller distance (") +

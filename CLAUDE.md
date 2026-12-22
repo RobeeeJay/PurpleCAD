@@ -737,6 +737,12 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   thickness was refused as "too large" -- 0.2 mm on a 10 mm lid. `MakeShell`
   now hollows each solid on its own (`shell.test.js`). Any new op that hands a
   body to an OCC algorithm expecting a solid should unwrap it the same way.
+  Offset Faces had the same trap with TWO solids: a cut that splits a body
+  leaves both lumps in it when nothing names them apart (a Fusion tape
+  dispenser's sliver), and BRepOffset refuses shells that aren't connected
+  (`BRepOffset_NotConnectedShell`, reported as "could not be offset
+  together"). Each solid holding a picked face is offset on its own
+  (`OffsetSolid`) and the rest kept as they are.
 - **Offset Faces on a body with a hole through it came back a SHELL.**
   `BRepOffset_MakeOffset` (skin) returns a closed shell and no solid for such
   a body, and `PushPullFaces` stored whatever it got: it drew and measured
