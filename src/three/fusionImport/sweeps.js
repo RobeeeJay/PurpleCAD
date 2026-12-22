@@ -1,10 +1,15 @@
-// Lofts and revolves: bodies made from sketch regions by the tools that
-// aren't the extrude, each committed the way its tool commits one.  Split
+// Lofts, revolves and sweeps: bodies made from sketch regions by the tools
+// that aren't the extrude, each committed the way its tool commits one.  Split
 // out of execute.js.
 
 import { useStore } from "../../store";
 import { maxItemId } from "../../store/internals.js";
-import { loftItem, revolveItem, withCommitGuard } from "../occClient.js";
+import {
+  loftItem,
+  pipeItem,
+  revolveItem,
+  withCommitGuard,
+} from "../occClient.js";
 import { chamferResultTransform } from "../cameraControls/chamferCommit.js";
 import { activePrecision } from "../resolution.js";
 import { extrudeProfile } from "../../api/profiles.js";
@@ -176,6 +181,56 @@ export async function addRevolve(step, sketches, bodies, shown) {
     geometryData: result.geometryData,
     position,
     rotation: source.rotation,
+    scale: { x: 1, y: 1, z: 1 },
+  });
+  return finishBody(step, id, bodies);
+}
+
+// A sweep the way the Pipe tool commits one in place
+// (cameraControls/sweep.js#commitPipe): built in world, so its position is
+// its bounding box's centre and it has no rotation.
+export async function addSweep(step, sketches, bodies, shown) {
+  const store = useStore.getState();
+  const profileSource = sectionSource(
+    store.items.find((i) => i.id === sketches.get(step.sketch)),
+    step,
+    step.name,
+  );
+  const pathRef = {
+    sketchId: sketches.get(step.pathSketch),
+    shapeIdx: step.pathIdx,
+  };
+  const printPrecision = activePrecision();
+  const recipe = {
+    profileSource,
+    pathRef,
+    twistTurns: 0,
+    autoRotate: false,
+    inPlace: true,
+  };
+  const result = await withCommitGuard(() =>
+    pipeItem({
+      ...recipe,
+      allItems: useStore.getState().items,
+      printPrecision,
+    }),
+  );
+  if (!result) throw new Error(`${step.name}: the sweep produced nothing`);
+  const id = maxItemId(useStore.getState().history) + 1;
+  useStore.getState().addItem({
+    id,
+    name: shown(step.op === "new" ? step.bodyNames[0] : step.name),
+    type: "csg",
+    children: [],
+    regenerator: {
+      kind: "pipe",
+      ...recipe,
+      centerOffset: result.centerOffset,
+      regeneratedAt: printPrecision,
+    },
+    geometryData: result.geometryData,
+    position: result.position,
+    rotation: { x: 0, y: 0, z: 0 },
     scale: { x: 1, y: 1, z: 1 },
   });
   return finishBody(step, id, bodies);

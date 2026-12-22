@@ -888,6 +888,133 @@ describe("executeFusionPlan", () => {
     expect(volume, `volume ${volume} cm3`).toBeCloseTo(1.6, 6);
   }, 60000);
 
+  // Fusion's Sweep carries its profile along the path from where it is
+  // drawn, square to the path: a 0.6 square 1 beside a 5-long path up Z
+  // stays 1 beside it (x 0.7 to 1.3), 1.8 cm3.  PurpleCAD's Pipe tool,
+  // which moves a profile onto the path's start, does the same in place.
+  describe("sweeps", () => {
+    // The path's sketch on Fusion's XZ plane: its y runs up world Z.
+    const xz = [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+    const sketchEntry = (name, transform, curves) => ({
+      name,
+      entityType: "adsk::fusion::Sketch",
+      entity: { name, transform, curves, constraints: [], dimensions: [] },
+    });
+    const sweepProbe = (pathCurves, over = {}) => ({
+      format: "purplecad-fusion-probe",
+      version: 5,
+      userParameters: [],
+      timeline: [
+        sketchEntry(
+          "Profile",
+          [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+          [
+            line("0.7,-0.3", "1.3,-0.3"),
+            line("1.3,-0.3", "1.3,0.3"),
+            line("1.3,0.3", "0.7,0.3"),
+            line("0.7,0.3", "0.7,-0.3"),
+          ],
+        ),
+        sketchEntry("Path", xz, pathCurves),
+        {
+          name: "Sweep1",
+          entityType: "adsk::fusion::SweepFeature",
+          entity: {
+            operation: 3,
+            orientation: 1,
+            isSolid: true,
+            taperAngle: { value: 0 },
+            twistAngle: { value: 0 },
+            profile: {
+              items: [
+                {
+                  type: "adsk::fusion::Profile",
+                  sketch: "Profile",
+                  area: 0.36,
+                  centroid: [1, 0, 0],
+                },
+              ],
+            },
+            bodies: {
+              items: [{ type: "adsk::fusion::BRepBody", name: "Bar" }],
+            },
+            ...over,
+          },
+          inputs: {
+            distanceOne: { value: 1 },
+            path: {
+              count: 1,
+              items: [{ entity: { entityToken: pathCurves[0].token } }],
+            },
+          },
+        },
+      ],
+      bodies: [{ name: "Bar", volume: 1.8 }],
+    });
+
+    it("plans a sweep along a sketch's curves as a pipe in place", () => {
+      const plan = planFromProbe(sweepProbe([line("0,0", "0,5")]));
+      const step = plan.steps.find((s) => s.name === "Sweep1");
+      expect(step, plan.report.join("\n")).toMatchObject({
+        kind: "sweep",
+        op: "new",
+        sketch: "Profile",
+        pathSketch: "Path",
+        pathIdx: 0,
+      });
+    });
+
+    // The Pipe tool follows every curve joined end to end with the one it
+    // is given, so a path Fusion stops short of its sketch's next curve
+    // can't be swept the same; nor can one that only crosses the profile's
+    // plane partway, or a sweep that keeps its profile parallel.
+    it("leaves out a sweep the Pipe tool can't make the same", () => {
+      const skipped = (probe) => {
+        const plan = planFromProbe(probe);
+        expect(plan.steps.find((s) => s.name === "Sweep1")).toBeUndefined();
+        return plan.report.find((r) => r.startsWith("Sweep1:"));
+      };
+      expect(
+        skipped(sweepProbe([line("0,0", "0,5"), line("0,5", "2,5")])),
+      ).toBe(
+        "Sweep1: not imported yet, because its path runs on into other curves of its sketch, which PurpleCAD's sweep would follow too",
+      );
+      expect(skipped(sweepProbe([line("0,1", "0,5")]))).toBe(
+        "Sweep1: not imported yet, because neither end of its path is on its profile's plane",
+      );
+      expect(
+        skipped(sweepProbe([line("0,0", "0,5")], { orientation: 0 })),
+      ).toBe(
+        "Sweep1: not imported yet, because it keeps its profile parallel rather than square to the path",
+      );
+    });
+
+    it("builds the sweep with its profile where it is drawn", async () => {
+      useStore.getState().newDocument();
+      const plan = planFromProbe(sweepProbe([line("0,0", "0,5")]));
+      const result = await executeFusionPlan(plan);
+      expect(result.failed, result.notes.join("\n")).toEqual([]);
+      const items = useStore.getState().items;
+      const bar = items.find((i) => i.name === "Bar");
+      expect(bar.regenerator).toMatchObject({ kind: "pipe", inPlace: true });
+      const volume = Math.abs(
+        occAddon.shapeVolume(
+          buildItemShapeLocal(bar, items, activePrecision()),
+          1e-6,
+        ),
+      );
+      expect(volume, `volume ${volume} cm3`).toBeCloseTo(1.8, 6);
+      const p = bar.geometryData.positions;
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let i = 0; i < p.length; i += 3) {
+        lo = Math.min(lo, p[i] + bar.position.x);
+        hi = Math.max(hi, p[i] + bar.position.x);
+      }
+      expect([lo, hi].map((v) => +v.toFixed(5))).toEqual([0.7, 1.3]);
+    }, 60000);
+  });
+
   // A step that fails used to stop the whole import, so a fillet OCC refused
   // on one body lost every later step on every other body.  Now only what
   // the failed step writes is tainted: a later step reading it is skipped

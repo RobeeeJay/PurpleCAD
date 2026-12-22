@@ -49,7 +49,7 @@ export const facePick = (face, toScene) => ({
 });
 
 // adsk.fusion.FeatureOperations
-const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
+export const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
 
 // How far off its sketch's plane a Fusion point may sit and still be on it:
 // 0.1 um.  A PurpleCAD sketch is flat, and the planner leaves out curves
@@ -57,7 +57,7 @@ const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
 export const OFF_PLANE = 1e-5;
 // Off the height its sketch is drawn at: the plane, unless every curve of the
 // sketch lies at another one height (sketchPlan.js#sketchLevel).
-const offPlane = (profile, level = 0) =>
+export const offPlane = (profile, level = 0) =>
   Math.abs((profile.centroid?.[2] ?? 0) - level) > OFF_PLANE;
 
 // How far a flat face parallel to a sketch lies along the sketch's normal

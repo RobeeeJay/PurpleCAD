@@ -26,7 +26,9 @@ import { OFF_PLANE, kind } from "./features.js";
 // mirror constraint can keep it one.
 function sketchShapes(sketch, report) {
   const shapes = [];
-  const index = { points: new Map(), curves: new Map() };
+  // `pieces`: every curve's run of shapes, splines included, for a sweep's
+  // path to find its curves by.
+  const index = { points: new Map(), curves: new Map(), pieces: new Map() };
   const at = (pt, shapeIdx, key) => {
     if (!pt?.token) return;
     if (!index.points.has(pt.token)) index.points.set(pt.token, []);
@@ -69,6 +71,7 @@ function sketchShapes(sketch, report) {
     const own = copy ?? turned ?? built;
     deviation = Math.max(deviation, own.deviation);
     ranges[i] = { start: n, count: own.shapes.length };
+    if (c.token) index.pieces.set(c.token, ranges[i]);
     if (built.type)
       index.curves.set(c.token, { shapeIdx: n, type: built.type });
     if (copy) {
@@ -435,6 +438,7 @@ export function sketchStep(
   report,
   boxLines,
   curves,
+  pieces,
 ) {
   const sk = entry.entity;
   const { shapes, index, splineDeviationMm, ...copies } = sketchShapes(
@@ -442,6 +446,7 @@ export function sketchStep(
     report,
   );
   curves?.set(sk.name, index.curves);
+  pieces?.set(sk.name, index.pieces);
   const total = sk.constraints.length + sk.dimensions.length;
   const m = mapConstraints(sk, shapes, index, variables, copies);
   if (m.rejected)

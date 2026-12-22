@@ -16,6 +16,7 @@ import { worldToScene, canvasImage, placeCanvas } from "./placement.js";
 import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
 import { extrudeStep, kind, loftStep, revolveStep } from "./features.js";
+import { sweepStep } from "./sweepPlan.js";
 import { sketchLevel, sketchStep } from "./sketchPlan.js";
 import {
   bevelSteps,
@@ -77,6 +78,14 @@ export function stepIO(step) {
     case "revolve":
       return {
         reads: [...sketches([step.sketch]), ...bodies(targets)],
+        writes: bodies([...step.bodyNames, ...targets]),
+      };
+    case "sweep":
+      return {
+        reads: [
+          ...sketches([step.sketch, step.pathSketch]),
+          ...bodies(targets),
+        ],
         writes: bodies([...step.bodyNames, ...targets]),
       };
     case "loft":
@@ -252,6 +261,8 @@ export function planFromProbe(probe, { up } = {}) {
   const sketchLevels = new Map();
   // Each sketch's curves by token: which shape each became.
   const sketchCurves = new Map();
+  // And every curve's run of shapes, splines included (sweepPlan.js).
+  const sketchPieces = new Map();
   // The same in Fusion's world, for canvases to find the sketches on their
   // plane whatever component either is in.
   const sketchWorld = new Map();
@@ -299,6 +310,7 @@ export function planFromProbe(probe, { up } = {}) {
         report,
         boxLines,
         sketchCurves,
+        sketchPieces,
       );
       sketchTexts.set(step.name, step.texts);
       steps.push(Object.assign(step, tag));
@@ -318,6 +330,18 @@ export function planFromProbe(probe, { up } = {}) {
     else if (k === "RevolveFeature")
       planned = [
         revolveStep(entry, bodies, sketchTransforms, sketchLevels, report),
+      ];
+    else if (k === "SweepFeature")
+      planned = [
+        sweepStep(
+          entry,
+          bodies,
+          sketchTransforms,
+          sketchLevels,
+          sketchPieces,
+          steps,
+          report,
+        ),
       ];
     else if (k === "EmbossFeature")
       planned = [

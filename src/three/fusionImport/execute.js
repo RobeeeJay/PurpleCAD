@@ -32,7 +32,7 @@ import { polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
 import { extrudeProfile } from "../../api/profiles.js";
 import { waitForSettled } from "../../api/settle.js";
 import { duplicateBody, patternBody } from "../duplicateBody.js";
-import { addLoft, addRevolve } from "./sweeps.js";
+import { addLoft, addRevolve, addSweep } from "./sweeps.js";
 import { commitBoolean } from "../booleanCommit.js";
 import {
   isSliver,
@@ -683,8 +683,10 @@ export async function executeFusionPlan(plan) {
         else
           for (const n of step.bodyNames)
             if (!bodies.has(n)) tainted.set(`body:${n}`, step.name);
-      } else if (step.kind === "loft" || step.kind === "revolve") {
-        const add = step.kind === "loft" ? addLoft : addRevolve;
+      } else if (["loft", "revolve", "sweep"].includes(step.kind)) {
+        const add = { loft: addLoft, revolve: addRevolve, sweep: addSweep }[
+          step.kind
+        ];
         for (const id of await add(step, sketches, bodies, shown))
           built.push({ step: step.name, id });
       } else if (step.kind === "combine") {
