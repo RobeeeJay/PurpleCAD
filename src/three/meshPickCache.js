@@ -145,6 +145,34 @@ export function growFace(topology, seed, cosThr) {
   return out;
 }
 
+// The triangles connected to `seed` that face exactly its way: a flat face.
+// Compared with the SEED's normal, not each neighbour's, so a run of facets
+// turning a little at a time (a fine fillet) never joins.  0.1 degree leaves
+// room for the float32 noise in a sliver triangle's normal.
+export function growFlatFace(
+  topology,
+  seed,
+  cosThr = Math.cos((0.1 * Math.PI) / 180),
+) {
+  const { normals: n, nbrStart, nbr } = topology;
+  const [sx, sy, sz] = [n[3 * seed], n[3 * seed + 1], n[3 * seed + 2]];
+  const seen = new Uint8Array(topology.triCount);
+  const out = [seed];
+  seen[seed] = 1;
+  for (let head = 0; head < out.length; head++) {
+    const t = out[head];
+    for (let j = nbrStart[t]; j < nbrStart[t + 1]; j++) {
+      const q = nbr[j];
+      if (seen[q]) continue;
+      if (n[3 * q] * sx + n[3 * q + 1] * sy + n[3 * q + 2] * sz > cosThr) {
+        seen[q] = 1;
+        out.push(q);
+      }
+    }
+  }
+  return out;
+}
+
 const CELL = 1e-4;
 const cellKey = (x, y, z) =>
   `${Math.round(x / CELL)},${Math.round(y / CELL)},${Math.round(z / CELL)}`;

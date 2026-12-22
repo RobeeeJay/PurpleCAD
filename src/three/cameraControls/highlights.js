@@ -14,6 +14,7 @@ import { computeSegmentChain } from "../segmentChain.js";
 import {
   meshTopology,
   growFace,
+  growFlatFace,
   featureEdges,
   nearestSegment,
   nearestVertex,
@@ -100,7 +101,12 @@ export function createHighlightHelpers({
     return null;
   };
 
-  const applyFaceHighlight = (hit, color) => {
+  // `flat`: the pick takes only a flat face (extrude, its start and end, a
+  // sketch on a face), so grow across triangles facing exactly the hovered
+  // one's way.  The curve-detection growth follows any edge that bends less
+  // than its angle, and a fillet meets its flat faces tangentially: on a
+  // filleted box it lit the whole body but its bottom.
+  const applyFaceHighlight = (hit, color, { flat = false } = {}) => {
     const hitMesh = hit.object;
     const hitNormal = hit.face.normal;
     const itemData = itemsRef.current.find(
@@ -264,7 +270,10 @@ export function createHighlightHelpers({
       // larger bend than the setting) stops it.
       const maxAngle = selectionChainAngle(useStore.getState?.());
       const cosThr = Math.cos((Math.max(0, maxAngle) * Math.PI) / 180);
-      for (const t of growFace(topo, seedTri, cosThr)) {
+      const grown = flat
+        ? growFlatFace(topo, seedTri)
+        : growFace(topo, seedTri, cosThr);
+      for (const t of grown) {
         const [a, b, c] = triIdx(t);
         matchVerts.push(
           posAttr.getX(a),

@@ -136,7 +136,9 @@ export function createExtrudeFacePick({
     // will start from (or reach): the face-overlay highlight for a solid face,
     // a translucent fill for a sketch plane.
     if (picked.isFace)
-      applyFaceHighlight(picked.hit, EXTRUDE_FACE_HIGHLIGHT_ALT);
+      applyFaceHighlight(picked.hit, EXTRUDE_FACE_HIGHLIGHT_ALT, {
+        flat: true,
+      });
     else picked.hit.object.material.opacity = 0.3;
     renderer.domElement.style.cursor = "pointer";
   };

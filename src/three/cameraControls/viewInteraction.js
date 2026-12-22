@@ -255,7 +255,9 @@ export function createViewInteraction(
         clearFaceHighlight();
         planeHits[0].object.material.opacity = 0.45;
       } else if (intersects.length > 0) {
-        applyFaceHighlight(intersects[0], START_FACE_HIGHLIGHT);
+        applyFaceHighlight(intersects[0], START_FACE_HIGHLIGHT, {
+          flat: true,
+        });
       } else {
         clearFaceHighlight();
       }
