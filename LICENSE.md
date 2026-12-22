@@ -17,9 +17,16 @@ These terms cover everything in this repository except:
 - the third-party components listed in `THIRD_PARTY_LICENSES.md`, which remain
   under their own licenses.
 
+Additional permission: whatever the terms below say about commercial purposes,
+you may use PurpleCAD to design CAD models, drawings and other files, and what
+you make with it is yours. You may sell those files, make and sell the things
+they describe, and use them in commercial work. This permission does not let
+you sell PurpleCAD itself, or a product or service it is bundled with.
+
 In short, and not in place of the terms: you may use, study, change and share
-PurpleCAD for any noncommercial purpose. You may not sell it, sell a product
-or service it is bundled with, or use it for commercial work. Forks must take
+PurpleCAD for any noncommercial purpose. You may not sell it, or sell a
+product or service it is bundled with, but you may use it to create CAD models
+for commercial purposes. Forks must take
 a new name, logo and icons — toolbar icons included — and must keep the
 Required Notice lines above,
 which say where they came from.
