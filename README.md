@@ -170,8 +170,9 @@ electron/                       # Electron main process
 
 PurpleCAD is licensed under the
 [PolyForm Noncommercial License 1.0.0](LICENSE.md): you may use, change and
-share it for any noncommercial purpose, but not sell it, bundle it with
-something that is sold, or use it for commercial work. Versions published
+share it for any noncommercial purpose, but not sell it or bundle it with
+something that is sold. You may use it to create CAD models for commercial
+purposes. Versions published
 before this change were MIT-licensed, and copies of those keep that license.
 
 The PurpleCAD name, logo, application icons and toolbar icons are not covered

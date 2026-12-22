@@ -65,6 +65,19 @@ describe("parseMarkdown on the licence files", () => {
     expect(blocks.slice(0, 3).map((b) => plain(b.text))).toEqual(notices);
   });
 
+  // PolyForm Noncommercial alone forbids designing anything for sale, so the
+  // models people make are theirs only by this grant, above the PolyForm text.
+  it("grants commercial use of what is made with it, before the PolyForm text", () => {
+    const text = parseMarkdown(license).map((b) =>
+      b.text ? plain(b.text) : "",
+    );
+    const grant = text.findIndex((t) => t.startsWith("Additional permission:"));
+    const polyform = text.indexOf("PolyForm Noncommercial License 1.0.0");
+    expect(grant, text.slice(0, 8).join("\n")).toBeGreaterThan(2);
+    expect(grant).toBeLessThan(polyform);
+    expect(text[grant]).toContain("make and sell the things they describe");
+  });
+
   it("carries the whole PolyForm text: all of its sections", () => {
     const headings = parseMarkdown(license)
       .filter((b) => b.type === "heading")
