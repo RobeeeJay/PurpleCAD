@@ -16,6 +16,7 @@ import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
 import { buildItemShapeLocal } from "../../occOps.js";
+import { attachInputsAt } from "../../occClient.js";
 import { activePrecision } from "../../resolution.js";
 
 const dump = process.env.FUSION_DUMP;
@@ -142,9 +143,18 @@ it.skipIf(!dump)(
       let volume = null;
       let error;
       try {
+        // As every op in the app sees it: a union or cut's inputs as they
+        // were when it was built.  Read from the items as they are now, a
+        // combine measured its kept tool's later steps too -- a tape
+        // dispenser's Lower moved when a fillet on its Upper did.
+        const { item: placed } = attachInputsAt({
+          item,
+          allItems: items,
+          printPrecision: activePrecision(),
+        });
         volume = Math.abs(
           occAddon.shapeVolume(
-            buildItemShapeLocal(item, items, activePrecision()),
+            buildItemShapeLocal(placed, items, activePrecision()),
             1e-6,
           ),
         );
