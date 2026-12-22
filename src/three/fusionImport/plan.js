@@ -510,7 +510,14 @@ export function planFromProbe(probe, { up } = {}) {
       .filter((b) => b.volume > 0)
       .map((b) => [b.name, b.volume]),
   );
-  const components = planComponents(probe, toScene, bodies, builtIn, report);
+  const components = planComponents(
+    probe,
+    toScene,
+    bodies,
+    builtIn,
+    report,
+    finished,
+  );
   return {
     variables,
     steps: finished,

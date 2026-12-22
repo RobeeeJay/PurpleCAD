@@ -277,3 +277,85 @@ describe("Fusion construction axes", () => {
     expect(state().history.at(-1).hiddenIds).toContain(sketch.id);
   });
 });
+
+// A component's planes and axes go in its component, beside its bodies;
+// the root's stay at the top.
+describe("construction geometry in components", () => {
+  const face = (c, n) => ({
+    surface: "Plane",
+    centroid: c,
+    normal: n,
+    geometry: { surface: "Plane", origin: c, normal: n },
+  });
+  // A 2 x 2 x 2 box about the origin, made by a box primitive.
+  const faces = [0, 1, 2].flatMap((i) =>
+    [1, -1].map((s) => {
+      const n = [0, 0, 0];
+      n[i] = s;
+      return face(n, n);
+    }),
+  );
+  const inPart = { type: "adsk::fusion::Component", name: "Part" };
+  const inRoot = { type: "adsk::fusion::Component", name: "Root" };
+  const designProbe = () => {
+    const partPlane = planeEntry();
+    partPlane.entity.component = inPart;
+    const rootPlane = planeEntry();
+    rootPlane.name = rootPlane.entity.name = "Plane2";
+    rootPlane.entity.entityToken = "root-plane";
+    rootPlane.entity.component = inRoot;
+    const axis = {
+      name: "Axis1",
+      entityType: "adsk::fusion::ConstructionAxis",
+      entity: {
+        name: "Axis1",
+        component: inPart,
+        geometry: {
+          origin: { array: [0, 0, 0] },
+          direction: { array: [0, 0, 1] },
+        },
+      },
+    };
+    const box = {
+      name: "BoxPrimitive1",
+      entityType: "adsk::fusion::BoxFeature",
+      component: "Part",
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Block" }] },
+      },
+      primitive: { bodies: [{ name: "Block", faces, volume: 8 }] },
+    };
+    const p = probe(partPlane, rootPlane, axis, box);
+    p.occurrences = [{ name: "Part:1", component: "Part", transform: null }];
+    p.bodies = [
+      {
+        name: "Block",
+        component: "Part",
+        min: [-1, -1, -1],
+        max: [1, 1, 1],
+        volume: 8,
+      },
+    ];
+    return p;
+  };
+
+  it("puts a component's planes and axes in its component", async () => {
+    state().newDocument();
+    const plan = planFromProbe(designProbe());
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const { items, folders } = state();
+    const parentOf = (name) => {
+      const it = items.find((i) => i.name === name);
+      return folders.find((f) => f.id === it.parentId)?.name ?? null;
+    };
+    expect(
+      ["Block", "Plane1", "Axis1", "Plane2"].map((n) => [n, parentOf(n)]),
+    ).toEqual([
+      ["Block", "Part"],
+      ["Plane1", "Part"],
+      ["Axis1", "Part"],
+      ["Plane2", null],
+    ]);
+  });
+});

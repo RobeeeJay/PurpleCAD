@@ -543,7 +543,7 @@ function moveBody(id, elements) {
 // Fusion places it).  A component's later placings hold copies, made before
 // the first placing's bodies move.  A body is put in one component only: a
 // pattern's copies are one body here.
-async function placeComponents(components, bodies, notes) {
+async function placeComponents(components, bodies, notes, refId) {
   const store = () => useStore.getState();
   const taken = new Set();
   const first = new Map();
@@ -585,6 +585,10 @@ async function placeComponents(components, bodies, notes) {
     for (const [id, move] of g.placed) {
       if (move) moveBody(id, move);
       store().reparentItem(id, folder);
+    }
+    for (const ref of g.refs ?? []) {
+      const id = refId(ref);
+      if (id !== undefined) store().reparentItem(id, folder);
     }
     await waitForSettled();
     if (g.of)
@@ -872,7 +876,9 @@ export async function executeFusionPlan(plan) {
   }
   // Hidden at the end only, so a plane or axis shows at the steps that use it.
   for (const id of hiddenRefs) useStore.getState().toggleItemVisibility(id);
-  await placeComponents(plan.components ?? [], bodies, notes);
+  await placeComponents(plan.components ?? [], bodies, notes, (ref) =>
+    ref.plane !== undefined ? planes.get(ref.plane) : sketches.get(ref.sketch),
+  );
   // These are in the document and look finished, so the alert says they
   // aren't.
   const unfinished = [...tainted]

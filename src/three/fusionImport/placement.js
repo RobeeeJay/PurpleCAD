@@ -210,6 +210,7 @@ export function planeStep(entry, toScene, report) {
     kind: "plane",
     name: entry.name,
     token: e.entityToken,
+    refComponent: e.component?.name,
     ...frame,
     planeInputs: {
       base: {
@@ -304,5 +305,6 @@ export function axisStep(entry, toScene, bodies, report) {
     ],
     constraints: [],
     hideAtEnd: e.isLightBulbOn === false,
+    refComponent: e.component?.name,
   };
 }

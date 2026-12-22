@@ -40,7 +40,14 @@ export function builtFrames(steps, frames) {
   return builtIn;
 }
 
-export function planComponents(probe, toScene, planned, builtIn, report) {
+export function planComponents(
+  probe,
+  toScene,
+  planned,
+  builtIn,
+  report,
+  steps = [],
+) {
   const occurrences = probe.occurrences ?? [];
   const bodies = probe.bodies ?? [];
   // The importer knows a body by its name alone, so a name used in two
@@ -87,11 +94,23 @@ export function planComponents(probe, toScene, planned, builtIn, report) {
         ? scene.elements.slice()
         : null;
     });
+    // Its construction planes and axes, in its first placing only: they
+    // were placed in that placing's frame (plan.js), and a copy of a plane
+    // would host none of the sketches on it.
+    const first = !out.some((c) => c.component === o.component);
+    const refs = first
+      ? steps
+          .filter((s) => s.refComponent === o.component)
+          .map((s) =>
+            s.kind === "plane" ? { plane: s.token } : { sketch: s.name },
+          )
+      : [];
     out.push({
       name: uses.get(o.component) > 1 ? o.name : o.component,
       component: o.component,
       bodyNames,
       moves,
+      ...(refs.length ? { refs } : {}),
     });
   }
   return out;
