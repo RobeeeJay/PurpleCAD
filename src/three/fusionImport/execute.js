@@ -215,23 +215,34 @@ async function addExtrude(
   const textSketch = useStore
     .getState()
     .items.find((i) => i.id === texts?.sketchId);
-  const matched = step.faces
-    ? []
-    : step.profiles.map((p) => matchRegion(sketch, p, step.name));
+  // A step from a sketch has its profiles there, and may have faces too.
+  const matched = step.sketch
+    ? step.profiles.map((p) => matchRegion(sketch, p, step.name))
+    : [];
   const kept = matched.filter((r) => !isSliver(r));
   const regions = kept.length ? kept : matched;
   if (regions.length < matched.length)
     notes.push(
       `${step.name}: left out ${matched.length - regions.length} of its ${matched.length} profiles, slivers thinner than 0.1 um that hold no volume`,
     );
-  const profiles = step.faces
-    ? await faceProfiles(step, bodies, tainted)
-    : [
+  const fromSketch = step.sketch
+    ? [
         ...regions.map((r) => extrudeProfile(sketch, r)),
         ...textIdx.flatMap((i) =>
           textRegions(textSketch, i).map((r) => extrudeProfile(textSketch, r)),
         ),
-      ];
+      ]
+    : [];
+  const fromFaces = step.faces ? await faceProfiles(step, bodies, tainted) : [];
+  const profiles = [...fromSketch, ...fromFaces];
+  // A face picked with sketch profiles runs the profiles' way from their
+  // start, along or against its own outward normal (features.js).
+  const sideOf = (k) => step.faceSides?.[k - fromSketch.length];
+  const depthOf = (k) => {
+    if ((sideOf(k)?.sign ?? 1) > 0) return step.depth;
+    const n = Number(step.depth);
+    return Number.isFinite(n) ? String(-n) : `-(${step.depth})`;
+  };
   // Read after any face outlines: the store moves on while they're read.
   const store = useStore.getState();
   const isCut = step.op === "cut";
@@ -239,9 +250,9 @@ async function addExtrude(
     which.map((k, i) =>
       buildExtrudeDef(
         profiles[k],
-        step.depth,
+        depthOf(k),
         isCut,
-        step.startOffset,
+        sideOf(k)?.startOffset ?? step.startOffset,
         firstId + i,
       ),
     );

@@ -822,6 +822,72 @@ describe("executeFusionPlan", () => {
     expect(offset?.instruction.patches.regenerator.offset).toBe(true);
   }, 60000);
 
+  // Fusion extrudes a body's face picked with sketch profiles the profiles'
+  // way.  The plate's bottom, in the sketch's plane but facing down, goes 2
+  // mm down with the boss profile beside it: 2 x 1 x 0.5 cm, plus 2 x 1 x
+  // 0.2 under it and 1 x 1 x 0.2 beside, 1.6 cm3.  Run along its own normal
+  // by the profiles' -2 mm, the face would extrude up into the plate and
+  // join nothing (1.2 cm3).
+  it("extrudes a face picked with profiles the way the profiles go", async () => {
+    useStore.getState().newDocument();
+    const probe = plateProbe(
+      [
+        line("0,0", "2,0"),
+        line("2,0", "2,1"),
+        line("2,1", "0,1"),
+        line("0,1", "0,0"),
+        line("2,0", "3,0"),
+        line("3,0", "3,1"),
+        line("3,1", "2,1"),
+      ],
+      2,
+      [1, 0.5, 0],
+    );
+    probe.timeline.push({
+      name: "Extrude2",
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation: 0,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne: {
+          type: "adsk::fusion::DistanceExtentDefinition",
+          distance: { expression: "-2 mm", value: -0.2 },
+        },
+        taperAngleOne: { value: 0 },
+        startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+        profile: {
+          items: [
+            {
+              type: "adsk::fusion::Profile",
+              sketch: "Plate",
+              area: 1,
+              centroid: [2.5, 0.5, 0],
+            },
+            {
+              type: "adsk::fusion::BRepFace",
+              surface: "Plane",
+              area: 2,
+              point: [1, 0.5, 0],
+              normal: [0, 0, -1],
+            },
+          ],
+        },
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Plate" }] },
+        participantBodies: [{ type: "adsk::fusion::BRepBody", name: "Plate" }],
+      },
+    });
+    const plan = planFromProbe(probe);
+    const step = plan.steps.find((s) => s.name === "Extrude2");
+    expect(step?.faceSides, plan.report.join("\n")).toEqual([
+      { sign: -1, startOffset: 0 },
+    ]);
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const volume = plateVolume();
+    expect(volume, `volume ${volume} cm3`).toBeCloseTo(1.6, 6);
+  }, 60000);
+
   // A step that fails used to stop the whole import, so a fillet OCC refused
   // on one body lost every later step on every other body.  Now only what
   // the failed step writes is tainted: a later step reading it is skipped

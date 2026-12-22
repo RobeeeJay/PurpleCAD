@@ -2544,6 +2544,73 @@ describe("offsets and points on circles", () => {
     });
   });
 
+  // Fusion extrudes body faces picked along with sketch profiles the way the
+  // profiles go, from the same start: an EMC probe's three faces, in the
+  // sketch's plane but facing against its normal, made end faces 0.04 cm
+  // along the sketch's normal.  Each face therefore extrudes along or
+  // against its own outward normal, by the sign the two normals share.
+  it("extrudes faces picked with profiles the profiles' way", () => {
+    const probe = read("fusion-plate-probe.json");
+    const cut = probe.timeline.find((e) => e.name === "Extrude2");
+    const face = (z, normal) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      point: [1, 1, z],
+      normal,
+      area: 1,
+    });
+    cut.entity.profile.items.push(face(0, [0, 0, -1]), face(0, [0, 0, 1]));
+    const step = planFromProbe(probe).steps.find((s) => s.name === "Extrude2");
+    expect(step.profiles).toHaveLength(1);
+    expect(step.faces.map((f) => f.point)).toHaveLength(2);
+    expect(step.faceSides).toEqual([
+      { sign: -1, startOffset: 0 },
+      { sign: 1, startOffset: 0 },
+    ]);
+
+    // A face off the profiles' plane has no start Fusion's rule gives.
+    cut.entity.profile.items[1] = face(0.3, [0, 0, -1]);
+    const off = planFromProbe(probe);
+    expect(off.steps.find((s) => s.name === "Extrude2")).toBeUndefined();
+    expect(off.report).toContain(
+      "Extrude2: not imported yet, because a face it extrudes isn't on its profiles' plane",
+    );
+  });
+
+  // Fusion's API raises on some start faces however it is asked, but the
+  // faces an extrude made are in the dump: with every end face level, the
+  // start is the distance back from them (a Pi case's hexes, from the one
+  // end face at 2.18 cm and their -0.01 cm).
+  it("starts an extrude Fusion won't describe the distance back from its end faces", () => {
+    const probe = read("fusion-plate-probe.json");
+    const cut = probe.timeline.find((e) => e.name === "Extrude2");
+    cut.entity.startExtent = {
+      type: "adsk::fusion::FromEntityStartDefinition",
+      entity: { error: "InternalValidationError : dataRef" },
+    };
+    const end = (z) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      point: [1, 1, z],
+      normal: [0, 0, 1],
+    });
+    cut.made = { endFaces: { count: 1, items: [end(0.7)] } };
+    const plan = planFromProbe(probe);
+    const step = plan.steps.find((s) => s.name === "Extrude2");
+    expect(step.startOffset).toBeCloseTo(0.2, 12);
+    expect(plan.report).toContain(
+      "Extrude2: Fusion wouldn't say what it starts from, so it starts the distance back from the end faces it made",
+    );
+
+    // End faces at two heights say nothing about one start.
+    cut.made = { endFaces: { count: 2, items: [end(0.7), end(0.8)] } };
+    const uneven = planFromProbe(probe);
+    expect(uneven.steps.find((s) => s.name === "Extrude2")).toBeUndefined();
+    expect(uneven.report.join("\n")).toMatch(
+      /Extrude2: not imported yet, because Fusion wouldn't say what it starts from/,
+    );
+  });
+
   // Fusion's polygon keeps six lines a regular hexagon about a centre point.
   // The lines and their shared corners always came across; regularity did
   // not, so a new distance from the centre to one side moved that side alone

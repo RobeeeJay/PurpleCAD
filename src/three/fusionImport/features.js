@@ -111,7 +111,7 @@ function entityFace(entity, sketchTransform) {
 // plane; one from a vertex starts on the plane through it parallel to the
 // sketch.  Each is then PurpleCAD's startOffset.  Fusion's profile plane is
 // `level` above the sketch's.
-function startOffset(f, sketchTransform, level = 0) {
+function startOffset(f, sketchTransform, level = 0, made = null) {
   const start = f.startExtent;
   const k = kind(start?.type);
   if (!start || k === "ProfilePlaneStartDefinition") return { value: level };
@@ -125,15 +125,40 @@ function startOffset(f, sketchTransform, level = 0) {
       return at.reason ? at : { value: at.value + offset * at.facing };
     }
     // Fusion's API refuses to hand some of these back ("InternalValidation
-    // Error: dataRef"), however the probe asks, so the dump can't say.
-    if (entity?.error)
+    // Error: dataRef"), however the probe asks, so the dump can't say.  An
+    // extrude of body faces records the faces it made, though, and when its
+    // end faces are level and it runs a distance, the start is that far back
+    // from them (a Pi case's hexes: one end face at 2.18, -0.1 mm, from 2.19).
+    if (entity?.error) {
+      const back = startFromEnd(f, sketchTransform, made);
+      if (back != null) return { value: back, fromEnd: true };
       return {
         reason:
           "Fusion wouldn't say what it starts from (its API raised an error)",
       };
+    }
     if (entity) return { reason: `it starts from a ${kind(entity.type)}` };
   }
   return { reason: `it starts from a ${k}` };
+}
+
+// Where an extrude started, from the level end faces it made and the
+// distance it ran (scene units along the sketch's normal), else null.
+function startFromEnd(f, sketchTransform, made) {
+  const ends = made?.endFaces?.items ?? [];
+  if (
+    !ends.length ||
+    made.endFaces.count !== ends.length ||
+    kind(f.extentOne?.type) !== "DistanceExtentDefinition" ||
+    f.hasTwoExtents ||
+    f.symmetricExtent
+  )
+    return null;
+  const at = ends.map((x) => faceAlong(x, sketchTransform, "ends at"));
+  if (at.some((x) => x.reason)) return null;
+  const v = at[0].value;
+  if (at.some((x) => Math.abs(x.value - v) > OFF_PLANE)) return null;
+  return v - f.extentOne.distance.value;
 }
 
 // Where one side of an extrude ends, along its sketch's normal (scene units):
@@ -348,7 +373,7 @@ function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
   // The first face's plane, laid out as a sketch transform (its normal and
   // origin where startOffset and extrudeDepth read them).
   const plane = [0, 0, n[0], p[0], 0, 0, n[1], p[1], 0, 0, n[2], p[2]];
-  const start = startOffset(f, plane);
+  const start = startOffset(f, plane, 0, entry.made);
   if (start.reason) return skip(start.reason);
   let depth = extrudeDepth(f, plane, start.value);
   if (depth.reason) return skip(depth.reason);
@@ -459,8 +484,11 @@ export function extrudeStep(
   // below as a single `undefined` sketch, and the planner threw.)
   const profiles = all.filter((p) => kind(p.type) === "Profile");
   const textItems = all.filter((p) => kind(p.type) === "SketchText");
+  // Faces picked along with profiles: each is one more profile on the
+  // sketch's plane (checked below, once the sketch is known).
+  const faceItems = all.filter((p) => kind(p.type) === "BRepFace");
   const other = all.find(
-    (p) => !["Profile", "SketchText"].includes(kind(p.type)),
+    (p) => !["Profile", "SketchText", "BRepFace"].includes(kind(p.type)),
   );
   if (other)
     return skip(`it extrudes a ${kind(other.type)} rather than profiles`);
@@ -487,8 +515,29 @@ export function extrudeStep(
   if (!sketchTransforms.has(sketch))
     return skip(`its sketch ${sketch} wasn't imported`);
   const st = sketchTransforms.get(sketch);
-  const start = startOffset(f, st, level);
+  const start = startOffset(f, st, level, entry.made);
   if (start.reason) return skip(start.reason);
+  if (start.fromEnd)
+    report.push(
+      `${name}: Fusion wouldn't say what it starts from, so it starts the distance back from the end faces it made`,
+    );
+  // A face picked with the profiles runs the way they do, from the same
+  // start: Fusion's end faces sit where the sketch's normal takes them (an
+  // EMC probe's three faces at z 0, from a face at 0.22, end at 0.26).  So
+  // each must lie on the profiles' plane, square to the sketch; one whose
+  // outward normal looks against the sketch extrudes against it.
+  const faceSides = [];
+  for (const x of faceItems) {
+    const at = faceAlong(x, st, "extrudes");
+    if (at.reason) return skip(at.reason);
+    if (Math.abs(at.value - level) > OFF_PLANE)
+      return skip("a face it extrudes isn't on its profiles' plane");
+    faceSides.push({ sign: at.facing, level: at.value });
+  }
+  if (faceItems.length && op === "new" && bodyNamesOf(entry).length !== 1)
+    return skip(
+      `it makes ${bodyNamesOf(entry).length} bodies from profiles and faces`,
+    );
   const span = extrudeSpan(f, st, start.value);
   if (span.reason) return skip(span.reason);
   const bodyNames = items(entry.entity.bodies).map((b) => b.name);
@@ -535,8 +584,22 @@ export function extrudeStep(
     // A negative depth extrudes the other way in both programs.
     depth: span.formula,
     startOffset: span.start,
+    // Faces extruded with the profiles, each from its own plane (the
+    // profiles' plane) along its outward normal: `sign` -1 runs against it.
+    ...(faceItems.length
+      ? {
+          faces: faceItems.map((x) => facePick(x, toScene)),
+          faceSides: faceSides.map(({ sign, level: l }) => ({
+            sign,
+            // `|| 0`: a face level with the start would otherwise be -0.
+            startOffset: sign * (span.start - l) || 0,
+          })),
+        }
+      : null),
   };
 }
+
+const bodyNamesOf = (entry) => items(entry.entity.bodies).map((b) => b.name);
 
 // A loft as PurpleCAD's Loft tool makes one: between two closed regions on
 // two sketches.  Fusion lets a section be several adjacent profiles at once
