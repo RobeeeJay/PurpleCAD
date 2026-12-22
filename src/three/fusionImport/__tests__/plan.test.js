@@ -2611,6 +2611,66 @@ describe("offsets and points on circles", () => {
     );
   });
 
+  // From probe version 17 the dump also lists the faces an extrude made at
+  // its start, and at its end when it runs up to something.  Where Fusion's
+  // API won't say what that something is, those faces say where it was: the
+  // Pac-Man spindle starts at its start face, the light diffuser's bar ends
+  // at its end face.  (On the doorbell mount and the sock box, where both
+  // readings are there, the start faces and the end faces less the distance
+  // agree.)
+  it("starts or ends an extrude Fusion won't describe at the faces it made", () => {
+    const probe = read("fusion-plate-probe.json");
+    const cut = probe.timeline.find((e) => e.name === "Extrude2");
+    const unread = { error: "InternalValidationError : dataRef" };
+    const flat = (z, nz) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      point: [1, 1, z],
+      normal: [0, 0, nz],
+    });
+    cut.entity.startExtent = {
+      type: "adsk::fusion::FromEntityStartDefinition",
+      entity: unread,
+    };
+    cut.made = {
+      startFaces: { count: 1, items: [flat(0.3, -1)] },
+      endFaces: { count: 0, items: [] },
+    };
+    const started = planFromProbe(probe);
+    expect(
+      started.steps.find((s) => s.name === "Extrude2").startOffset,
+    ).toBeCloseTo(0.3, 12);
+    expect(started.report).toContain(
+      "Extrude2: Fusion wouldn't say what it starts from, so it starts at the start faces it made",
+    );
+
+    cut.entity.startExtent = {
+      type: "adsk::fusion::ProfilePlaneStartDefinition",
+    };
+    cut.entity.extentOne = {
+      type: "adsk::fusion::ToEntityExtentDefinition",
+      entity: unread,
+    };
+    cut.made = { endFaces: { count: 1, items: [flat(0.9, 1)] } };
+    const ended = planFromProbe(probe);
+    expect(ended.steps.find((s) => s.name === "Extrude2").depth).toBe("9");
+    expect(ended.report).toContain(
+      "Extrude2: Fusion wouldn't say what it runs up to, so it ends at the end faces it made, and its depth is fixed at 9 mm",
+    );
+
+    // Which side a two-sided extrude's end faces close isn't known.
+    cut.entity.hasTwoExtents = true;
+    cut.entity.extentTwo = {
+      type: "adsk::fusion::DistanceExtentDefinition",
+      distance: { value: 0.1, expression: "1 mm" },
+    };
+    const twoSided = planFromProbe(probe);
+    expect(twoSided.steps.find((s) => s.name === "Extrude2")).toBeUndefined();
+    expect(twoSided.report).toContain(
+      "Extrude2: not imported yet, because Fusion wouldn't say what it runs up to (its API raised an error)",
+    );
+  });
+
   // Fusion's polygon keeps six lines a regular hexagon about a centre point.
   // The lines and their shared corners always came across; regularity did
   // not, so a new distance from the centre to one side moved that side alone

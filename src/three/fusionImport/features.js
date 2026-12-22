@@ -130,6 +130,10 @@ function startOffset(f, sketchTransform, level = 0, made = null) {
     // end faces are level and it runs a distance, the start is that far back
     // from them (a Pi case's hexes: one end face at 2.18, -0.1 mm, from 2.19).
     if (entity?.error) {
+      // Probe version 17 writes the faces the extrude made at its start; a
+      // join's can be missing, merged into the body it joined.
+      const at = madeLevel(made?.startFaces, sketchTransform);
+      if (at != null) return { value: at, fromMade: true };
       const back = startFromEnd(f, sketchTransform, made);
       if (back != null) return { value: back, fromEnd: true };
       return {
@@ -142,23 +146,29 @@ function startOffset(f, sketchTransform, level = 0, made = null) {
   return { reason: `it starts from a ${k}` };
 }
 
+// Where a set of faces an extrude made lies along its sketch's normal (scene
+// units), when they are all there (the probe lists at most 25), flat,
+// parallel to the sketch and level with each other; else null.
+function madeLevel(faces, sketchTransform) {
+  const list = faces?.items ?? [];
+  if (!list.length || faces.count !== list.length) return null;
+  const at = list.map((x) => faceAlong(x, sketchTransform, "makes"));
+  if (at.some((x) => x.reason)) return null;
+  const v = at[0].value;
+  return at.every((x) => Math.abs(x.value - v) <= OFF_PLANE) ? v : null;
+}
+
 // Where an extrude started, from the level end faces it made and the
 // distance it ran (scene units along the sketch's normal), else null.
 function startFromEnd(f, sketchTransform, made) {
-  const ends = made?.endFaces?.items ?? [];
   if (
-    !ends.length ||
-    made.endFaces.count !== ends.length ||
     kind(f.extentOne?.type) !== "DistanceExtentDefinition" ||
     f.hasTwoExtents ||
     f.symmetricExtent
   )
     return null;
-  const at = ends.map((x) => faceAlong(x, sketchTransform, "ends at"));
-  if (at.some((x) => x.reason)) return null;
-  const v = at[0].value;
-  if (at.some((x) => Math.abs(x.value - v) > OFF_PLANE)) return null;
-  return v - f.extentOne.distance.value;
+  const end = madeLevel(made?.endFaces, sketchTransform);
+  return end == null ? null : end - f.extentOne.distance.value;
 }
 
 // Where one side of an extrude ends, along its sketch's normal (scene units):
@@ -166,7 +176,7 @@ function startFromEnd(f, sketchTransform, made) {
 // distance, or the plane of a face, construction plane or vertex it runs up
 // to, with the extent's offset the way the face looks (along the sketch for
 // a vertex, assumed: no dump checks it).
-function sideEnd(extent, sketchTransform, start, sign) {
+function sideEnd(extent, sketchTransform, start, sign, made = null) {
   const k = kind(extent?.type);
   if (k === "DistanceExtentDefinition")
     return { value: start + sign * extent.distance.value };
@@ -181,11 +191,17 @@ function sideEnd(extent, sketchTransform, start, sign) {
       toEntity: true,
     };
   }
-  if (extent?.entity?.error)
+  if (extent?.entity?.error) {
+    // The end faces it made say where it got to (probe version 17), the
+    // extent's offset included.  Only for one side: which side a two-sided
+    // extrude's end faces belong to isn't known.
+    const at = sign === 1 ? madeLevel(made?.endFaces, sketchTransform) : null;
+    if (at != null) return { value: at, toEntity: true, fromMade: true };
     return {
       reason:
         "Fusion wouldn't say what it runs up to (its API raised an error)",
     };
+  }
   if (extent?.entity)
     return { reason: `it runs up to a ${kind(extent.entity.type)}` };
   return { reason: `it extends to a ${k}, not a distance or a face` };
@@ -195,17 +211,20 @@ function sideEnd(extent, sketchTransform, start, sign) {
 // that runs up to a flat face parallel to its sketch is the distance from its
 // start to that face -- a number, fixed at the import: Fusion's follows the
 // face if the face later moves, PurpleCAD's stays put.
-function extrudeDepth(f, sketchTransform, start) {
+function extrudeDepth(f, sketchTransform, start, made = null) {
   const k = kind(f.extentOne?.type);
   if (k === "DistanceExtentDefinition") return length(f.extentOne.distance);
-  const end = sideEnd(f.extentOne, sketchTransform, start, 1);
+  const end = sideEnd(f.extentOne, sketchTransform, start, 1, made);
   if (end.reason) return end;
   const cm = end.value - start;
+  const fixed = `its depth is fixed at ${Number((cm * 10).toPrecision(6))} mm`;
+  if (end.fromMade)
+    return {
+      formula: mmText(cm),
+      note: `Fusion wouldn't say what it runs up to, so it ends at the end faces it made, and ${fixed}`,
+    };
   const noun = entityFace(f.extentOne.entity, sketchTransform)?.noun ?? "face";
-  return {
-    formula: mmText(cm),
-    note: `runs up to a ${noun}, so its depth is fixed at ${Number((cm * 10).toPrecision(6))} mm`,
-  };
+  return { formula: mmText(cm), note: `runs up to a ${noun}, so ${fixed}` };
 }
 
 const mmText = (cm) => String(Number((cm * 10).toPrecision(12)));
@@ -217,7 +236,7 @@ const mmText = (cm) => String(Number((cm * 10).toPrecision(12)));
 // half of it when that is the whole length.  PurpleCAD extrudes one way, so
 // either becomes one extrude from side two's end, a start that is a number,
 // fixed at the import.
-function extrudeSpan(f, sketchTransform, start) {
+function extrudeSpan(f, sketchTransform, start, made = null) {
   const fixed = (from, formulas, depth) => {
     const names = [...new Set(formulas.join(" ").match(/[A-Za-z_]\w*/g) ?? [])];
     return {
@@ -239,7 +258,7 @@ function extrudeSpan(f, sketchTransform, start) {
     );
   }
   if (!f.hasTwoExtents) {
-    const depth = extrudeDepth(f, sketchTransform, start);
+    const depth = extrudeDepth(f, sketchTransform, start, made);
     return depth.reason ? depth : { start, ...depth };
   }
   const sides = [f.extentOne, f.extentTwo];
@@ -375,7 +394,11 @@ function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
   const plane = [0, 0, n[0], p[0], 0, 0, n[1], p[1], 0, 0, n[2], p[2]];
   const start = startOffset(f, plane, 0, entry.made);
   if (start.reason) return skip(start.reason);
-  let depth = extrudeDepth(f, plane, start.value);
+  if (start.fromMade)
+    report.push(
+      `${name}: Fusion wouldn't say what it starts from, so it starts at the start faces it made`,
+    );
+  let depth = extrudeDepth(f, plane, start.value, entry.made);
   if (depth.reason) return skip(depth.reason);
   const bodyNames = items(entry.entity.bodies).map((b) => b.name);
   const participants = Array.isArray(f.participantBodies)
@@ -521,6 +544,10 @@ export function extrudeStep(
     report.push(
       `${name}: Fusion wouldn't say what it starts from, so it starts the distance back from the end faces it made`,
     );
+  if (start.fromMade)
+    report.push(
+      `${name}: Fusion wouldn't say what it starts from, so it starts at the start faces it made`,
+    );
   // A face picked with the profiles runs the way they do, from the same
   // start: Fusion's end faces sit where the sketch's normal takes them (an
   // EMC probe's three faces at z 0, from a face at 0.22, end at 0.26).  So
@@ -538,7 +565,7 @@ export function extrudeStep(
     return skip(
       `it makes ${bodyNamesOf(entry).length} bodies from profiles and faces`,
     );
-  const span = extrudeSpan(f, st, start.value);
+  const span = extrudeSpan(f, st, start.value, entry.made);
   if (span.reason) return skip(span.reason);
   const bodyNames = items(entry.entity.bodies).map((b) => b.name);
   // A join or cut works on bodies that exist already: the ones Fusion was
