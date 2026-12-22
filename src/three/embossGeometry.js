@@ -163,6 +163,38 @@ function buildConformMesh(loops, cyl, face, params, invScale = 1) {
   return { positions: out, indices };
 }
 
+// Where a point (u, v) of a developable wall's cross-section lies along its
+// sampled curve: the arc length of its nearest point on the curve, and the
+// segment that point is on as its two ends (closing a closed curve last to
+// first).  The NEAREST point, not the nearest sample: the curve is the wall's
+// live polygon, re-sampled at every Resolution, and snapping to a sample moved
+// the relief by up to half a sample's spacing from where it was put -- 5.6
+// degrees round a 10 mm drum at the default Resolution.
+export function developableAnchor(dev, fu, fv) {
+  const { curve, arc } = dev;
+  const total = arc[arc.length - 1] || 1;
+  const L = curve.length - 1;
+  const closeGap = Math.hypot(curve[0].u - curve[L].u, curve[0].v - curve[L].v);
+  const segments = curve
+    .slice(0, L)
+    .map((a, i) => [i, i + 1, arc[i], arc[i + 1]]);
+  if (closeGap < (total / Math.max(1, L)) * 3)
+    segments.push([L, 0, total, total + closeGap]);
+  let best = { d: Infinity, s: 0, a: 0, b: Math.min(1, L) };
+  for (const [ia, ib, sa, sb] of segments) {
+    const [a, b] = [curve[ia], curve[ib]];
+    const du = b.u - a.u,
+      dv = b.v - a.v;
+    const len2 = du * du + dv * dv;
+    const t = len2
+      ? Math.min(1, Math.max(0, ((fu - a.u) * du + (fv - a.v) * dv) / len2))
+      : 0;
+    const d = Math.hypot(fu - a.u - t * du, fv - a.v - t * dv);
+    if (d < best.d) best = { d, s: sa + t * (sb - sa), a: ia, b: ib };
+  }
+  return best;
+}
+
 // Wrap the centred loops onto a DEVELOPABLE extruded-curve wall — the body's wall
 // is a straight ruling (axis) over an arbitrary cross-section curve, so unroll
 // the actual curve: x → arc length along it, y → axial, depth → the curve's local
@@ -186,16 +218,7 @@ function buildDevelopableConformMesh(loops, dev, face, params, invScale = 1) {
     Number.isFinite(dev.aMin) && Number.isFinite(dev.aMax)
       ? (dev.aMin + dev.aMax) / 2
       : face.cx * A.x + face.cy * A.y + face.cz * A.z;
-  let sAnchor = 0,
-    bestD = Infinity;
-  for (let i = 0; i < curve.length; i++) {
-    const d = (curve[i].u - fu) ** 2 + (curve[i].v - fv) ** 2;
-    if (d < bestD) {
-      bestD = d;
-      sAnchor = arc[i];
-    }
-  }
-  // A ring wall's cross-section is a CLOSED loop, but the sampled curve doesn't
+  // A ring wall's cross-section is a CLOSED loop, but the sampled curve needn't
   // repeat its first point — detect closure by the small first↔last gap and wrap
   // the arc-length parameter around it.  Without this, text anchored near the
   // curve's seam (wherever the user happened to click) ran past the end and was
@@ -206,6 +229,7 @@ function buildDevelopableConformMesh(loops, dev, face, params, invScale = 1) {
   const avgStep = total / Math.max(1, L);
   const isClosed = closeGap < avgStep * 3;
   const period = isClosed ? total + closeGap : total;
+  const { s: sAnchor } = developableAnchor(dev, fu, fv);
   const sampleAt = (s) => {
     if (isClosed) {
       s = ((s % period) + period) % period;
