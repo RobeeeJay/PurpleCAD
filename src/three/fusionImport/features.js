@@ -83,6 +83,28 @@ function faceAlong(face, sketchTransform, what) {
   };
 }
 
+// A face, construction plane or vertex an extrude starts from or runs up to,
+// as the flat face faceAlong measures: a vertex stands for the plane through
+// it parallel to the sketch.  Undefined for anything else.
+function entityFace(entity, sketchTransform) {
+  const geometry = entity?.geometry;
+  return {
+    BRepFace: entity,
+    ConstructionPlane: geometry?.origin && {
+      noun: "plane",
+      surface: "Plane",
+      point: geometry.origin.array,
+      normal: geometry.normal.array,
+    },
+    BRepVertex: geometry?.array && {
+      noun: "vertex",
+      surface: "Plane",
+      point: geometry.array,
+      normal: [sketchTransform[2], sketchTransform[6], sketchTransform[10]],
+    },
+  }[kind(entity?.type)];
+}
+
 // Where an extrude starts, as a distance along its sketch's normal (scene
 // units), or null with a reason.  A start from a face is supported when the
 // face is flat and parallel to the sketch, and so is one from a construction
@@ -97,29 +119,51 @@ function startOffset(f, sketchTransform, level = 0) {
   if (k === "OffsetStartDefinition") return { value: level + offset };
   if (k === "FromEntityStartDefinition") {
     const entity = start.entity;
-    const plane = entity?.geometry;
-    const face = {
-      BRepFace: entity,
-      ConstructionPlane: plane?.origin && {
-        noun: "plane",
-        surface: "Plane",
-        point: plane.origin.array,
-        normal: plane.normal.array,
-      },
-      BRepVertex: plane?.array && {
-        surface: "Plane",
-        point: plane.array,
-        normal: [sketchTransform[2], sketchTransform[6], sketchTransform[10]],
-      },
-    }[kind(entity?.type)];
+    const face = entityFace(entity, sketchTransform);
     if (face) {
       const at = faceAlong(face, sketchTransform, "starts from");
       return at.reason ? at : { value: at.value + offset * at.facing };
     }
-    if (entity && !entity.error)
-      return { reason: `it starts from a ${kind(entity.type)}` };
+    // Fusion's API refuses to hand some of these back ("InternalValidation
+    // Error: dataRef"), however the probe asks, so the dump can't say.
+    if (entity?.error)
+      return {
+        reason:
+          "Fusion wouldn't say what it starts from (its API raised an error)",
+      };
+    if (entity) return { reason: `it starts from a ${kind(entity.type)}` };
   }
   return { reason: `it starts from a ${k}` };
+}
+
+// Where one side of an extrude ends, along its sketch's normal (scene units):
+// `sign` 1 for side one, which runs along the normal, -1 for side two.  A
+// distance, or the plane of a face, construction plane or vertex it runs up
+// to, with the extent's offset the way the face looks (along the sketch for
+// a vertex, assumed: no dump checks it).
+function sideEnd(extent, sketchTransform, start, sign) {
+  const k = kind(extent?.type);
+  if (k === "DistanceExtentDefinition")
+    return { value: start + sign * extent.distance.value };
+  const face =
+    k === "ToEntityExtentDefinition" &&
+    entityFace(extent.entity, sketchTransform);
+  if (face) {
+    const at = faceAlong(face, sketchTransform, "runs up to");
+    if (at.reason) return at;
+    return {
+      value: at.value + (extent.offset?.value ?? 0) * at.facing,
+      toEntity: true,
+    };
+  }
+  if (extent?.entity?.error)
+    return {
+      reason:
+        "Fusion wouldn't say what it runs up to (its API raised an error)",
+    };
+  if (extent?.entity)
+    return { reason: `it runs up to a ${kind(extent.entity.type)}` };
+  return { reason: `it extends to a ${k}, not a distance or a face` };
 }
 
 // An extrude's depth as a formula in mm, or a reason it can't be had.  One
@@ -129,20 +173,17 @@ function startOffset(f, sketchTransform, level = 0) {
 function extrudeDepth(f, sketchTransform, start) {
   const k = kind(f.extentOne?.type);
   if (k === "DistanceExtentDefinition") return length(f.extentOne.distance);
-  if (
-    k === "ToEntityExtentDefinition" &&
-    kind(f.extentOne.entity?.type) === "BRepFace"
-  ) {
-    const at = faceAlong(f.extentOne.entity, sketchTransform, "runs up to");
-    if (at.reason) return at;
-    const cm = at.value + (f.extentOne.offset?.value ?? 0) * at.facing - start;
-    return {
-      formula: String(Number((cm * 10).toPrecision(12))),
-      note: `runs up to a face, so its depth is fixed at ${Number((cm * 10).toPrecision(6))} mm`,
-    };
-  }
-  return { reason: `it extends to a ${k}, not a distance or a face` };
+  const end = sideEnd(f.extentOne, sketchTransform, start, 1);
+  if (end.reason) return end;
+  const cm = end.value - start;
+  const noun = entityFace(f.extentOne.entity, sketchTransform)?.noun ?? "face";
+  return {
+    formula: mmText(cm),
+    note: `runs up to a ${noun}, so its depth is fixed at ${Number((cm * 10).toPrecision(6))} mm`,
+  };
 }
+
+const mmText = (cm) => String(Number((cm * 10).toPrecision(12)));
 
 // Where an extrude runs along its sketch's normal: where it starts and its
 // depth from there.  Two sides run each way from Fusion's start, side one
@@ -178,10 +219,29 @@ function extrudeSpan(f, sketchTransform, start) {
   }
   const sides = [f.extentOne, f.extentTwo];
   const other = sides.find((e) => kind(e?.type) !== "DistanceExtentDefinition");
-  if (other)
+  if (other) {
+    // A side up to a face (or a plane or vertex): both ends are places along
+    // the normal, and the extrude spans them, a number fixed at the import.
+    const ends = sides.map((e, i) =>
+      sideEnd(e, sketchTransform, start, i ? -1 : 1),
+    );
+    const bad = ends.find((e) => e.reason);
+    if (bad)
+      return {
+        reason: bad.reason.startsWith("it extends to")
+          ? `a side of it extends to a ${kind(other?.type)}, not a distance`
+          : bad.reason.replace(/^it /, "a side of it "),
+      };
+    const [e1, e2] = ends.map((e) => e.value);
+    if ((e1 - start) * (e2 - start) > 0)
+      return { reason: "its two sides run the same way" };
+    const from = Math.min(e1, e2);
     return {
-      reason: `a side of it extends to a ${kind(other?.type)}, not a distance`,
+      start: from,
+      formula: mmText(Math.abs(e1 - e2)),
+      note: `runs both ways, up to a face on a side, so it spans ${Number((from * 10).toPrecision(6))} to ${Number((Math.max(e1, e2) * 10).toPrecision(6))} mm, fixed at the import`,
     };
+  }
   const [one, two] = sides.map((e) => length(e.distance));
   const [a, b] = sides.map((e) => e.distance.value);
   // Side two against the normal: a side one along it the same way would
@@ -426,9 +486,10 @@ export function extrudeStep(
   // In a Base Feature, or a timeline group an older probe didn't list.
   if (!sketchTransforms.has(sketch))
     return skip(`its sketch ${sketch} wasn't imported`);
-  const start = startOffset(f, sketchTransforms.get(sketch), level);
+  const st = sketchTransforms.get(sketch);
+  const start = startOffset(f, st, level);
   if (start.reason) return skip(start.reason);
-  const span = extrudeSpan(f, sketchTransforms.get(sketch), start.value);
+  const span = extrudeSpan(f, st, start.value);
   if (span.reason) return skip(span.reason);
   const bodyNames = items(entry.entity.bodies).map((b) => b.name);
   // A join or cut works on bodies that exist already: the ones Fusion was

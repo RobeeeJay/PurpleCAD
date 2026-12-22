@@ -2322,8 +2322,78 @@ describe("offsets and points on circles", () => {
     expect(report).toMatch(
       /Askew: not imported yet, because it starts from a plane that isn't parallel to its sketch/,
     );
+    // Fusion's API raises on some starts however it's asked; the report says
+    // so rather than naming the definition, which said nothing.
     expect(report).toMatch(
-      /Unread: not imported yet, because it starts from a FromEntityStartDefinition/,
+      /Unread: not imported yet, because Fusion wouldn't say what it starts from/,
+    );
+  });
+
+  // Up to a vertex or a construction plane is the same as starting from one:
+  // the plane through the vertex parallel to the sketch, or the plane itself.
+  it("runs an extrude up to a vertex or a construction plane", () => {
+    const probe = probeOf(
+      [circle("ball", { token: "c", xyz: [1, 1, 0] }, 0.4)],
+      [],
+      [],
+    );
+    const upTo = (name, entity, offset = 0) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation: 3,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne: {
+          type: "adsk::fusion::ToEntityExtentDefinition",
+          entity,
+          offset: { value: offset },
+        },
+        taperAngleOne: { value: 0 },
+        profile: {
+          items: [
+            {
+              type: "adsk::fusion::Profile",
+              sketch: "Sketch1",
+              centroid: [1, 1, 0],
+              area: 0.5,
+            },
+          ],
+        },
+        bodies: {
+          items: [{ type: "adsk::fusion::BRepBody", name: `${name} body` }],
+        },
+      },
+    });
+    probe.timeline.push(
+      upTo("Vertex", {
+        type: "adsk::fusion::BRepVertex",
+        geometry: { type: "adsk::core::Point3D", array: [5, -1, 0.75] },
+      }),
+      upTo(
+        "Plane",
+        {
+          type: "adsk::fusion::ConstructionPlane",
+          geometry: {
+            origin: { array: [0, 0, -0.4] },
+            normal: { array: [0, 0, -1] },
+          },
+        },
+        0.1,
+      ),
+      upTo("Body", { type: "adsk::fusion::BRepBody" }),
+    );
+    const plan = planFromProbe(probe);
+    const report = plan.report.join("\n");
+    const depth = (n) => plan.steps.find((s) => s.name === n)?.depth;
+    expect(depth("Vertex"), report).toBe("7.5");
+    // 0.4 below, then 0.1 further the way the plane looks.
+    expect(depth("Plane"), report).toBe("-5");
+    expect(report).toMatch(
+      /Vertex: runs up to a vertex, so its depth is fixed at 7.5 mm/,
+    );
+    expect(report).toMatch(
+      /Body: not imported yet, because it runs up to a BRepBody/,
     );
   });
 
@@ -2434,6 +2504,29 @@ describe("offsets and points on circles", () => {
       expect(report).toEqual([
         "Extrude1: runs both ways, so it starts at -3 mm, fixed at the import: a new T changes its length but not where it starts",
       ]);
+    });
+
+    // A side up to a face ends at the face's plane, and the extrude spans the
+    // two ends; the start is no longer where the sketch is.
+    it("spans a side up to a face and a side by distance", () => {
+      const face = (z, normal, offset = 0) => ({
+        type: "adsk::fusion::ToEntityExtentDefinition",
+        entity: {
+          type: "adsk::fusion::BRepFace",
+          surface: "Plane",
+          point: [0, 0, z],
+          normal,
+        },
+        offset: { value: offset },
+      });
+      const up = plan(twoSides(face(0.5, [0, 0, -1]), side("2 mm", 0.2)));
+      near(up.span, [-2, 5]);
+      // Both sides to faces, one offset 0.1 cm the way its face looks.
+      const both = plan(
+        twoSides(face(0.3, [0, 0, 1], 0.1), face(-0.6, [0, 0, -1])),
+      );
+      near(both.span, [-6, 4]);
+      expect(up.report[0]).toMatch(/spans -2 to 5 mm, fixed at the import/);
     });
 
     it("skips sides that run the same way, or to a face", () => {
