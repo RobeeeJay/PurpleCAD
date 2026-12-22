@@ -1,0 +1,188 @@
+/* PurpleCAD site. Colours follow the app's lavender viewport and purple bodies. */
+:root {
+  --bg: #f5f3fd;
+  --surface: #ffffff;
+  --ink: #1e1a33;
+  --muted: #5b5676;
+  --rule: #e2def4;
+  --accent: #5a49d4;
+  --accent-ink: #ffffff;
+  --tile: #f3f1fe;
+  --dim: #a8841f;
+  --shadow: 0 1px 2px rgb(40 30 90 / 0.06), 0 12px 32px rgb(40 30 90 / 0.1);
+  --display: "Bricolage Grotesque", "Avenir Next", "Segoe UI", sans-serif;
+  --body: "Instrument Sans", "Helvetica Neue", "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14121d;
+    --surface: #1d1a2a;
+    --ink: #ebe8fa;
+    --muted: #a7a2c3;
+    --rule: #2e2a42;
+    --accent: #a596ff;
+    --accent-ink: #14121d;
+    --tile: #f3f1fe;
+    --dim: #d6b04a;
+    --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 12px 32px rgb(0 0 0 / 0.35);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #14121d;
+  --surface: #1d1a2a;
+  --ink: #ebe8fa;
+  --muted: #a7a2c3;
+  --rule: #2e2a42;
+  --accent: #a596ff;
+  --accent-ink: #14121d;
+  --tile: #f3f1fe;
+  --dim: #d6b04a;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 12px 32px rgb(0 0 0 / 0.35);
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  margin: 0;
+  padding: 0 20px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 17px/1.6 var(--body);
+  -webkit-font-smoothing: antialiased;
+}
+img { max-width: 100%; height: auto; display: block; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+code { font: 0.86em var(--mono); background: var(--rule); padding: 0.1em 0.35em; border-radius: 4px; }
+h1, h2, h3 { font-family: var(--display); line-height: 1.15; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.3rem, 5vw, 3.6rem); font-weight: 800; letter-spacing: -0.02em; }
+h2 { font-size: clamp(1.7rem, 3vw, 2.2rem); font-weight: 800; letter-spacing: -0.01em; }
+h3 { font-size: 1.2rem; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+
+.top, main, footer { max-width: 1180px; margin: 0 auto; }
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-block: 18px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: 800 1.25rem var(--display);
+  color: var(--ink);
+  text-decoration: none;
+}
+.top nav { display: flex; gap: 22px; flex-wrap: wrap; }
+.top nav a { color: var(--muted); text-decoration: none; font-weight: 600; }
+.top nav a:hover { color: var(--accent); }
+
+main { display: flex; flex-direction: column; gap: 88px; padding-block: 24px 64px; }
+
+/* A section heading with a dimension line under it, as a sketch would draw it. */
+h2::after {
+  content: "";
+  display: block;
+  width: 72px;
+  height: 9px;
+  margin-top: 12px;
+  background:
+    linear-gradient(var(--dim), var(--dim)) left center / 100% 1.5px no-repeat,
+    linear-gradient(var(--dim), var(--dim)) left center / 1.5px 100% no-repeat,
+    linear-gradient(var(--dim), var(--dim)) right center / 1.5px 100% no-repeat;
+}
+
+.hero { display: grid; gap: 40px; }
+.hero-text { display: flex; flex-direction: column; gap: 18px; }
+.lede { font-size: 1.15rem; }
+.actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+.button {
+  display: inline-block;
+  padding: 12px 20px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  text-decoration: none;
+  border: 1.5px solid var(--accent);
+}
+.button:hover { filter: brightness(1.08); }
+.button.ghost { background: transparent; color: var(--accent); }
+
+.window { margin: 0; display: flex; flex-direction: column; gap: 10px; }
+.window img {
+  border-radius: 10px;
+  border: 1px solid var(--rule);
+  box-shadow: var(--shadow);
+  background: var(--surface);
+}
+figcaption { color: var(--muted); font-size: 0.93rem; max-width: 80ch; }
+.dim { font-family: var(--mono); color: var(--dim); font-weight: 500; }
+
+.beta {
+  margin-top: -48px;
+  max-width: none;
+  padding: 14px 18px;
+  border-left: 3px solid var(--dim);
+  background: var(--surface);
+  border-radius: 0 8px 8px 0;
+  color: var(--muted);
+}
+.beta strong { color: var(--ink); }
+
+.features { display: flex; flex-direction: column; gap: 32px; }
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 32px 44px;
+}
+.feature-grid article { display: flex; flex-direction: column; gap: 8px; }
+.feature-grid p { color: var(--muted); }
+
+.shots { display: flex; flex-direction: column; gap: 40px; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 32px; }
+
+.gallery { display: flex; flex-direction: column; gap: 24px; }
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 8px;
+}
+.tiles figure { margin: 0; display: flex; flex-direction: column; gap: 8px; }
+/* The renders are on the app's own lavender, which stays light in dark mode too. */
+.tiles img { border-radius: 10px; background: var(--tile); border: 1px solid var(--rule); }
+.tiles figcaption { font-family: var(--mono); font-size: 0.8rem; letter-spacing: 0.04em; text-transform: uppercase; }
+
+.download, .licence { display: flex; flex-direction: column; gap: 18px; }
+.platforms { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--rule); max-width: 760px; }
+.platforms li {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.platforms span { color: var(--muted); }
+.licence p { color: var(--muted); }
+
+footer { border-top: 1px solid var(--rule); padding-block: 24px 40px; color: var(--muted); font-size: 0.9rem; }
+
+@media (min-width: 960px) {
+  .hero { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center; }
+}
+@media (max-width: 560px) {
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .platforms li { grid-template-columns: 1fr; gap: 2px; }
+  main { gap: 64px; }
+  .beta { margin-top: -32px; }
+}

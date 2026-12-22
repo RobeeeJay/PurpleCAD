@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PurpleCAD</title>
+  <meta name="description" content="PurpleCAD is a free parametric CAD program for makers, built on the OpenCASCADE kernel. Sketch with constraints, build exact solids, change anything on the timeline, and export STL or STEP. For macOS, Windows and Linux.">
+  <link rel="icon" href="img/icon.png">
+  <link rel="canonical" href="https://purplecad.torturedsouls.com/">
+  <meta property="og:title" content="PurpleCAD">
+  <meta property="og:description" content="A free parametric CAD program for makers: constrained sketches, exact solids, and a timeline you can rewrite.">
+  <meta property="og:image" content="https://purplecad.torturedsouls.com/img/app-pathtrace.webp">
+  <meta property="og:type" content="website">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Instrument+Sans:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@500&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#"><img src="img/icon.png" alt="" width="36" height="36"> PurpleCAD</a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#gallery">Gallery</a>
+      <a href="#download">Download</a>
+      <a href="https://github.com/RobeeeJay/PurpleCAD">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-text">
+        <h1>CAD for people who make things.</h1>
+        <p class="lede">PurpleCAD is a parametric CAD program for makers. You sketch in 2D, pin the sketch down with constraints and dimensions, and turn it into solids built on the OpenCASCADE geometry kernel, the same one FreeCAD uses. Everything you do goes on a timeline, so when the box turns out 2 mm too small you change one number and the whole part rebuilds, holes and fillets included.</p>
+        <p>It's free for anything noncommercial, and runs on macOS, Windows and Linux.</p>
+        <div class="actions">
+          <a class="button" href="https://github.com/RobeeeJay/PurpleCAD/releases/latest">Download the latest release</a>
+          <a class="button ghost" href="https://github.com/RobeeeJay/PurpleCAD">Source on GitHub</a>
+        </div>
+      </div>
+      <figure class="window">
+        <img src="img/app-pathtrace.webp" width="1600" height="968" alt="PurpleCAD showing a chess queen in the path-traced view, with the Objects list and the Timeline on the left">
+        <figcaption>A queen from the chess set: a revolved profile, a sphere on top and a circular pattern of spikes, shown in the path-traced view.</figcaption>
+      </figure>
+    </section>
+
+    <p class="beta"><strong>It's a beta.</strong> PurpleCAD is quite feature rich, but it was built feature first and polish second, so things may not work as you'd expect. Save often, and export a <code>.pcad</code> file of anything you care about.</p>
+
+    <section id="features" class="features">
+      <h2>What It Does</h2>
+
+      <div class="feature-grid">
+        <article>
+          <h3>Sketches That Hold Their Shape</h3>
+          <p>Lines, rectangles, circles, arcs, ellipses, beziers, cogs and text, with coincident, parallel, perpendicular, tangent, equal and the rest of the usual constraints, solved live while you drag. Dimensions can be formulas over named variables. There's trim, offset, mirror, patterns and projection of edges from bodies, and text can follow a path, spacing and justification included.</p>
+        </article>
+        <article>
+          <h3>Solids From an Exact Kernel</h3>
+          <p>Extrude, revolve, loft and pipe a sketch into a solid, then union, cut and intersect. Chamfer and fillet edges (with a full round for wall tops, which ordinary fillets can't do), shell, drill holes, add draft, push and pull faces, emboss text onto curved walls and split bodies apart. A cylinder stays a cylinder, not a few hundred flat facets, so every step after it sees the real shape.</p>
+        </article>
+        <article>
+          <h3>A Timeline You Can Rewrite</h3>
+          <p>Every step can be opened again in the same tool that made it, edited, retargeted or dragged somewhere else in the order. Change a variable and only the steps it actually reaches are rebuilt, which matters once a part has a few dozen of them.</p>
+        </article>
+        <article>
+          <h3>In and Out</h3>
+          <p>STEP files import as exact geometry, and an STL mesh can be turned back into surfaces. A Fusion design comes in as a timeline rather than a dead solid: a small add-in inside Fusion writes down what it can see, and PurpleCAD rebuilds the parameters, sketches and features as steps you can edit. Not everything comes across yet, and the import tells you what didn't. Out goes STL for the slicer, STEP for other CAD programs, and <code>.pcad</code>, which keeps the whole history.</p>
+        </article>
+        <article>
+          <h3>Looking at It</h3>
+          <p>Shaded, wireframe and transparent views, a cross-section view that follows the camera with hatched caps on the cut faces, and a progressive path tracer for when you want a picture that looks like the real thing.</p>
+        </article>
+        <article>
+          <h3>And a Few Extras</h3>
+          <p>A stress view that colours a body by how hard each part of it is working under a load, and generative design that removes the material a part doesn't need. Components can be given a hinge or a slide and played, with collision detection. And there's an API that lets an AI assistant such as Claude build and inspect models in the running app, which is off until you turn it on.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="shots">
+      <figure class="window">
+        <img src="img/app-trophy.webp" width="1600" height="968" loading="lazy" alt="A trophy with a piped handle and embossed lettering on its plinth, with its timeline of steps on the left">
+        <figcaption>A trophy: a revolved cup, a handle piped along a curve, and lettering embossed into the plinth. Each line in the timeline is a step you can open and change.</figcaption>
+      </figure>
+      <div class="pair">
+        <figure class="window">
+          <img src="img/app-sketch.webp" width="1600" height="968" loading="lazy" alt="Sketch mode showing the queen's profile with its dimensions">
+          <figcaption>The queen's profile in sketch mode. The <span class="dim">ƒ</span> on a dimension means it's driven by a formula.</figcaption>
+        </figure>
+        <figure class="window">
+          <img src="img/app-variables.webp" width="1600" height="968" loading="lazy" alt="The Variables dialog listing a project box's width, depth, height, wall thickness and screw size">
+          <figcaption>A project box's variables. Change <code>WallThickness</code> and the walls, the lid's ridge and the screw holes all move with it.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="gallery" class="gallery">
+      <h2>Made in PurpleCAD</h2>
+      <p>Every one of these is built from scratch by the test suite on every run (sketched, constrained, revolved, piped, embossed), then saved and opened again to prove the file rebuilds from its timeline. So they're not here because they're pretty (the knight would like a word), they're here because they have to keep working.</p>
+      <div class="tiles">
+        <figure><img src="img/model-medal.webp" width="800" height="800" loading="lazy" alt="A round medal with a raised star and the text 1st"><figcaption>Medal</figcaption></figure>
+        <figure><img src="img/model-trophy.webp" width="800" height="800" loading="lazy" alt="A trophy cup on a square plinth"><figcaption>Trophy</figcaption></figure>
+        <figure><img src="img/model-box.webp" width="800" height="800" loading="lazy" alt="A rectangular project box with a lid and four screw holes"><figcaption>Project box</figcaption></figure>
+        <figure><img src="img/model-vase.webp" width="800" height="800" loading="lazy" alt="A rounded vase with a textured surface"><figcaption>Textured vase</figcaption></figure>
+        <figure><img src="img/model-king.webp" width="800" height="800" loading="lazy" alt="A chess king"><figcaption>King</figcaption></figure>
+        <figure><img src="img/model-queen.webp" width="800" height="800" loading="lazy" alt="A chess queen"><figcaption>Queen</figcaption></figure>
+        <figure><img src="img/model-bishop.webp" width="800" height="800" loading="lazy" alt="A chess bishop"><figcaption>Bishop</figcaption></figure>
+        <figure><img src="img/model-knight.webp" width="800" height="800" loading="lazy" alt="A chess knight"><figcaption>Knight</figcaption></figure>
+        <figure><img src="img/model-rook.webp" width="800" height="800" loading="lazy" alt="A chess rook"><figcaption>Rook</figcaption></figure>
+      </div>
+    </section>
+
+    <section id="download" class="download">
+      <h2>Getting It</h2>
+      <p>Grab the build for your machine from the <a href="https://github.com/RobeeeJay/PurpleCAD/releases/latest">latest release</a>:</p>
+      <ul class="platforms">
+        <li><strong>macOS</strong> <span>Apple Silicon and Intel, signed and notarised. A <code>.dmg</code> or a <code>.zip</code>.</span></li>
+        <li><strong>Windows</strong> <span>x64, as an installer or a <code>.zip</code>. It isn't code-signed, so SmartScreen will warn you before it runs.</span></li>
+        <li><strong>Linux</strong> <span>x64, as an AppImage or a <code>.deb</code>.</span></li>
+      </ul>
+      <p>If something goes wrong, and in a beta it will, please export a <code>.pcad</code> of the project, zip it and attach it to an <a href="https://github.com/RobeeeJay/PurpleCAD/issues">issue on GitHub</a>. A file that shows the problem is worth a thousand words describing it.</p>
+    </section>
+
+    <section class="licence">
+      <h2>The Small Print</h2>
+      <p>PurpleCAD is licensed under the <a href="https://github.com/RobeeeJay/PurpleCAD/blob/main/LICENSE.md">PolyForm Noncommercial License 1.0.0</a>: free to use, change and share for anything that isn't commercial. The name, the logo and the icons aren't covered by that licence, so a fork needs a name and icons of its own. OpenCASCADE is used under the LGPL 2.1, and the other libraries are listed in <a href="https://github.com/RobeeeJay/PurpleCAD/blob/main/THIRD_PARTY_LICENSES.md">THIRD_PARTY_LICENSES.md</a>.</p>
+    </section>
+  </main>
+
+  <footer>
+    <p>PurpleCAD by Robeena Shepherd. Screenshots are of the real app, taken by a script rather than a steady hand.</p>
+  </footer>
+</body>
+</html>
