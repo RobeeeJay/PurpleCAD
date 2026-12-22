@@ -45,7 +45,7 @@ import {
 // extrude agrees with its prism far inside this.
 const VOLUME_MATCH = 1e-4;
 
-function addSketch(step) {
+function addSketch(step, hostSolidId) {
   const s = useStore.getState();
   const id = maxItemId(s.history) + 1;
   s.addItem({
@@ -57,6 +57,7 @@ function addSketch(step) {
     position: step.position,
     rotation: step.rotation,
     scale: { x: 1, y: 1, z: 1 },
+    ...(hostSolidId != null ? { hostSolidId } : {}),
     shapes: step.shapes,
     constraints: step.constraints ?? [],
     ...(step.underlay ? { underlay: step.underlay } : {}),
@@ -615,6 +616,10 @@ export async function executeFusionPlan(plan) {
   // Items show Fusion's names; the plan's own tell apart what shares one.
   const shown = (n) => plan.names[n] ?? n;
   const sketches = new Map();
+  // Each imported construction plane's id by its token, and those Fusion
+  // has hidden, to hide once everything on them is built.
+  const planes = new Map();
+  const hiddenPlanes = [];
   // Per sketch id, the shape each of its planned texts became (or null).
   const sketchTexts = new Map();
   const bodies = new BodyNames();
@@ -633,7 +638,10 @@ export async function executeFusionPlan(plan) {
     }
     try {
       if (step.kind === "sketch") {
-        const id = addSketch({ ...step, name: shown(step.name) });
+        const id = addSketch(
+          { ...step, name: shown(step.name) },
+          planes.get(step.hostPlane),
+        );
         sketches.set(step.name, id);
         // Its texts go in a sketch of their own on the same plane: in Fusion
         // a text doesn't divide the sketch's profiles, and in PurpleCAD its
@@ -645,11 +653,14 @@ export async function executeFusionPlan(plan) {
             notes,
           );
           const textSketch = placed.textShapes.some((i) => i != null)
-            ? addSketch({
-                ...step,
-                name: `${shown(step.name)} text`,
-                ...placed,
-              })
+            ? addSketch(
+                {
+                  ...step,
+                  name: `${shown(step.name)} text`,
+                  ...placed,
+                },
+                planes.get(step.hostPlane),
+              )
             : null;
           sketchTexts.set(id, { sketchId: textSketch, ...placed });
           if (textSketch) built.push({ step: step.name, id: textSketch });
@@ -692,6 +703,24 @@ export async function executeFusionPlan(plan) {
         }[step.kind];
         for (const id of await add(step, sketches, bodies, shown))
           built.push({ step: step.name, id });
+      } else if (step.kind === "plane") {
+        // As the Plane dialog adds one.
+        const store = useStore.getState();
+        const id = maxItemId(store.history) + 1;
+        store.addItem({
+          id,
+          name: step.name,
+          type: "plane",
+          children: [],
+          position: step.position,
+          rotation: step.rotation,
+          scale: { x: 1, y: 1, z: 1 },
+          planeInputs: step.planeInputs,
+        });
+        useStore.getState().selectItem(null);
+        planes.set(step.token, id);
+        if (!step.visible) hiddenPlanes.push(id);
+        built.push({ step: step.name, id });
       } else if (step.kind === "primitive") {
         // As the Box dialog adds one, placed and turned where Fusion's is.
         const store = useStore.getState();
@@ -840,6 +869,8 @@ export async function executeFusionPlan(plan) {
       await waitForSettled();
     }
   }
+  // Hidden at the end only, so a plane shows at the steps that use it.
+  for (const id of hiddenPlanes) useStore.getState().toggleItemVisibility(id);
   await placeComponents(plan.components ?? [], bodies, notes);
   // These are in the document and look finished, so the alert says they
   // aren't.

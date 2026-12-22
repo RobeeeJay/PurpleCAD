@@ -12,7 +12,13 @@ import { textBoxLines } from "./texts.js";
 import { patternStep, rectangularPatternSteps } from "./patterns.js";
 import { builtFrames, componentFrames, planComponents } from "./components.js";
 import { uniqueNames } from "./uniqueNames.js";
-import { worldToScene, canvasImage, placeCanvas } from "./placement.js";
+import {
+  worldToScene,
+  canvasImage,
+  liesOnPlane,
+  placeCanvas,
+  planeStep,
+} from "./placement.js";
 import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
 import { extrudeStep, kind, loftStep, revolveStep } from "./features.js";
@@ -66,6 +72,10 @@ export function stepIO(step) {
   switch (step.kind) {
     case "sketch":
       return { reads: [], writes: sketches([step.name]) };
+    // A sketch on a plane that failed is still drawn where Fusion's is,
+    // just not on the plane.
+    case "plane":
+      return { reads: [], writes: [] };
     case "extrude":
       return {
         // A face extrude reads its faces off bodies, found when it is built.
@@ -278,6 +288,11 @@ export function planFromProbe(probe, { up } = {}) {
   const canvases = [];
   // Each imported pattern's copies, which are one body here.
   const patterns = new Map();
+  // The construction planes planned so far, by token, for the sketches on
+  // them; by name where a sketch's plane token matches none (nine sample
+  // sketches name a plane by a token its own entry doesn't carry).
+  const planes = new Map();
+  const planeNames = new Map();
   for (const entry of probe.timeline ?? []) {
     // Probes before version 7 didn't write a group's features at all, and
     // nothing else in the dump says what they were.
@@ -317,6 +332,17 @@ export function planFromProbe(probe, { up } = {}) {
         sketchPieces,
       );
       sketchTexts.set(step.name, step.texts);
+      // On a construction plane: hosted on its Plane, so a Plane Edit moves
+      // the sketch too.  Only one it lies on, as a check on both placements.
+      const on = entry.entity.plane;
+      if (kind(on?.type) === "ConstructionPlane") {
+        const plane = planes.get(on.entityToken) ?? planeNames.get(on.name);
+        if (plane && liesOnPlane(step, plane)) step.hostPlane = plane.token;
+        else if (plane)
+          report.push(
+            `${step.name}: not put on ${plane.name}, because it doesn't lie on it here`,
+          );
+      }
       steps.push(Object.assign(step, tag));
     } else if (k === "ExtrudeFeature")
       planned = [
@@ -331,7 +357,21 @@ export function planFromProbe(probe, { up } = {}) {
         ),
       ];
     else if (k === "LoftFeature") planned = [loftStep(entry, bodies, report)];
-    else if (k === "RevolveFeature")
+    else if (k === "ConstructionPlane") {
+      // A plane's entry names no component; the plane itself does.
+      const own = frames.get(entry.entity?.component?.name);
+      const plane = planeStep(
+        entry,
+        own ? toScene.clone().multiply(own) : here,
+        report,
+      );
+      if (plane) {
+        planes.set(plane.token, plane);
+        // A name two planes share names neither.
+        planeNames.set(plane.name, planeNames.has(plane.name) ? null : plane);
+      }
+      planned = [plane];
+    } else if (k === "RevolveFeature")
       planned = [
         revolveStep(entry, bodies, sketchTransforms, sketchLevels, report),
       ];

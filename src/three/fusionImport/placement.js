@@ -154,3 +154,93 @@ export function placeCanvas(canvas, steps, sketchTransforms, toScene, report) {
     `${canvas.name}: no sketch is on its plane, so it is the underlay of an empty sketch of the same name`,
   );
 }
+
+// A construction plane as a PurpleCAD Plane, standing where Fusion's does,
+// or null with a reason.  Only its place comes across, whatever Fusion
+// defined it by: Fusion's plane follows its parent, PurpleCAD's stays put.
+// An offset plane keeps its offset for the Plane Edit, from a base its
+// offset back along its normal, which is where Fusion's parent lies (36 of
+// the 38 sample planes whose parent's geometry is in the dump; why the
+// other two don't is not yet found).
+export function planeStep(entry, toScene, report) {
+  const e = entry.entity;
+  const [o, n, u, v] = ["origin", "normal", "uDirection", "vDirection"].map(
+    (k) => e?.geometry?.[k]?.array,
+  );
+  if (!o || !n || !u || !v) {
+    report.push(
+      `${entry.name}: not imported yet, because the dump doesn't say where it is`,
+    );
+    return null;
+  }
+  // Shown where Fusion shows it, at the middle of its display bounds.
+  const b = e.displayBounds;
+  const [cx, cy] = b
+    ? [0, 1].map((i) => (b.minPoint.array[i] + b.maxPoint.array[i]) / 2)
+    : [0, 0];
+  const at = o.map((x, i) => x + u[i] * cx + v[i] * cy);
+  const frame = placement(
+    [
+      u[0],
+      v[0],
+      n[0],
+      at[0],
+      u[1],
+      v[1],
+      n[1],
+      at[1],
+      u[2],
+      v[2],
+      n[2],
+      at[2],
+      0,
+      0,
+      0,
+      1,
+    ],
+    toScene,
+  );
+  const offset =
+    e.definition?.type === "adsk::fusion::ConstructionPlaneOffsetDefinition"
+      ? (e.definition.offset?.value ?? 0)
+      : 0;
+  const normal = new THREE.Vector3(...n).transformDirection(toScene);
+  const p = frame.position;
+  return {
+    kind: "plane",
+    name: entry.name,
+    token: e.entityToken,
+    ...frame,
+    planeInputs: {
+      base: {
+        position: {
+          x: p.x - normal.x * offset,
+          y: p.y - normal.y * offset,
+          z: p.z - normal.z * offset,
+        },
+        rotation: frame.rotation,
+      },
+      rot: { x: 0, y: 0, z: 0 },
+      offset: Number((offset * 10).toPrecision(12)),
+    },
+    // Fusion's light bulb: most planes are hidden once they've been used.
+    visible: e.isLightBulbOn !== false,
+  };
+}
+
+// Whether a sketch placed at `sketch` lies on the plane step `plane`: the
+// same normal either way, and its origin on the plane.
+export function liesOnPlane(sketch, plane) {
+  const normalOf = (r) =>
+    new THREE.Vector3(0, 0, 1).applyEuler(new THREE.Euler(r.x, r.y, r.z));
+  const n = normalOf(plane.rotation);
+  const off = new THREE.Vector3(
+    sketch.position.x - plane.position.x,
+    sketch.position.y - plane.position.y,
+    sketch.position.z - plane.position.z,
+  ).dot(n);
+  return (
+    Math.abs(Math.abs(normalOf(sketch.rotation).dot(n)) - 1) < 1e-9 &&
+    Math.abs(off) < 1e-6
+  );
+}

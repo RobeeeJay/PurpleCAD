@@ -1,0 +1,205 @@
+// Fusion's construction planes, imported as PurpleCAD Planes with the
+// sketches drawn on them hosted there, so editing the Plane moves them.
+import { describe, it, expect } from "vitest";
+import * as THREE from "three";
+import { useStore } from "../../../store";
+import { planFromProbe } from "../plan.js";
+import { executeFusionPlan } from "../execute.js";
+
+const state = () => useStore.getState();
+const v = (...a) => new THREE.Vector3(...a);
+// Fusion is Z-up, the scene Y-up: (x, y, z) goes to (x, z, -y).
+const toScene = (p) => v(p.x, p.z, -p.y);
+
+// A plane turned off every axis, so a frame read the wrong way round moves
+// the normal; offset 1.5 cm from where its parent would be.
+const turn = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.4, 0.3, 0));
+const u = v(1, 0, 0).applyQuaternion(turn);
+const w = v(0, 1, 0).applyQuaternion(turn);
+const n = v(0, 0, 1).applyQuaternion(turn);
+const origin = v(1, -2, 3);
+// Shown about (2, 1) on the plane.
+const middle = origin.clone().addScaledVector(u, 2).addScaledVector(w, 1);
+
+const matrix = (x, y, z, o) => [
+  x.x,
+  y.x,
+  z.x,
+  o.x,
+  x.y,
+  y.y,
+  z.y,
+  o.y,
+  x.z,
+  y.z,
+  z.z,
+  o.z,
+  0,
+  0,
+  0,
+  1,
+];
+
+const planeEntry = (lightBulb = true) => ({
+  name: "Plane1",
+  entityType: "adsk::fusion::ConstructionPlane",
+  entity: {
+    name: "Plane1",
+    entityToken: "plane-token",
+    isLightBulbOn: lightBulb,
+    definition: {
+      type: "adsk::fusion::ConstructionPlaneOffsetDefinition",
+      offset: { value: 1.5, expression: "15 mm" },
+      planarEntity: { type: "adsk::fusion::ConstructionPlane", name: "XY" },
+    },
+    geometry: {
+      origin: { array: origin.toArray() },
+      normal: { array: n.toArray() },
+      uDirection: { array: u.toArray() },
+      vDirection: { array: w.toArray() },
+    },
+    displayBounds: {
+      minPoint: { array: [1, 0, 0] },
+      maxPoint: { array: [3, 2, 0] },
+    },
+  },
+});
+
+// A 1 x 1 square on the plane, drawn in a sketch whose own origin is the
+// plane's.
+const sketchEntry = (sketchOrigin = origin) => ({
+  name: "Sketch1",
+  entityType: "adsk::fusion::Sketch",
+  entity: {
+    name: "Sketch1",
+    plane: {
+      name: "Plane1",
+      type: "adsk::fusion::ConstructionPlane",
+      entityToken: "plane-token",
+    },
+    transform: matrix(u, w, n, sketchOrigin),
+    points: [],
+    curves: [
+      [0, 0, 1, 0],
+      [1, 0, 1, 1],
+      [1, 1, 0, 1],
+      [0, 1, 0, 0],
+    ].map(([x1, y1, x2, y2], i) => ({
+      type: "adsk::fusion::SketchLine",
+      token: `line${i}`,
+      construction: false,
+      start: { token: `p${i}`, xyz: [x1, y1, 0] },
+      end: { token: `p${(i + 1) % 4}`, xyz: [x2, y2, 0] },
+    })),
+    constraints: [],
+    dimensions: [],
+  },
+});
+
+const probe = (...timeline) => ({
+  format: "purplecad-fusion-probe",
+  version: 17,
+  userParameters: [],
+  timeline,
+});
+
+const normalOf = (r) =>
+  v(0, 0, 1).applyEuler(new THREE.Euler(r.x, r.y, r.z, "XYZ"));
+
+describe("Fusion construction planes", () => {
+  it("adds a Plane where Fusion's stands and hosts the sketch drawn on it", async () => {
+    state().newDocument();
+    const plan = planFromProbe(probe(planeEntry(), sketchEntry()));
+    expect(plan.report).toEqual([]);
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const plane = state().items.find((i) => i.type === "plane");
+    const sketch = state().items.find((i) => i.type === "sketch");
+
+    const at = toScene(middle);
+    const gap = v(plane.position.x, plane.position.y, plane.position.z)
+      .sub(at)
+      .length();
+    expect(gap, `plane at ${JSON.stringify(plane.position)}`).toBeLessThan(
+      1e-9,
+    );
+    const dot = normalOf(plane.rotation).dot(toScene(n));
+    expect(dot, "plane normal against Fusion's").toBeCloseTo(1, 12);
+
+    // The Plane Edit starts from the base it was offset from, 15 mm back
+    // along the normal.
+    const { base, offset } = plane.planeInputs;
+    expect(offset).toBe(15);
+    const back = at.clone().addScaledVector(toScene(n), -1.5);
+    expect(
+      v(base.position.x, base.position.y, base.position.z).sub(back).length(),
+      "base position",
+    ).toBeLessThan(1e-9);
+
+    expect(sketch.hostSolidId, "sketch hosted on the plane").toBe(plane.id);
+  });
+
+  it("moves the sketch on it when the imported Plane is edited", async () => {
+    state().newDocument();
+    await executeFusionPlan(planFromProbe(probe(planeEntry(), sketchEntry())));
+    const plane = state().items.find((i) => i.type === "plane");
+    const before = {
+      ...state().items.find((i) => i.type === "sketch").position,
+    };
+    const step = state().history.find(
+      (h) => h.instruction?.item?.id === plane.id,
+    );
+    state().updateCreatedEntry(step.id, {
+      item: { position: { ...plane.position, y: plane.position.y + 2 } },
+    });
+    state().restoreToHistory(state().history.at(-1).id);
+    const after = state().items.find((i) => i.type === "sketch").position;
+    expect(after.y - before.y, "sketch raised with its plane").toBeCloseTo(
+      2,
+      9,
+    );
+    expect(after.x - before.x).toBeCloseTo(0, 9);
+  });
+
+  // Fusion's light bulb turned off: the plane is in the document, hidden
+  // once everything on it is built.
+  it("hides a plane Fusion hides", async () => {
+    state().newDocument();
+    await executeFusionPlan(planFromProbe(probe(planeEntry(false))));
+    const plane = state().items.find((i) => i.type === "plane");
+    expect(state().history.at(-1).hiddenIds).toContain(plane.id);
+  });
+
+  // A plane's timeline entry names no component; only the plane does, and
+  // read from the entry, a plane in a moved component stood where the
+  // component would be unmoved, off the sketches drawn on it.
+  it("places a plane in its own component's frame", () => {
+    const inPart = (entry) => ({ ...entry, component: "Part" });
+    const plane = planeEntry();
+    plane.entity.component = { type: "adsk::fusion::Component", name: "Part" };
+    const p = probe(plane, inPart(sketchEntry()));
+    p.occurrences = [
+      {
+        component: "Part",
+        transform: [1, 0, 0, 4, 0, 1, 0, -1, 0, 0, 1, 2, 0, 0, 0, 1],
+      },
+    ];
+    const plan = planFromProbe(p);
+    expect(plan.report).toEqual([]);
+    const sketch = plan.steps.find((s) => s.kind === "sketch");
+    expect(sketch.hostPlane).toBe("plane-token");
+    const at = plan.steps.find((s) => s.kind === "plane").position;
+    const want = toScene(middle.clone().add(v(4, -1, 2)));
+    expect(v(at.x, at.y, at.z).sub(want).length()).toBeLessThan(1e-9);
+  });
+
+  it("leaves a sketch off a plane it doesn't lie on, saying why", () => {
+    const off = origin.clone().addScaledVector(n, 0.2);
+    const plan = planFromProbe(probe(planeEntry(), sketchEntry(off)));
+    const sketch = plan.steps.find((s) => s.kind === "sketch");
+    expect(sketch.hostPlane).toBeUndefined();
+    expect(plan.report).toEqual([
+      "Sketch1: not put on Plane1, because it doesn't lie on it here",
+    ]);
+  });
+});
