@@ -20,6 +20,7 @@ import { variablesToMap } from "../../utils/formulas.js";
 import { touchingItems } from "../occClient.js";
 import {
   addBevel,
+  addEmboss,
   addPushPull,
   addSplit,
   localSelection,
@@ -368,6 +369,29 @@ async function addExtrude(
     }
   }
   await waitForSettled();
+}
+
+// An emboss's profiles as the emboss tool takes them: the sketch's regions
+// Fusion's profiles match, and every letter of its texts.  A text that
+// couldn't be placed (null) leaves the emboss out, with the note placeTexts
+// wrote: embossed without it, the rest would be centred somewhere else.  The
+// body goes on without it, as it did before embosses were imported; failing
+// it lost a chamfer jig's eleven later steps to a text with no font.
+function embossProfiles(step, sketches, sketchTexts) {
+  const items = useStore.getState().items;
+  const sketch = items.find((i) => i.id === sketches.get(step.sketch));
+  const texts = sketchTexts.get(sketches.get(step.sketch));
+  const shapes = step.texts.map((i) => texts?.textShapes[i]);
+  if (shapes.some((i) => i == null)) return null;
+  const textSketch = items.find((i) => i.id === texts?.sketchId);
+  return [
+    ...step.profiles.map((p) =>
+      extrudeProfile(sketch, matchRegion(sketch, p, step.name)),
+    ),
+    ...shapes.flatMap((i) =>
+      textRegions(textSketch, i).map((r) => extrudeProfile(textSketch, r)),
+    ),
+  ];
 }
 
 // A bevel Fusion ran on several bodies at once, as one bevel per body: each
@@ -755,6 +779,14 @@ export async function executeFusionPlan(plan) {
         const id = bodies.get(step.bodyName);
         await addPushPull(step, id);
         built.push({ step: step.name, id });
+      } else if (step.kind === "emboss") {
+        const id = bodies.get(step.bodyName);
+        const profiles = embossProfiles(step, sketches, sketchTexts);
+        if (profiles) {
+          await addEmboss(step, id, profiles);
+          built.push({ step: step.name, id });
+        } else
+          notes.push(`${step.name}: not built, because its text wasn't placed`);
       } else if (step.kind === "fillet" || step.kind === "chamfer") {
         for (const [id, part] of bevelParts(step, bodies)) {
           const note = await addBevel(part, id);

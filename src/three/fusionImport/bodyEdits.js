@@ -1,4 +1,4 @@
-// Fillets, chamfers and Offset Faces on a body the import has built:
+// Fillets, chamfers, Offset Faces and embosses on a body the import has built:
 // Fusion's edge and face picks moved into the body's frame and committed
 // through the same tools a click uses.  Split out of execute.js.
 
@@ -9,13 +9,24 @@ import {
   commitChamferResult,
 } from "../cameraControls/chamferCommit.js";
 import { commitPushPull } from "../cameraControls/pushPull.js";
+import { commitEmboss } from "../cameraControls/emboss.js";
 import {
   chamferOrFilletItem,
   splitItem,
+  tessellateItem,
   withCommitGuard,
 } from "../occClient.js";
+import {
+  extractDevelopableProfile,
+  fitCylinderToFaceSet,
+  fitSphereToFaceSet,
+  triData,
+} from "../embossFaceSet.js";
+import { MM_PER_UNIT } from "../sceneObjects.js";
+import { developableAnchor } from "../embossGeometry.js";
+import { reviveDevelopable } from "../regenerateItems.js";
 import { maxItemId } from "../../store/internals.js";
-import { buildBrushTransform } from "../csgUtils.js";
+import { buildBrushTransform, withLivePolygons } from "../csgUtils.js";
 import { activePrecision } from "../resolution.js";
 import { waitForSettled } from "../../api/settle.js";
 
@@ -353,4 +364,346 @@ export async function addSplit(step, itemId, names) {
   state.splitIntoParts(target.id, parts);
   await waitForSettled();
   return parts.map((p) => p.id);
+}
+
+// The body's faces as OCC meshed them, each a list of its triangles' first
+// index.  OCC meshes each face with nodes of its own, so triangles sharing a
+// node are on one face and no two faces share one.
+function meshFaces({ positions, indices }) {
+  const parent = Array.from({ length: positions.length / 3 }, (_, k) => k);
+  const root = (k) => {
+    while (parent[k] !== k) k = parent[k] = parent[parent[k]];
+    return k;
+  };
+  for (let t = 0; t < indices.length; t += 3) {
+    parent[root(indices[t + 1])] = root(indices[t]);
+    parent[root(indices[t + 2])] = root(indices[t]);
+  }
+  const faces = new Map();
+  for (let t = 0; t < indices.length; t += 3) {
+    const r = root(indices[t]);
+    if (!faces.has(r)) faces.set(r, []);
+    faces.get(r).push(t);
+  }
+  return faces;
+}
+
+const corner = ({ positions, indices }, t, j) =>
+  new THREE.Vector3().fromArray(positions, 3 * indices[t + j]);
+
+// The faces Fusion's picks name, whole.  Growing from the picked triangle
+// across the curve-detection angle, as a click does, ran over the fillets
+// round a tape dispenser's wall onto the whole body, and only a sphere
+// fitted what it took.
+function pickedFaces(mesh, faces, picks) {
+  const tri = new THREE.Triangle();
+  const at = new THREE.Vector3();
+  const out = new Set();
+  for (const { cx, cy, cz, nx, ny, nz } of picks) {
+    const p = new THREE.Vector3(cx, cy, cz);
+    const n = new THREE.Vector3(nx, ny, nz).normalize();
+    let seed = null;
+    let best = Infinity;
+    for (const [face, tris] of faces)
+      for (const t of tris) {
+        tri.set(corner(mesh, t, 0), corner(mesh, t, 1), corner(mesh, t, 2));
+        // Within the mesher's angle (0.3 rad) of the face's normal there.
+        if (tri.getNormal(at).dot(n) < 0.9) continue;
+        const d = tri.closestPointToPoint(p, at).distanceTo(p);
+        if (d < best) [best, seed] = [d, face];
+      }
+    // A pick lies on its face; the mesh strays from a curved one by no more
+    // than its deflection, a tenth of the Resolution.
+    if (seed == null || best > activePrecision() / 10 + 1e-6) return null;
+    out.add(seed);
+  }
+  return out;
+}
+
+// The picked faces and every wall face joined to them edge to edge that runs
+// straight along `axis` as they do.  Fusion wraps a profile on past the faces
+// it was given: a tape dispenser's three slots, 26.7 mm apart across a flat
+// and the curved wall beside it, put the third on the curved wall at the
+// flat's other side, which wasn't picked.  A fillet or a floor stops it.
+function wallBand(mesh, faces, picked, axis) {
+  const A = new THREE.Vector3(...axis).normalize();
+  const n = new THREE.Vector3();
+  const tri = new THREE.Triangle();
+  const straight = (face) =>
+    faces.get(face).every((t) => {
+      tri.set(corner(mesh, t, 0), corner(mesh, t, 1), corner(mesh, t, 2));
+      return tri.getArea() < 1e-12 || Math.abs(tri.getNormal(n).dot(A)) < 0.05;
+    });
+  // Faces meet where their nodes coincide: a grid of 1e-4 cells, and each
+  // node looked for in its own cell and the ones round it.
+  const h = 1e-4;
+  const { positions, indices } = mesh;
+  const faceOf = new Map();
+  for (const [face, tris] of faces)
+    for (const t of tris)
+      for (let j = 0; j < 3; j++) faceOf.set(indices[t + j], face);
+  const cells = new Map();
+  const cell = (x, y, z) => `${x},${y},${z}`;
+  for (const [k, face] of faceOf) {
+    const c = cell(
+      ...[0, 1, 2].map((d) => Math.round(positions[3 * k + d] / h)),
+    );
+    if (!cells.has(c)) cells.set(c, []);
+    cells.get(c).push([k, face]);
+  }
+  const touching = (face) => {
+    const count = new Map();
+    const nodes = new Set(
+      faces.get(face).flatMap((t) => [0, 1, 2].map((j) => indices[t + j])),
+    );
+    for (const k of nodes) {
+      const [x, y, z] = [0, 1, 2].map((d) => positions[3 * k + d]);
+      const [i, j, l] = [x, y, z].map((v) => Math.round(v / h));
+      const met = new Set();
+      for (let a = -1; a <= 1; a++)
+        for (let b = -1; b <= 1; b++)
+          for (let c = -1; c <= 1; c++)
+            for (const [m, other] of cells.get(cell(i + a, j + b, l + c)) ??
+              []) {
+              if (other === face || met.has(other)) continue;
+              const d = Math.hypot(
+                positions[3 * m] - x,
+                positions[3 * m + 1] - y,
+                positions[3 * m + 2] - z,
+              );
+              if (d < h / 10) met.add(other);
+            }
+      for (const other of met) count.set(other, (count.get(other) ?? 0) + 1);
+    }
+    // Two nodes in common make an edge; one is only a corner.
+    return [...count].filter(([, c]) => c >= 2).map(([f]) => f);
+  };
+  const band = new Set(picked);
+  const queue = [...picked];
+  while (queue.length) {
+    for (const other of touching(queue.shift()))
+      if (!band.has(other) && straight(other)) {
+        band.add(other);
+        queue.push(other);
+      }
+  }
+  return band;
+}
+
+// Faces as flat x,y,z per triangle.
+function faceSoup(mesh, faces, chosen) {
+  const out = [];
+  for (const face of chosen)
+    for (const t of faces.get(face))
+      for (let j = 0; j < 3; j++) out.push(...corner(mesh, t, j).toArray());
+  return out;
+}
+
+// Where a line through `origin` along `dir` first meets the triangles, either
+// way along it: { point, normal } or null.
+function lineHit(soup, origin, dir) {
+  let found = null;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const hit = new THREE.Vector3();
+  for (const d of [dir, dir.clone().negate()]) {
+    const ray = new THREE.Ray(origin, d);
+    for (let k = 0; k < soup.length; k += 9) {
+      a.fromArray(soup, k);
+      b.fromArray(soup, k + 3);
+      c.fromArray(soup, k + 6);
+      if (!ray.intersectTriangle(a, b, c, false, hit)) continue;
+      const t = hit.distanceTo(origin);
+      if (found && t >= found.t) continue;
+      const normal = new THREE.Triangle(a, b, c).getNormal(new THREE.Vector3());
+      found = { t, point: hit.clone(), normal };
+    }
+  }
+  return found;
+}
+
+// The directions PurpleCAD's emboss lays a profile's x and y along at its
+// anchor, with no turn: the face's own frame (embossGeometry.js), and for a
+// developable wall how far the anchor is from the height it centres on.
+function embossFrame(faceSet, face) {
+  const P = new THREE.Vector3(face.cx, face.cy, face.cz);
+  if (faceSet?.developable) {
+    const dev = faceSet.developable;
+    const A = new THREE.Vector3(...dev.axis);
+    const e1 = new THREE.Vector3(...dev.e1);
+    const e2 = new THREE.Vector3(...dev.e2);
+    const { a, b } = developableAnchor(dev, P.dot(e1), P.dot(e2));
+    const du = dev.curve[b].u - dev.curve[a].u;
+    const dv = dev.curve[b].v - dev.curve[a].v;
+    const T = e1.clone().multiplyScalar(du).addScaledVector(e2, dv).normalize();
+    const along = P.dot(A);
+    const mid =
+      Number.isFinite(dev.aMin) && Number.isFinite(dev.aMax)
+        ? (dev.aMin + dev.aMax) / 2
+        : along;
+    return { T, B: A, axial: along - mid };
+  }
+  if (faceSet?.cylinder) {
+    const cyl = faceSet.cylinder;
+    const A = new THREE.Vector3(cyl.ax, cyl.ay, cyl.az).normalize();
+    const C = new THREE.Vector3(cyl.cx || 0, cyl.cy || 0, cyl.cz || 0);
+    const r = P.clone().sub(C);
+    const e1 = r.addScaledVector(A, -r.dot(A)).normalize();
+    return { T: A.clone().cross(e1).normalize(), B: A, axial: 0 };
+  }
+  const q = new THREE.Quaternion().setFromUnitVectors(
+    new THREE.Vector3(0, 0, 1),
+    new THREE.Vector3(face.nx, face.ny, face.nz).normalize(),
+  );
+  return {
+    T: new THREE.Vector3(1, 0, 0).applyQuaternion(q),
+    B: new THREE.Vector3(0, 1, 0).applyQuaternion(q),
+    axial: 0,
+  };
+}
+
+// A Fusion emboss the way the emboss tool commits one: the profiles, the
+// faces a click on each of Fusion's would select, and the anchor put where
+// the profiles' middle projects onto those faces along the sketch's normal.
+// The turn and mirror lay the sketch's own axes along the faces' frame there.
+export async function addEmboss(step, itemId, profiles) {
+  const state = useStore.getState();
+  const item = state.items.find((i) => i.id === itemId);
+  const printPrecision = activePrecision();
+  const mesh = (
+    await tessellateItem({
+      source: item,
+      allItems: state.items,
+      printPrecision,
+    })
+  )?.geometryData;
+  if (!mesh) throw new Error(`${step.name}: its body has no surface`);
+  const { faces: picks } = localSelection(item, {
+    edges: [],
+    faces: step.faces,
+  });
+  const faces = meshFaces(mesh);
+  const picked = pickedFaces(mesh, faces, picks);
+  if (!picked)
+    throw new Error(`${step.name}: its faces weren't found on ${item.name}`);
+  // The profiles project onto the picked faces alone; the wrap runs on
+  // round the wall beyond them.
+  const soup = faceSoup(mesh, faces, picked);
+  const { normals, centroids } = triData(soup);
+  let dev = extractDevelopableProfile(soup, normals);
+  let cyl = dev ? null : fitCylinderToFaceSet(normals, centroids);
+  const wallAxis = dev?.axis ?? (cyl && [cyl.ax, cyl.ay, cyl.az]);
+  const band = wallAxis && wallBand(mesh, faces, picked, wallAxis);
+  if (band?.size > picked.size) {
+    const wide = faceSoup(mesh, faces, band);
+    const wideDev = extractDevelopableProfile(wide, triData(wide).normals);
+    if (wideDev) [dev, cyl] = [wideDev, null];
+  }
+  const sph = dev || cyl ? null : fitSphereToFaceSet(normals, soup);
+  if (sph)
+    throw new Error(
+      `${step.name}: its faces are a sphere, which the import doesn't wrap onto yet`,
+    );
+  // The wall's curve as the emboss will wrap it: rebuilt from the live sketch
+  // polygon (emboss.js#buildEmbossRecipe), not the mesh it was found on.
+  const faceSet = dev
+    ? reviveDevelopable(
+        { developable: dev },
+        withLivePolygons({ ...item }, state.items, printPrecision),
+      )
+    : cyl
+      ? { cylinder: cyl }
+      : null;
+
+  // The profiles' middle, as the emboss centres them, and the sketch's axes,
+  // all in the body's frame.
+  const { position, rotation, scale } = buildBrushTransform(item);
+  const inv = new THREE.Matrix4()
+    .compose(
+      new THREE.Vector3(position.x, position.y, position.z),
+      new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(rotation.x || 0, rotation.y || 0, rotation.z || 0),
+      ),
+      new THREE.Vector3(scale.x, scale.y, scale.z),
+    )
+    .invert();
+  const first = profiles[0];
+  const turn = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(first.rotation.x, first.rotation.y, first.rotation.z),
+  );
+  const box = new THREE.Box2();
+  for (const p of profiles)
+    for (const q of p.polygon2D) box.expandByPoint(new THREE.Vector2(q.x, q.y));
+  const mid = box.getCenter(new THREE.Vector2());
+  const origin = new THREE.Vector3(mid.x, mid.y, 0)
+    .applyQuaternion(turn)
+    .add(
+      new THREE.Vector3(first.position.x, first.position.y, first.position.z),
+    )
+    .applyMatrix4(inv);
+  const axis = (x, y, z) =>
+    new THREE.Vector3(x, y, z).applyQuaternion(turn).transformDirection(inv);
+  const sx = axis(1, 0, 0);
+  const sy = axis(0, 1, 0);
+  const hit = lineHit(soup, origin, axis(0, 0, 1));
+  if (!hit)
+    throw new Error(
+      `${step.name}: its profiles don't project onto the faces it embosses`,
+    );
+  const face = {
+    nx: hit.normal.x,
+    ny: hit.normal.y,
+    nz: hit.normal.z,
+    cx: hit.point.x,
+    cy: hit.point.y,
+    cz: hit.point.z,
+  };
+  const frame = embossFrame(faceSet, face);
+  // The sketch's axes in the frame's: a mirror where they turn the other way
+  // round the face's normal, as a sketch facing into the body does.
+  const m = [
+    [sx.dot(frame.T), sy.dot(frame.T)],
+    [sx.dot(frame.B), sy.dot(frame.B)],
+  ];
+  const mirror = m[0][0] * m[1][1] - m[0][1] * m[1][0] < 0;
+  const mx = mirror ? -1 : 1;
+  const mm = MM_PER_UNIT * (item.scale?.x ?? 1);
+  const params = {
+    deboss: step.depthMm < 0,
+    distanceMm: Math.abs(step.depthMm),
+    projection: faceSet ? "conform" : "center",
+    angleDeg: (Math.atan2(mx * m[1][0], mx * m[0][0]) * 180) / Math.PI,
+    offsetMm: 0,
+    offsetVMm: frame.axial * mm,
+    scale: 1,
+    mirrorH: mirror,
+    mirrorV: false,
+  };
+  const store = useStore.getState();
+  store.startEmbossTool();
+  store.setEmbossProfiles(profiles);
+  store.setEmbossFaceSelection({
+    itemId,
+    face,
+    faceSet,
+    faceTris: soup,
+    faceCount: step.faces.length,
+    valid: true,
+    keepPicking: false,
+  });
+  store.updateEmbossParams(params);
+  const done = await commitEmboss({
+    items: useStore.getState().items,
+    printPrecision,
+  });
+  if (!done) {
+    const why = useStore.getState().toolError;
+    useStore.getState().cancelEmbossTool();
+    useStore.getState().setToolError(null);
+    throw new Error(
+      `${step.name}: the emboss was refused${why ? ` (${why})` : ""}`,
+    );
+  }
+  await waitForSettled();
 }

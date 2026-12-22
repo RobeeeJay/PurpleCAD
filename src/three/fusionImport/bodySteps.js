@@ -1,11 +1,13 @@
 // The Fusion features that edit bodies already built, as PurpleCAD build
-// steps: Offset Faces, move, combine, copy, split, remove and the bevels.
+// steps: Offset Faces, move, combine, copy, split, remove, the bevels and
+// emboss.
 // Pure, like plan.js, which calls these in timeline order.  Split out of
 // features.js.
 
 import * as THREE from "three";
 import { lengthFormula } from "./expressions.js";
-import { facePick, items, kind, shortOf } from "./features.js";
+import { OFF_PLANE, facePick, items, kind, shortOf } from "./features.js";
+import { fillTextBox, findText } from "./texts.js";
 
 // A fillet edge set: each Fusion edge as two points ON it (the ends of a
 // straight edge, or an end and the middle of a curved one), and each face as
@@ -400,4 +402,105 @@ function sideOf(set) {
       skip: "the dump doesn't say whether it is flipped, which decides the face its distance is measured on",
     };
   return side;
+}
+
+// Fusion's Emboss as PurpleCAD's: the same profiles and texts, raised or sunk
+// into the same faces by the same depth.  Fusion wraps the profiles onto the
+// faces with distances along them kept, from where the profiles' middle
+// projects onto them along the sketch's normal (measured on a dump whose
+// slots run from a flat wall onto a cylinder), which is how PurpleCAD's
+// conform projection lays them out from its anchor; the executor
+// (bodyEdits.js#addEmboss) puts the anchor there.
+export function embossStep(
+  entry,
+  bodies,
+  sketchTransforms,
+  sketchTexts,
+  toScene,
+  report,
+  sketchLevels = new Map(),
+) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  // Probe version 16 writes them; before, the profiles were left out.
+  if (!Array.isArray(entry.entity.profiles))
+    return skip("the dump doesn't say which profiles it embosses");
+  const all = entry.entity.profiles;
+  const profiles = all.filter((p) => kind(p.type) === "Profile");
+  const textItems = all.filter((p) => kind(p.type) === "SketchText");
+  if (!all.length || profiles.length + textItems.length < all.length)
+    return skip("it embosses something other than profiles and texts");
+  const level = sketchLevels.get(profiles[0]?.sketch) ?? 0;
+  if (
+    profiles.some((p) => Math.abs((p.centroid?.[2] ?? 0) - level) > OFF_PLANE)
+  )
+    return skip("its profile lies off its sketch's plane");
+  const texts = textItems.map((t) => findText(t, sketchTexts));
+  if (texts.includes(null))
+    return skip("its text isn't in any sketch the dump has");
+  texts.forEach((t, i) =>
+    fillTextBox(sketchTexts.get(t.sketch), t.index, textItems[i]),
+  );
+  const sketches = new Set([
+    ...profiles.map((p) => p.sketch),
+    ...texts.map((t) => t.sketch),
+  ]);
+  if (sketches.size !== 1)
+    return skip("its profiles are not all from one sketch");
+  const [sketch] = sketches;
+  if (!sketchTransforms.has(sketch))
+    return skip(`its sketch ${sketch} wasn't imported`);
+  const cut = shortOf(f.inputFaces, "faces");
+  if (cut) return skip(cut);
+  const faces = items(f.inputFaces);
+  if (
+    !faces.length ||
+    faces.some((x) => kind(x.type) !== "BRepFace" || !x.point || !x.normal)
+  )
+    return skip("the dump doesn't say where its faces are");
+  const after = items(entry.entity.bodies).map((b) => b.name);
+  if (after.length !== 1)
+    return skip(`it embosses ${after.length} bodies at once`);
+  const [bodyName] = after;
+  if (!bodies.has(bodyName))
+    return skip(`its body ${bodyName} was not imported`);
+  const depth = f.depth;
+  if (typeof depth?.value !== "number" || depth.value === 0)
+    return skip("the dump doesn't give its depth");
+  const mm = Number((depth.value * 10).toPrecision(12));
+  // The emboss tool's depth is a number, so a formula stops driving it.
+  const formula = lengthFormula(depth.expression);
+  if (formula == null || !Number.isFinite(Number(formula)))
+    report.push(
+      `${name}: its depth "${depth.expression}" is fixed at ${Number(Math.abs(mm).toPrecision(6))} mm`,
+    );
+  // Where Fusion's manipulator moved the profiles from there; read but not
+  // yet carried over (see the executor).
+  const moved = [
+    "horizontalDistance",
+    "verticalDistance",
+    "rotationAngle",
+  ].filter((k) => Math.abs(f[k]?.value ?? 0) > 1e-12);
+  if (moved.length)
+    return skip(
+      `it moves its profiles along the faces (${moved.join(", ")}), which isn't carried over yet`,
+    );
+  return {
+    kind: "emboss",
+    name,
+    bodyName,
+    sketch,
+    profiles: profiles.map((p) => ({
+      centroid: p.centroid.slice(0, 2),
+      area: p.area,
+    })),
+    texts: texts.map((t) => t.index),
+    faces: faces.map((x) => facePick(x, toScene)),
+    // Positive raises, negative sinks, in both programs.
+    depthMm: mm,
+  };
 }

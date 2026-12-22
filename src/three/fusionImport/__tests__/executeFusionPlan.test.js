@@ -3468,3 +3468,437 @@ describe("bevel chains", () => {
     expect(got.left).toEqual([1, 2, 3]);
   });
 });
+
+// A body and a sketch of rectangles embossed onto one of its faces, in the
+// probe's shape.  `rects` are [x0, y0, x1, y1] in the sketch's own frame
+// (cm); `transform` places the sketch.
+function embossProbe({
+  body,
+  transform,
+  rects,
+  face,
+  faces = [face],
+  depth = 0.1,
+  moved,
+}) {
+  const rectLines = ([x0, y0, x1, y1]) => [
+    line(`${x0},${y0}`, `${x1},${y0}`),
+    line(`${x1},${y0}`, `${x1},${y1}`),
+    line(`${x1},${y1}`, `${x0},${y1}`),
+    line(`${x0},${y1}`, `${x0},${y0}`),
+  ];
+  const probe = body();
+  probe.version = 16;
+  probe.timeline.push(
+    {
+      name: "Marks",
+      entityType: "adsk::fusion::Sketch",
+      entity: {
+        name: "Marks",
+        transform,
+        curves: rects.flatMap(rectLines),
+        constraints: [],
+        dimensions: [],
+      },
+    },
+    {
+      name: "Emboss1",
+      entityType: "adsk::fusion::EmbossFeature",
+      entity: {
+        name: "Emboss1",
+        bodies: {
+          items: [{ type: "adsk::fusion::BRepBody", name: "Plate" }],
+        },
+        depth: { expression: `${depth * 10} mm`, value: depth },
+        horizontalDistance: { value: moved ?? 0 },
+        verticalDistance: { value: 0 },
+        rotationAngle: { value: 0 },
+        profiles: rects.map(([x0, y0, x1, y1]) => ({
+          type: "adsk::fusion::Profile",
+          sketch: "Marks",
+          area: (x1 - x0) * (y1 - y0),
+          centroid: [(x0 + x1) / 2, (y0 + y1) / 2, 0],
+          loops: 1,
+        })),
+      },
+      inputs: {
+        inputFaces: faces.map((f) => ({
+          type: "adsk::fusion::BRepFace",
+          ...f,
+        })),
+      },
+    },
+  );
+  return probe;
+}
+
+// The tops of the reliefs: every point of the body's mesh further out than
+// `out` says, in mm in the user's frame.
+function reliefTops(out) {
+  const plate = useStore
+    .getState()
+    .items.find(
+      (i) => i.name === "Plate" && i.type !== "sketch" && i.visible !== false,
+    );
+  const tops = [];
+  const { volume } = measure(plate, (p) => {
+    if (out(p)) tops.push(p);
+    return p;
+  });
+  return { volume, tops };
+}
+
+describe("a Fusion emboss", () => {
+  // A 20 x 20 x 5 mm plate, its top at z = 5 mm.
+  const square = () =>
+    plateProbe(
+      [
+        line("0,0", "2,0"),
+        line("2,0", "2,2"),
+        line("2,2", "0,2"),
+        line("0,2", "0,0"),
+      ],
+      4,
+      [1, 1, 0],
+    );
+
+  it("raises its profiles where they project onto a flat face, from a sketch facing into the body", async () => {
+    // The sketch lies on the plate's bottom facing down, its y axis turned
+    // over: drawn from below, a profile seen on the top is mirrored, and an
+    // emboss that took the sketch's frame as the face's would put the two
+    // rectangles in each other's places.
+    const plan = planFromProbe(
+      embossProbe({
+        body: square,
+        transform: [1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1],
+        rects: [
+          [0.2, -0.4, 0.6, -0.2],
+          [1.0, -1.6, 1.8, -1.2],
+        ],
+        face: { surface: "Plane", point: [1, 1, 0.5], normal: [0, 0, 1] },
+      }),
+    );
+    expect(plan.steps.map((s) => s.kind)).toEqual([
+      "sketch",
+      "extrude",
+      "sketch",
+      "emboss",
+    ]);
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const { volume, tops } = reliefTops((p) => p[2] > 5.5);
+    // 8 and 32 mm2 raised 1 mm.
+    expect(volume).toBeCloseTo(2040, 1);
+    const inRect = ([x0, y0, x1, y1]) =>
+      tops.filter(
+        (p) =>
+          p[0] > x0 - 1e-3 &&
+          p[0] < x1 + 1e-3 &&
+          p[1] > y0 - 1e-3 &&
+          p[1] < y1 + 1e-3,
+      );
+    const a = inRect([2, 2, 6, 4]);
+    const b = inRect([10, 12, 18, 16]);
+    expect(
+      a.length + b.length,
+      `relief tops outside the two rectangles: ${JSON.stringify(tops.filter((p) => !a.includes(p) && !b.includes(p)).slice(0, 4))}`,
+    ).toBe(tops.length);
+    const span = (pts, k) => [
+      Math.min(...pts.map((p) => p[k])),
+      Math.max(...pts.map((p) => p[k])),
+    ];
+    expect([...span(a, 0), ...span(a, 1)].map((v) => +v.toFixed(3))).toEqual([
+      2, 6, 2, 4,
+    ]);
+    expect([...span(b, 0), ...span(b, 1)].map((v) => +v.toFixed(3))).toEqual([
+      10, 18, 12, 16,
+    ]);
+  });
+
+  it("wraps its profiles round a cylinder, keeping their distance apart along it", async () => {
+    // A drum of radius 10 mm, 10 mm tall, and two 2 x 2 mm squares 6 mm
+    // apart on a plane 5 mm off its side.  Wrapped, their centres are
+    // 6 / 10 rad apart round the drum (34.38 degrees); projected straight
+    // across onto it they would be 36.87 degrees apart.
+    const drum = () => {
+      const probe = plateProbe(
+        [
+          {
+            type: "adsk::fusion::SketchCircle",
+            token: "c1",
+            construction: false,
+            center: { token: "p0", xyz: [0, 0, 0] },
+            radius: 1,
+          },
+        ],
+        Math.PI,
+        [0, 0, 0],
+      );
+      probe.timeline[1].entity.extentOne.distance = {
+        expression: "10 mm",
+        value: 1,
+      };
+      return probe;
+    };
+    const plan = planFromProbe(
+      embossProbe({
+        body: drum,
+        transform: [1, 0, 0, 0, 0, 0, -1, -1.5, 0, 1, 0, 0, 0, 0, 0, 1],
+        rects: [
+          [-0.1, 0.4, 0.1, 0.6],
+          [0.5, 0.4, 0.7, 0.6],
+        ],
+        face: { surface: "Cylinder", point: [0, -1, 0.5], normal: [0, -1, 0] },
+        depth: 0.05,
+      }),
+    );
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const { tops } = reliefTops((p) => Math.hypot(p[0], p[1]) > 10.25);
+    const deg = (p) => (Math.atan2(p[1], p[0]) * 180) / Math.PI;
+    const angles = tops.map(deg);
+    const mid = (lo, hi) => {
+      const a = angles.filter((x) => x > lo && x < hi);
+      return (Math.min(...a) + Math.max(...a)) / 2;
+    };
+    // Split either side of where the squares' middle projects: x = 3 mm.
+    const split = deg([3, -Math.sqrt(100 - 9)]);
+    const a = mid(-180, split);
+    const b = mid(split, 0);
+    expect(
+      b - a,
+      `centres at ${a.toFixed(2)} and ${b.toFixed(2)} degrees`,
+    ).toBeCloseTo(34.38, 0);
+    expect(a, "the first square's centre").toBeCloseTo(split - 17.19, 0);
+  });
+
+  it("wraps on past the faces it was given, round the wall beside them", async () => {
+    // A drum of radius 10 mm with flats 8 mm either side of its axis, and
+    // three 2 mm squares 10 mm apart facing the lower flat.  Fusion is given
+    // that flat and the curve to its right, and wraps the left square onto
+    // the curve on the left all the same: 4 mm round it from the flat's
+    // end, 0.4 rad (22.92 degrees).  Stopped at the faces it was given, the
+    // square was crushed flat onto the corner.  A boss on top makes the drum
+    // a combined body, whose wall has no one sketch outline to wrap round.
+    const arc = (a, b) => ({
+      type: "adsk::fusion::SketchArc",
+      token: `a${a}-${b}`,
+      construction: false,
+      center: { token: "o", xyz: [0, 0, 0] },
+      start: { token: `p${a}`, xyz: [...a.split(",").map(Number), 0] },
+      end: { token: `p${b}`, xyz: [...b.split(",").map(Number), 0] },
+      radius: 1,
+    });
+    const drum = () => {
+      const probe = plateProbe(
+        [
+          line("-0.6,-0.8", "0.6,-0.8"),
+          arc("0.6,-0.8", "0.6,0.8"),
+          line("0.6,0.8", "-0.6,0.8"),
+          arc("-0.6,0.8", "-0.6,-0.8"),
+        ],
+        Math.PI - 2 * (Math.acos(0.8) - 0.48),
+        [0, 0, 0],
+      );
+      const extrude = probe.timeline[1].entity;
+      extrude.extentOne.distance = { expression: "10 mm", value: 1 };
+      probe.timeline.push(
+        {
+          name: "Top",
+          entityType: "adsk::fusion::Sketch",
+          entity: {
+            name: "Top",
+            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1],
+            curves: [
+              line("-0.2,-0.2", "0.2,-0.2"),
+              line("0.2,-0.2", "0.2,0.2"),
+              line("0.2,0.2", "-0.2,0.2"),
+              line("-0.2,0.2", "-0.2,-0.2"),
+            ],
+            constraints: [],
+            dimensions: [],
+          },
+        },
+        {
+          name: "Boss",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          entity: {
+            ...extrude,
+            operation: 0,
+            extentOne: {
+              ...extrude.extentOne,
+              distance: { expression: "2 mm", value: 0.2 },
+            },
+            profile: {
+              items: [
+                {
+                  type: "adsk::fusion::Profile",
+                  sketch: "Top",
+                  area: 0.16,
+                  centroid: [0, 0, 0],
+                },
+              ],
+            },
+          },
+        },
+      );
+      return probe;
+    };
+    const plan = planFromProbe(
+      embossProbe({
+        body: drum,
+        transform: [1, 0, 0, 0, 0, 0, -1, -1.5, 0, 1, 0, 0, 0, 0, 0, 1],
+        rects: [
+          [-1.1, 0.4, -0.9, 0.6],
+          [-0.1, 0.4, 0.1, 0.6],
+          [0.9, 0.4, 1.1, 0.6],
+        ],
+        faces: [
+          { surface: "Plane", point: [0, -0.8, 0.5], normal: [0, -1, 0] },
+          {
+            surface: "Cylinder",
+            point: [Math.sqrt(0.75), -0.5, 0.5],
+            normal: [Math.sqrt(0.75), -0.5, 0],
+          },
+        ],
+        depth: 0.05,
+      }),
+    );
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const { tops } = reliefTops(
+      (p) => Math.hypot(p[0], p[1]) > 10.25 || p[1] < -8.25,
+    );
+    const deg = (p) => (Math.atan2(p[1], p[0]) * 180) / Math.PI;
+    const centre = (pts) => {
+      const a = pts.map(deg);
+      return (Math.min(...a) + Math.max(...a)) / 2;
+    };
+    const left = tops.filter((p) => p[0] < -6);
+    const flat = tops.filter((p) => Math.abs(p[0]) < 6);
+    const right = tops.filter((p) => p[0] > 6);
+    expect(centre(left), "the left square's centre, in degrees").toBeCloseTo(
+      deg([-6, -8]) - 22.92,
+      1,
+    );
+    expect(centre(right), "the right square's centre").toBeCloseTo(
+      deg([6, -8]) + 22.92,
+      1,
+    );
+    // The middle one stands square on the flat, 0.5 mm proud of it.
+    const xs = flat.map((p) => p[0]);
+    expect(
+      [Math.min(...xs), Math.max(...xs), ...flat.map((p) => p[1])].map(
+        (v) => +v.toFixed(3),
+      ),
+    ).toEqual([-1, 1, ...flat.map(() => -8.5)]);
+  });
+
+  it("leaves out an emboss of a text it couldn't place, and goes on with the body", async () => {
+    // The emboss of a text whose font isn't here is left out, as an
+    // extrude of nothing but that text is.  Failing it stopped the body: a
+    // chamfer jig whose "120" has no font lost its eleven later steps.
+    const text = {
+      type: "adsk::fusion::SketchText",
+      entityToken: "words",
+      text: "OK",
+      fontName: "No Such Font",
+      height: 0.3,
+      angle: 0,
+      position: { array: [0.5, 0.8, 0] },
+      isHorizontalFlip: false,
+      isVerticalFlip: false,
+    };
+    const probe = square();
+    probe.version = 16;
+    const box = {
+      minPoint: { array: [0.5, 0.8, 0] },
+      maxPoint: { array: [1.3, 1.1, 0] },
+    };
+    probe.timeline.push(
+      {
+        name: "Words",
+        entityType: "adsk::fusion::Sketch",
+        entity: {
+          name: "Words",
+          transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.5, 0, 0, 0, 1],
+          curves: [],
+          constraints: [],
+          dimensions: [],
+          texts: [
+            { ...text, boundingBox: { type: "adsk::core::BoundingBox3D" } },
+          ],
+        },
+      },
+      {
+        name: "Emboss1",
+        entityType: "adsk::fusion::EmbossFeature",
+        entity: {
+          name: "Emboss1",
+          bodies: {
+            items: [{ type: "adsk::fusion::BRepBody", name: "Plate" }],
+          },
+          depth: { expression: "1 mm", value: 0.1 },
+          horizontalDistance: { value: 0 },
+          verticalDistance: { value: 0 },
+          rotationAngle: { value: 0 },
+          profiles: [{ ...text, boundingBox: box }],
+        },
+        inputs: {
+          inputFaces: [
+            {
+              type: "adsk::fusion::BRepFace",
+              surface: "Plane",
+              point: [1, 1, 0.5],
+              normal: [0, 0, 1],
+            },
+          ],
+        },
+      },
+      {
+        name: "Grow",
+        entityType: "adsk::fusion::ExtrudeFeature",
+        entity: { ...probe.timeline[1].entity, operation: 0 },
+      },
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.map((s) => s.kind)).toContain("emboss");
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    expect(result.notes).toContain(
+      "Emboss1: not built, because its text wasn't placed",
+    );
+    expect(result.built.map((b) => b.step)).toContain("Grow");
+  });
+
+  it("leaves out an emboss Fusion's manipulator moved, and one an older probe wrote", () => {
+    const moved = planFromProbe(
+      embossProbe({
+        body: square,
+        transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.6, 0, 0, 0, 1],
+        rects: [[0.2, 0.2, 0.6, 0.4]],
+        face: { surface: "Plane", point: [1, 1, 0.5], normal: [0, 0, 1] },
+        moved: 0.3,
+      }),
+    );
+    expect(moved.steps.map((s) => s.kind)).not.toContain("emboss");
+    expect(moved.report.join("\n")).toMatch(
+      /Emboss1: not imported yet, because it moves its profiles along the faces \(horizontalDistance\)/,
+    );
+    const probe = embossProbe({
+      body: square,
+      transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.6, 0, 0, 0, 1],
+      rects: [[0.2, 0.2, 0.6, 0.4]],
+      face: { surface: "Plane", point: [1, 1, 0.5], normal: [0, 0, 1] },
+    });
+    delete probe.timeline.at(-1).entity.profiles;
+    const old = planFromProbe(probe);
+    expect(old.report.join("\n")).toMatch(
+      /Emboss1: not imported yet, because the dump doesn't say which profiles it embosses/,
+    );
+  });
+});

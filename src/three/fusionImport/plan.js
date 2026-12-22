@@ -47,6 +47,7 @@ import {
   moveStep,
   removeStep,
   splitStep,
+  embossStep,
 } from "./bodySteps.js";
 
 // Fusion sketch curves as PurpleCAD shapes, in sketch-local scene units.
@@ -591,6 +592,11 @@ export function stepIO(step) {
       };
     case "pattern":
       return { reads: bodies([step.source]), writes: bodies(step.copies) };
+    case "emboss":
+      return {
+        reads: [...sketches([step.sketch]), ...bodies([step.bodyName])],
+        writes: bodies([step.bodyName]),
+      };
     case "pushpull":
     case "fillet":
     case "chamfer":
@@ -796,6 +802,18 @@ export function planFromProbe(probe, { up } = {}) {
     else if (k === "RevolveFeature")
       planned = [
         revolveStep(entry, bodies, sketchTransforms, sketchLevels, report),
+      ];
+    else if (k === "EmbossFeature")
+      planned = [
+        embossStep(
+          entry,
+          bodies,
+          sketchTransforms,
+          sketchTexts,
+          here,
+          report,
+          sketchLevels,
+        ),
       ];
     else if (k === "FilletFeature")
       planned = bevelSteps(entry, bodies, here, report);
