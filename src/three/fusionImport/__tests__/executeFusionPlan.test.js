@@ -1015,6 +1015,140 @@ describe("executeFusionPlan", () => {
     }, 60000);
   });
 
+  describe("pipes", () => {
+    // A quarter circle of radius 2 on Fusion's XZ plane, from (2, 0, 0) up
+    // to (0, 0, 2): pi long.
+    const quarter = {
+      type: "adsk::fusion::SketchArc",
+      token: "quarter",
+      construction: false,
+      center: { token: "o", xyz: [0, 0, 0] },
+      start: { token: "s", xyz: [2, 0, 0] },
+      end: { token: "e", xyz: [0, 2, 0] },
+      radius: 2,
+    };
+    const pipeProbe = (over = {}, inputs = {}) => ({
+      format: "purplecad-fusion-probe",
+      version: 5,
+      userParameters: [],
+      timeline: [
+        {
+          name: "Path",
+          entityType: "adsk::fusion::Sketch",
+          entity: {
+            name: "Path",
+            transform: [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1],
+            curves: [quarter],
+            constraints: [],
+            dimensions: [],
+          },
+        },
+        {
+          name: "Pipe1",
+          entityType: "adsk::fusion::PipeFeature",
+          entity: {
+            operation: 3,
+            sectionType: 0,
+            isHollow: false,
+            sectionSize: { value: 0.4 },
+            sectionThickness: { value: 0.1 },
+            bodies: {
+              items: [{ type: "adsk::fusion::BRepBody", name: "Tube" }],
+            },
+            ...over,
+          },
+          inputs: {
+            distanceOne: { value: 1 },
+            path: { count: 1, items: [{ entity: { entityToken: "quarter" } }] },
+            ...inputs,
+          },
+        },
+      ],
+      bodies: [{ name: "Tube", volume: 0.04 * Math.PI ** 2 }],
+    });
+
+    // Fusion makes no sketch for a pipe's section, and the Pipe tool needs
+    // a region to carry, so the plan draws one where Fusion's section is:
+    // at the path's start, square to it.
+    it("plans a pipe as its section drawn square to the path's start", () => {
+      const plan = planFromProbe(pipeProbe());
+      const section = plan.steps.find((s) => s.name === "Pipe1 section");
+      expect(section, plan.report.join("\n")).toMatchObject({
+        kind: "sketch",
+        shapes: [{ type: "circle", cx: 0, cy: 0, r: 0.2 }],
+      });
+      expect(plan.steps.find((s) => s.name === "Pipe1")).toMatchObject({
+        kind: "pipe",
+        sketch: "Pipe1 section",
+        pathSketch: "Path",
+        pathIdx: 0,
+      });
+      const { x, y, z } = section.rotation;
+      const normal = new THREE.Vector3(0, 0, 1).applyEuler(
+        new THREE.Euler(x, y, z),
+      );
+      // Scene Y is Fusion's Z, the way the arc leaves (2, 0, 0).
+      expect(
+        [section.position, normal].map((v) =>
+          [v.x, v.y, v.z].map((c) => +c.toFixed(9) + 0),
+        ),
+      ).toEqual([
+        [2, 0, 0],
+        [0, 1, 0],
+      ]);
+      const hollow = planFromProbe(pipeProbe({ isHollow: true }));
+      expect(
+        hollow.steps.find((s) => s.name === "Pipe1 section").shapes,
+      ).toMatchObject([{ r: 0.2 }, { r: 0.1 }]);
+    });
+
+    it("leaves out a pipe the Pipe tool can't make the same", () => {
+      const skipped = (probe) => {
+        const plan = planFromProbe(probe);
+        expect(plan.steps.find((s) => s.kind === "pipe")).toBeUndefined();
+        return plan.report.find((r) => r.startsWith("Pipe1:"));
+      };
+      expect(skipped(pipeProbe({ sectionType: 1 }))).toBe(
+        "Pipe1: not imported yet, because its section is not a circle, which turns with the path",
+      );
+      expect(skipped(pipeProbe({}, { distanceOne: { value: 0.5 } }))).toBe(
+        "Pipe1: not imported yet, because it runs only part of the way along its path",
+      );
+      expect(
+        skipped(
+          pipeProbe({ isHollow: true, sectionThickness: { value: 0.2 } }),
+        ),
+      ).toBe(
+        "Pipe1: not imported yet, because its wall is as thick as the pipe, or the dump doesn't say",
+      );
+    });
+
+    // Fusion's section size is the pipe's diameter: a cup's handle, piped
+    // 3 mm, is 3 mm thick across its path's plane.
+    it("builds a pipe of its section's diameter, solid or hollow", async () => {
+      for (const [over, area] of [
+        [{}, 0.04 * Math.PI],
+        [{ isHollow: true }, 0.03 * Math.PI],
+      ]) {
+        useStore.getState().newDocument();
+        const result = await executeFusionPlan(planFromProbe(pipeProbe(over)));
+        expect(result.failed, result.notes.join("\n")).toEqual([]);
+        const items = useStore.getState().items;
+        const tube = items.find((i) => i.name === "Tube");
+        expect(tube.regenerator.kind).toBe("pipe");
+        expect(tube.regenerator.inPlace).toBeUndefined();
+        const volume = Math.abs(
+          occAddon.shapeVolume(
+            buildItemShapeLocal(tube, items, activePrecision()),
+            1e-6,
+          ),
+        );
+        // The section times the path's length, pi.
+        expect(volume, `volume ${volume} cm3`).toBeCloseTo(area * Math.PI, 5);
+      }
+    }, 60000);
+  });
+
   // A step that fails used to stop the whole import, so a fillet OCC refused
   // on one body lost every later step on every other body.  Now only what
   // the failed step writes is tainted: a later step reading it is skipped

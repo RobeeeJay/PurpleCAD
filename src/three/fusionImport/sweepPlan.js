@@ -3,6 +3,7 @@
 // drawn (sweep.js#inPlaceOf).  Split out of features.js.
 
 import * as THREE from "three";
+import { placement } from "./placement.js";
 import {
   OFF_PLANE,
   OPERATIONS,
@@ -24,20 +25,7 @@ const JOIN = 1e-4;
 // circle is a chain on its own.  Each entry is [index, start point, end
 // point] in path order.
 function chainFrom(shapes, start) {
-  const ends = (s) => {
-    if (s.type === "line")
-      return [
-        { x: s.x1, y: s.y1 },
-        { x: s.x2, y: s.y2 },
-      ];
-    if (s.type === "bezier") return [s.p0, s.p3];
-    if (s.type === "arc")
-      return [s.startAngle, s.endAngle].map((a) => ({
-        x: s.cx + s.r * Math.cos(a),
-        y: s.cy + s.r * Math.sin(a),
-      }));
-    return null;
-  };
+  const ends = shapeEnds;
   if (shapes[start]?.type === "circle") return { used: [start], closed: true };
   const first = ends(shapes[start] ?? {});
   if (!first) return null;
@@ -61,6 +49,66 @@ function chainFrom(shapes, start) {
       }
     }
   return { used, closed: near(a, b), ends: [a, b] };
+}
+
+// A shape's two ends in the direction it is drawn, for a chain to join.
+function shapeEnds(s) {
+  if (s.type === "line")
+    return [
+      { x: s.x1, y: s.y1 },
+      { x: s.x2, y: s.y2 },
+    ];
+  if (s.type === "bezier") return [s.p0, s.p3];
+  if (s.type === "arc")
+    return [s.startAngle, s.endAngle].map((a) => ({
+      x: s.cx + s.r * Math.cos(a),
+      y: s.cy + s.r * Math.sin(a),
+    }));
+  return null;
+}
+
+// A sweep's or pipe's path: Fusion's curves, found among the planned
+// sketches' shapes, and the chain the Pipe tool would follow from them.
+function findPath(f, sketchPieces, steps) {
+  const tokens = items(f.path).map((x) => x.entity?.entityToken);
+  if (!tokens.length || tokens.some((t) => !t))
+    return { why: "the dump doesn't name the curves of its path" };
+  // The Flower Watering Bud's pipes name splines no sketch lists.  Their
+  // curves can't be matched by geometry instead: the probe writes only a
+  // list's first 25 items, and they have 55 to 75 control points.
+  const pathSketch = [...sketchPieces.keys()].find((s) =>
+    tokens.every((t) => sketchPieces.get(s).has(t)),
+  );
+  if (!pathSketch)
+    return { why: "its path's curves aren't all in one sketch the dump has" };
+  const pieces = tokens.map((t) => sketchPieces.get(pathSketch).get(t));
+  const own = new Set(
+    pieces.flatMap((p) => [...Array(p.count).keys()].map((k) => p.start + k)),
+  );
+  const shapes = steps.findLast(
+    (s) => s.kind === "sketch" && s.name === pathSketch,
+  ).shapes;
+  const chain = chainFrom(shapes, pieces[0].start);
+  if (!chain)
+    return { why: "its path starts on a curve PurpleCAD's sweep can't follow" };
+  // The Pipe tool follows every curve joined end to end with the one it is
+  // given, so a path that stops where Fusion's sketch carries on would be
+  // swept further here.
+  if (chain.used.length !== own.size || chain.used.some((i) => !own.has(i)))
+    return {
+      why: "its path runs on into other curves of its sketch, which PurpleCAD's sweep would follow too",
+    };
+  return { pathSketch, pieces, chain, shapes };
+}
+
+// Why a sweep or pipe that goes only part of the way along its path isn't
+// imported, or null.
+function partWay(f) {
+  const one = f.distanceOne?.value;
+  const two = f.distanceTwo?.value ?? 0;
+  if (Math.abs((one ?? 1) - 1) > 1e-9 || Math.abs(two) > 1e-9)
+    return "it runs only part of the way along its path";
+  return null;
 }
 
 export function sweepStep(
@@ -113,32 +161,9 @@ export function sweepStep(
   if (profiles.some((p) => offPlane(p, level)))
     return skip("its profile lies off its sketch's plane");
 
-  // The path: Fusion's curves, found among the planned sketches' shapes.
-  const tokens = items(f.path).map((x) => x.entity?.entityToken);
-  if (!tokens.length || tokens.some((t) => !t))
-    return skip("the dump doesn't name the curves of its path");
-  const pathSketch = [...sketchPieces.keys()].find((s) =>
-    tokens.every((t) => sketchPieces.get(s).has(t)),
-  );
-  if (!pathSketch)
-    return skip("its path's curves aren't all in one sketch the dump has");
-  const pieces = tokens.map((t) => sketchPieces.get(pathSketch).get(t));
-  const own = new Set(
-    pieces.flatMap((p) => [...Array(p.count).keys()].map((k) => p.start + k)),
-  );
-  const shapes = steps.findLast(
-    (s) => s.kind === "sketch" && s.name === pathSketch,
-  ).shapes;
-  const chain = chainFrom(shapes, pieces[0].start);
-  if (!chain)
-    return skip("its path starts on a curve PurpleCAD's sweep can't follow");
-  // The Pipe tool follows every curve joined end to end with the one it is
-  // given, so a path that stops where Fusion's sketch carries on would be
-  // swept further here.
-  if (chain.used.length !== own.size || chain.used.some((i) => !own.has(i)))
-    return skip(
-      "its path runs on into other curves of its sketch, which PurpleCAD's sweep would follow too",
-    );
+  const path = findPath(f, sketchPieces, steps);
+  if (path.why) return skip(path.why);
+  const { pathSketch, pieces, chain } = path;
   // Along an open path the sweep runs from the end in the profile's plane
   // to the other; one that crosses the profile partway goes only part of
   // the way in Fusion, which this sweep doesn't.
@@ -160,11 +185,9 @@ export function sweepStep(
     );
     if (Math.min(...off) > ON_PLANE)
       return skip("neither end of its path is on its profile's plane");
-    const one = f.distanceOne?.value;
-    const two = f.distanceTwo?.value ?? 0;
-    if (Math.abs((one ?? 1) - 1) > 1e-9 || Math.abs(two) > 1e-9)
-      return skip("it sweeps only part of the way along its path");
   }
+  const part = partWay(f);
+  if (part) return skip(part);
   const bodyNames = items(entry.entity.bodies).map((b) => b.name);
   const participants = Array.isArray(f.participantBodies)
     ? f.participantBodies.map((b) => b.name).filter(Boolean)
@@ -199,4 +222,141 @@ export function sweepStep(
     pathSketch,
     pathIdx: pieces[0].start,
   };
+}
+
+// Which way a path leaves its start, in its sketch: into the shape that
+// starts or ends there.
+function startTangent(shapes, used, a) {
+  const near = (p) => Math.hypot(p.x - a.x, p.y - a.y) < JOIN;
+  for (const i of used) {
+    const s = shapes[i];
+    const e = shapeEnds(s);
+    if (!e) continue;
+    const atStart = near(e[0]);
+    if (!atStart && !near(e[1])) continue;
+    if (s.type === "line") {
+      const [p, q] = atStart ? e : [e[1], e[0]];
+      return { x: q.x - p.x, y: q.y - p.y };
+    }
+    if (s.type === "bezier") {
+      const [p, q, r] = atStart ? [s.p0, s.p1, s.p2] : [s.p3, s.p2, s.p1];
+      const d = { x: q.x - p.x, y: q.y - p.y };
+      return Math.hypot(d.x, d.y) > 1e-12 ? d : { x: r.x - p.x, y: r.y - p.y };
+    }
+    // An arc runs anticlockwise from its start angle.
+    const t = atStart ? s.startAngle : s.endAngle;
+    const k = atStart ? 1 : -1;
+    return { x: -k * Math.sin(t), y: k * Math.cos(t) };
+  }
+  return null;
+}
+
+// A Fusion Pipe: a circle of its section size (a ring when hollow) carried
+// along a path, the way PurpleCAD's Pipe tool carries a profile it moves to
+// the path's start.  Fusion makes no sketch for the section, so the plan
+// adds one there, square to the path, for the tool to find a region in.
+export function pipeSteps(
+  entry,
+  bodies,
+  sketchTransforms,
+  sketchLevels,
+  sketchPieces,
+  steps,
+  here,
+  report,
+) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const op = OPERATIONS[f.operation];
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return [];
+  };
+  if (!op) return skip("only new-body, join and cut pipes are imported");
+  // adsk.fusion.PipeSectionTypes: 0 circular, 1 square, 2 triangular.
+  if (f.sectionType !== 0)
+    return skip("its section is not a circle, which turns with the path");
+  const size = f.sectionSize?.value;
+  if (!(size > 0)) return skip("the dump doesn't give its section's size");
+  const r = size / 2;
+  const inner = f.isHollow ? r - (f.sectionThickness?.value ?? 0) : 0;
+  if (f.isHollow && !(inner > 0 && inner < r))
+    return skip("its wall is as thick as the pipe, or the dump doesn't say");
+  const cut = shortOf(f.path, "path curves") ?? shortOf(f.bodies, "bodies");
+  if (cut) return skip(cut);
+  const path = findPath(f, sketchPieces, steps);
+  if (path.why) return skip(path.why);
+  const part = partWay(f);
+  if (part) return skip(part);
+  const { pathSketch, pieces, chain, shapes } = path;
+
+  // The section's plane: at the path's start, its normal along the path,
+  // its x axis the path sketch's normal (square to a flat path).
+  // A closed path is a circle (which has no ends), or a chain whose ends
+  // meet.
+  const loop = shapes[pieces[0].start];
+  const start =
+    loop.type === "circle"
+      ? { x: loop.cx + loop.r, y: loop.cy }
+      : chain.ends[0];
+  const t2 =
+    loop.type === "circle"
+      ? { x: 0, y: 1 }
+      : startTangent(shapes, chain.used, start);
+  if (!t2)
+    return skip("its path starts on a curve PurpleCAD's sweep can't follow");
+  const m = new THREE.Matrix4().set(...sketchTransforms.get(pathSketch));
+  const level = sketchLevels.get(pathSketch) ?? 0;
+  const o = new THREE.Vector3(start.x, start.y, level).applyMatrix4(m);
+  const turn = new THREE.Matrix3().setFromMatrix4(m);
+  const z = new THREE.Vector3(t2.x, t2.y, 0).applyMatrix3(turn).normalize();
+  const x = new THREE.Vector3(0, 0, 1).applyMatrix3(turn).normalize();
+  const y = z.clone().cross(x);
+  const transform = [
+    ...[x.x, y.x, z.x, o.x],
+    ...[x.y, y.y, z.y, o.y],
+    ...[x.z, y.z, z.z, o.z],
+    ...[0, 0, 0, 1],
+  ];
+
+  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
+  const participants = Array.isArray(f.participantBodies)
+    ? f.participantBodies.map((b) => b.name).filter(Boolean)
+    : [];
+  const targets = participants.length ? participants : bodyNames;
+  if (op !== "new") {
+    const missing = targets.filter((b) => !bodies.has(b));
+    if (!targets.length || missing.length)
+      return skip(`its body ${missing.join(", ")} was not imported`);
+    if (targets.length !== 1)
+      return skip(`it ${op}s ${targets.length} bodies at once`);
+  } else if (bodyNames.length !== 1)
+    return skip(`it makes ${bodyNames.length} bodies`);
+  for (const b of bodyNames) bodies.add(b);
+
+  const sketch = `${name} section`;
+  const circle = (radius) => ({ type: "circle", cx: 0, cy: 0, r: radius });
+  const area = Math.PI * (r * r - inner * inner);
+  return [
+    {
+      kind: "sketch",
+      name: sketch,
+      ...placement(transform, here),
+      shapes: inner > 0 ? [circle(r), circle(inner)] : [circle(r)],
+      constraints: [],
+    },
+    {
+      kind: "pipe",
+      name,
+      op,
+      bodyNames,
+      targets,
+      sketch,
+      profiles: [{ area, centroid: [0, 0] }],
+      area,
+      centroid: [0, 0],
+      pathSketch,
+      pathIdx: pieces[0].start,
+    },
+  ];
 }

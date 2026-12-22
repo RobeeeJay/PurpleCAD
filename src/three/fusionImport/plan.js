@@ -16,7 +16,7 @@ import { worldToScene, canvasImage, placeCanvas } from "./placement.js";
 import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
 import { extrudeStep, kind, loftStep, revolveStep } from "./features.js";
-import { sweepStep } from "./sweepPlan.js";
+import { pipeSteps, sweepStep } from "./sweepPlan.js";
 import { sketchLevel, sketchStep } from "./sketchPlan.js";
 import {
   bevelSteps,
@@ -81,6 +81,7 @@ export function stepIO(step) {
         writes: bodies([...step.bodyNames, ...targets]),
       };
     case "sweep":
+    case "pipe":
       return {
         reads: [
           ...sketches([step.sketch, step.pathSketch]),
@@ -343,6 +344,17 @@ export function planFromProbe(probe, { up } = {}) {
           report,
         ),
       ];
+    else if (k === "PipeFeature")
+      planned = pipeSteps(
+        entry,
+        bodies,
+        sketchTransforms,
+        sketchLevels,
+        sketchPieces,
+        steps,
+        here,
+        report,
+      );
     else if (k === "EmbossFeature")
       planned = [
         embossStep(

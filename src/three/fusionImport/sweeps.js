@@ -189,6 +189,7 @@ export async function addRevolve(step, sketches, bodies, shown) {
 // A sweep the way the Pipe tool commits one in place
 // (cameraControls/sweep.js#commitPipe): built in world, so its position is
 // its bounding box's centre and it has no rotation.
+// A Fusion sweep or pipe, built by the Pipe tool.
 export async function addSweep(step, sketches, bodies, shown) {
   const store = useStore.getState();
   const profileSource = sectionSource(
@@ -206,7 +207,9 @@ export async function addSweep(step, sketches, bodies, shown) {
     pathRef,
     twistTurns: 0,
     autoRotate: false,
-    inPlace: true,
+    // A sweep leaves its profile where it is drawn; a pipe's section is
+    // carried to the path's start, as Fusion's is.
+    ...(step.kind === "sweep" && { inPlace: true }),
   };
   const result = await withCommitGuard(() =>
     pipeItem({
@@ -215,7 +218,8 @@ export async function addSweep(step, sketches, bodies, shown) {
       printPrecision,
     }),
   );
-  if (!result) throw new Error(`${step.name}: the sweep produced nothing`);
+  if (!result)
+    throw new Error(`${step.name}: the ${step.kind} produced nothing`);
   const id = maxItemId(useStore.getState().history) + 1;
   useStore.getState().addItem({
     id,

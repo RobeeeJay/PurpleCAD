@@ -683,10 +683,13 @@ export async function executeFusionPlan(plan) {
         else
           for (const n of step.bodyNames)
             if (!bodies.has(n)) tainted.set(`body:${n}`, step.name);
-      } else if (["loft", "revolve", "sweep"].includes(step.kind)) {
-        const add = { loft: addLoft, revolve: addRevolve, sweep: addSweep }[
-          step.kind
-        ];
+      } else if (["loft", "revolve", "sweep", "pipe"].includes(step.kind)) {
+        const add = {
+          loft: addLoft,
+          revolve: addRevolve,
+          sweep: addSweep,
+          pipe: addSweep,
+        }[step.kind];
         for (const id of await add(step, sketches, bodies, shown))
           built.push({ step: step.name, id });
       } else if (step.kind === "combine") {
