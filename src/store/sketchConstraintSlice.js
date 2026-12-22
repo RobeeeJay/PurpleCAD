@@ -23,18 +23,19 @@ import {
 import { cogShapeContours } from "../three/cogGeometry.js";
 import { textShapeContours } from "../three/sketchText.js";
 import { removeCopiesForEdit } from "./sketchPatternToolSlice.js";
+import { applyTextPathConstraints } from "../three/textOnPath.js";
 
 export const createSketchConstraintSlice = (set) => ({
   addSketchConstraints: (sketchId, newConstraints) =>
     set((state) => {
       pushSketchSnapshot(state, sketchId);
-      const updatedItems = state.items.map((item) =>
-        item.id === sketchId
-          ? Object.assign({}, item, {
-              constraints: [...(item.constraints || []), ...newConstraints],
-            })
-          : item,
-      );
+      const updatedItems = state.items.map((item) => {
+        if (item.id !== sketchId) return item;
+        const constraints = [...(item.constraints || []), ...newConstraints];
+        // A join can carry a text's path on to another shape.
+        const shapes = applyTextPathConstraints(item.shapes || [], constraints);
+        return Object.assign({}, item, { shapes, constraints });
+      });
       const updatedItem = updatedItems.find((i) => i.id === sketchId);
       const newHistory = state.history.map((entry) => {
         if (
@@ -44,6 +45,7 @@ export const createSketchConstraintSlice = (set) => ({
           return Object.assign({}, entry, {
             instruction: Object.assign({}, entry.instruction, {
               item: Object.assign({}, entry.instruction.item, {
+                shapes: updatedItem?.shapes,
                 constraints: updatedItem?.constraints,
               }),
             }),
@@ -422,8 +424,13 @@ export const createSketchConstraintSlice = (set) => ({
           });
         }
 
+        // Taking a join away can cut a text's path short.
+        const constraints = oldConstraints.filter(
+          (_, i) => i !== constraintIdx,
+        );
         return Object.assign({}, item, {
-          constraints: oldConstraints.filter((_, i) => i !== constraintIdx),
+          shapes: applyTextPathConstraints(oldShapes, constraints),
+          constraints,
         });
       });
       const updatedItem = updatedItems.find((i) => i.id === sketchId);

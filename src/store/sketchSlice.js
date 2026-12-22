@@ -6,7 +6,11 @@
 // survive reload + replay, persist, and return.
 
 import { applyDerivedShapes } from "../three/sketchDerived.js";
-import { makePathTextShape } from "../three/textOnPath.js";
+import {
+  applyTextPathConstraints,
+  makePathTextShape,
+  pathChain,
+} from "../three/textOnPath.js";
 import {
   pushSketchSnapshot,
   withOrphanFlags,
@@ -230,7 +234,7 @@ export const createSketchSlice = (set) => ({
                 c &&
                 makePathTextShape(
                   { text: s.text, height: s.height, font: s.font, ...s.path },
-                  item.shapes[c.pathIdx],
+                  pathChain(item.shapes, item.constraints, c.pathIdx),
                   tolerance,
                 );
               return onPath || s;
@@ -353,22 +357,24 @@ export const createSketchSlice = (set) => ({
   addSketchShapes: (sketchId, newShapes, newConstraints = []) =>
     set((state) => {
       pushSketchSnapshot(state, sketchId);
-      const updatedItems = state.items.map((item) =>
-        item.id === sketchId
-          ? Object.assign({}, item, {
-              shapes: [...(item.shapes || []), ...newShapes],
-              constraints: [
-                ...(item.constraints || []),
-                ...newConstraints,
-                ...autoHVConstraints(
-                  newShapes,
-                  (item.shapes || []).length,
-                  newConstraints,
-                ),
-              ],
-            })
-          : item,
-      );
+      const updatedItems = state.items.map((item) => {
+        if (item.id !== sketchId) return item;
+        const constraints = [
+          ...(item.constraints || []),
+          ...newConstraints,
+          ...autoHVConstraints(
+            newShapes,
+            (item.shapes || []).length,
+            newConstraints,
+          ),
+        ];
+        // A shape drawn on from a text's path joins the path.
+        const shapes = applyTextPathConstraints(
+          [...(item.shapes || []), ...newShapes],
+          constraints,
+        );
+        return Object.assign({}, item, { shapes, constraints });
+      });
       const updatedItem = updatedItems.find((i) => i.id === sketchId);
       const newHistory = state.history.map((entry) => {
         if (
@@ -536,22 +542,24 @@ export const createSketchSlice = (set) => ({
   addSketchShape: (sketchId, shape, newConstraints = []) =>
     set((state) => {
       pushSketchSnapshot(state, sketchId);
-      const updatedItems = state.items.map((item) =>
-        item.id === sketchId
-          ? Object.assign({}, item, {
-              shapes: [...(item.shapes || []), shape],
-              constraints: [
-                ...(item.constraints || []),
-                ...newConstraints,
-                ...autoHVConstraints(
-                  [shape],
-                  (item.shapes || []).length,
-                  newConstraints,
-                ),
-              ],
-            })
-          : item,
-      );
+      const updatedItems = state.items.map((item) => {
+        if (item.id !== sketchId) return item;
+        const constraints = [
+          ...(item.constraints || []),
+          ...newConstraints,
+          ...autoHVConstraints(
+            [shape],
+            (item.shapes || []).length,
+            newConstraints,
+          ),
+        ];
+        // A shape drawn on from a text's path joins the path.
+        const shapes = applyTextPathConstraints(
+          [...(item.shapes || []), shape],
+          constraints,
+        );
+        return Object.assign({}, item, { shapes, constraints });
+      });
       const updatedItem = updatedItems.find((i) => i.id === sketchId);
       const newHistory = state.history.map((entry) => {
         if (

@@ -246,4 +246,60 @@ test.describe.serial("Text on Path tool", () => {
       `ink from ${Math.min(...along)} to ${Math.max(...along)} on a ${length} line`,
     ).toBeLessThan(0.05 * length);
   });
+
+  // A line drawn on from the end of the text's line, with the line tool, is
+  // joined to it, and the path runs on along it: the centred text moves to
+  // the middle of the longer path, three quarters of the way along the first
+  // line when the second is half as long.
+  test("a line drawn on from its line's end carries the path on", async () => {
+    const along = async () => {
+      const [l, t] = (await sketch()).shapes;
+      const len = Math.hypot(l.x2 - l.x1, l.y2 - l.y1);
+      const ux = (l.x2 - l.x1) / len;
+      const uy = (l.y2 - l.y1) / len;
+      const pts = glyphPoints(t);
+      const mean =
+        pts.reduce((a, p) => a + (p.x - l.x1) * ux + (p.y - l.y1) * uy, 0) /
+        pts.length;
+      return { mean, len, l, ux, uy };
+    };
+    const before = await along();
+    expect(before.mean / before.len, "centred on its line").toBeCloseTo(0.5, 1);
+    const { l, len, ux, uy } = before;
+    const screen = (x, y) =>
+      page.evaluate(
+        (p) =>
+          window.__store
+            .getState()
+            ._cameraControls.worldToScreen(p.x, 0.005, -p.y),
+        { x, y },
+      );
+    const from = await screen(l.x2, l.y2);
+    // Turned down to the right: turned up, the end sat above the view, and
+    // the click landed on the toolbar.
+    const to = await screen(l.x2 + (uy * len) / 2, l.y2 - (ux * len) / 2);
+    await page.evaluate(() =>
+      window.__store.getState().setActiveSketchTool("line"),
+    );
+    await page.mouse.click(from.x, from.y);
+    await page.mouse.click(to.x, to.y);
+    await page.keyboard.press("Escape");
+    await page.evaluate(() =>
+      window.__store.getState().setActiveSketchTool(null),
+    );
+    await expect.poll(async () => (await sketch()).shapes.length).toBe(3);
+    const { constraints } = await sketch();
+    expect(constraints).toContainEqual({
+      type: "coincident",
+      shapeAIdx: 2,
+      pointA: "start",
+      shapeBIdx: 0,
+      pointB: "end",
+    });
+    const after = await along();
+    expect(
+      after.mean / after.len,
+      "the middle of a path one and a half lines long",
+    ).toBeCloseTo(0.75, 1);
+  });
 });

@@ -12,7 +12,12 @@ vi.mock("../../store.js", () => ({
 }));
 
 import { createSketchSlice } from "../../store/sketchSlice.js";
-import { makePathTextShape, pathFrame, pathTextLoops } from "../textOnPath.js";
+import {
+  makePathTextShape,
+  pathChain,
+  pathFrame,
+  pathTextLoops,
+} from "../textOnPath.js";
 import {
   averageCharWidth,
   capTop,
@@ -210,6 +215,128 @@ describe("text on a path", () => {
   });
 });
 
+// A path carries on through every line, arc and bezier joined end to end
+// with the picked shape by coincident constraints, the picked shape's way.
+describe("text on a chain of joined shapes", () => {
+  const coin = (a, pa, b, pb) => ({
+    type: "coincident",
+    shapeAIdx: a,
+    pointA: pa,
+    shapeBIdx: b,
+    pointB: pb,
+  });
+  const near = (p, x, y, what) => {
+    expect(p.x, `${what} x`).toBeCloseTo(x, 9);
+    expect(p.y, `${what} y`).toBeCloseTo(y, 9);
+  };
+
+  it("runs on round a corner into the line joined to the picked one's end", () => {
+    const shapes = [line(0, 0, 10, 0), line(10, 0, 10, 10)];
+    const f = pathFrame(pathChain(shapes, [coin(0, "end", 1, "start")], 0));
+    expect(f.length).toBeCloseTo(20, 12);
+    const p = f.at(15);
+    near(p, 10, 5, "halfway up the second");
+    expect([p.tx, p.ty]).toEqual([0, 1]);
+  });
+
+  it("runs a joined line drawn the other way backwards", () => {
+    const shapes = [line(0, 0, 10, 0), line(10, 10, 10, 0)];
+    const f = pathFrame(pathChain(shapes, [coin(0, "end", 1, "end")], 0));
+    const p = f.at(15);
+    near(p, 10, 5, "halfway up the second");
+    expect(p.ty, "still running up").toBeCloseTo(1, 12);
+  });
+
+  it("starts from the far end of a shape joined before the picked one", () => {
+    const shapes = [line(0, 0, 10, 0), line(10, 0, 10, 10)];
+    const f = pathFrame(pathChain(shapes, [coin(0, "end", 1, "start")], 1));
+    expect(f.length).toBeCloseTo(20, 12);
+    near(f.at(0), 0, 0, "the start");
+    near(f.at(20), 10, 10, "the end");
+  });
+
+  it("carries on through an arc and a bezier", () => {
+    const arc = {
+      type: "arc",
+      cx: 10,
+      cy: 5,
+      r: 5,
+      startAngle: -Math.PI / 2,
+      endAngle: Math.PI / 2,
+    };
+    const bez = {
+      type: "bezier",
+      p0: { x: 10, y: 10 },
+      p1: { x: 7, y: 10 },
+      p2: { x: 3, y: 10 },
+      p3: { x: 0, y: 10 },
+    };
+    const shapes = [line(0, 0, 10, 0), arc, bez];
+    const f = pathFrame(
+      pathChain(
+        shapes,
+        [coin(0, "end", 1, "start"), coin(1, "end", 2, "p0")],
+        0,
+      ),
+    );
+    expect(f.length).toBeCloseTo(10 + 5 * Math.PI + 10, 3);
+    near(f.at(10 + 2.5 * Math.PI), 15, 5, "the arc's far point");
+    const end = f.at(f.length);
+    expect(end.x).toBeCloseTo(0, 3);
+    expect(end.y).toBeCloseTo(10, 3);
+  });
+
+  it("closes round a loop of joined lines, so the text carries on past its start", () => {
+    const shapes = [
+      line(0, 0, 10, 0),
+      line(10, 0, 10, 10),
+      line(10, 10, 0, 10),
+      line(0, 10, 0, 0),
+    ];
+    const cons = [
+      coin(0, "end", 1, "start"),
+      coin(1, "end", 2, "start"),
+      coin(2, "end", 3, "start"),
+      coin(3, "end", 0, "start"),
+    ];
+    const chain = pathChain(shapes, cons, 2);
+    expect(chain.closed).toBe(true);
+    expect(chain.pieces.map((p) => p.shape)).toEqual([
+      shapes[2],
+      shapes[3],
+      shapes[0],
+      shapes[1],
+    ]);
+    expect(pathFrame(chain).length).toBeCloseTo(40, 12);
+  });
+
+  it("stops where the path branches", () => {
+    const shapes = [line(0, 0, 10, 0), line(10, 0, 20, 0), line(10, 0, 10, 10)];
+    const chain = pathChain(
+      shapes,
+      [coin(0, "end", 1, "start"), coin(0, "end", 2, "start")],
+      0,
+    );
+    expect(chain, "the picked line alone").toBe(shapes[0]);
+  });
+
+  it("lays the text across the whole chain", () => {
+    const shapes = [line(0, 0, 10, 0), line(10, 0, 10, 10)];
+    const path = pathChain(shapes, [coin(0, "end", 1, "start")], 0);
+    const loops = pathTextLoops(
+      { text: "IIII", height: 1, font: FONT, align: "fit" },
+      path,
+    );
+    // The first letter on the level line, the last up the second, on its
+    // left (x < 10).
+    const first = loops[0].pts;
+    const last = loops.at(-1).pts;
+    expect(Math.max(...first.map((p) => p.y))).toBeLessThan(1.5);
+    expect(Math.min(...last.map((p) => p.y))).toBeGreaterThan(8);
+    expect(Math.max(...last.map((p) => p.x))).toBeLessThan(10 + 1e-6);
+  });
+});
+
 describe("text on a path in a sketch", () => {
   const makeStore = () => {
     const path = line(0, 0, 30, 0);
@@ -285,6 +412,76 @@ describe("text on a path in a sketch", () => {
       line(0, 10, 30, 10),
     );
     expect(moved.contours).toEqual(laid.contours);
+  });
+
+  // A line drawn on from the path's end, or joined to it with the coincident
+  // tool, carries the text on; taking the join away cuts it short again.
+  it("runs on along a line joined to its path, and back when the join goes", () => {
+    const store = makeStore();
+    const join = {
+      type: "coincident",
+      shapeAIdx: 0,
+      pointA: "end",
+      shapeBIdx: 2,
+      pointB: "start",
+    };
+    const text = () => store.getState().items[0].shapes[1];
+    const middle = () => {
+      const t = text();
+      const xs = t.contours.flat().map((p) => p.x + t.x);
+      return (Math.min(...xs) + Math.max(...xs)) / 2;
+    };
+    // Centred, so where the path ends shows.
+    store.getState().updateSketchShape(1, 1, {
+      ...text(),
+      path: { ...text().path, align: "center" },
+    });
+    expect(middle(), "centred on the 30 line").toBeCloseTo(15, 0);
+    // Drawn on from its end: centred on the corner of a 60-long path.
+    store.getState().addSketchShapes(1, [line(30, 0, 30, 30)], [join]);
+    expect(middle(), "at the corner").toBeGreaterThan(27);
+    // Exactly the text laid along the two lines as one path.
+    const sketch = store.getState().items[0];
+    const laid = makePathTextShape(
+      { text: "Hi", height: 3, font: FONT, ...text().path },
+      pathChain(sketch.shapes, sketch.constraints, 0),
+    );
+    expect(laid.contours).toEqual(text().contours);
+    expect(pathChain(sketch.shapes, sketch.constraints, 0).type).toBe("chain");
+    const idx = () =>
+      store
+        .getState()
+        .items[0].constraints.findIndex((c) => c.type === "coincident");
+    store.getState().deleteSketchConstraint(1, idx());
+    expect(middle(), "the join gone").toBeCloseTo(15, 0);
+    store.getState().addSketchConstraints(1, [join]);
+    expect(middle(), "joined again").toBeGreaterThan(27);
+  });
+
+  it("runs on along a line drawn on from its path's end", () => {
+    const store = makeStore();
+    const t = store.getState().items[0].shapes[1];
+    store
+      .getState()
+      .updateSketchShape(1, 1, { ...t, path: { ...t.path, align: "end" } });
+    // As the line tool adds a line started on the path's end.
+    store.getState().addSketchShape(1, line(30, 0, 30, 30), [
+      {
+        type: "coincident",
+        shapeAIdx: 0,
+        pointA: "end",
+        shapeBIdx: 2,
+        pointB: "start",
+      },
+    ]);
+    const sketch = store.getState().items[0];
+    const laid = makePathTextShape(
+      { text: "Hi", height: 3, font: FONT, ...sketch.shapes[1].path },
+      pathChain(sketch.shapes, sketch.constraints, 0),
+    );
+    // End-justified, it now ends at the top of the new line.
+    expect(sketch.shapes[1].y, "up the new line").toBeGreaterThan(20);
+    expect(sketch.shapes[1].contours).toEqual(laid.contours);
   });
 
   it("keeps its outline, and loses the link, when its path is deleted", () => {

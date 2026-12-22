@@ -321,6 +321,7 @@ const TextDialog = () => {
       textDraft,
       sketch.shapes || [],
       textSimplifyTol(),
+      sketch.constraints || [],
     );
     if (!shape) return;
     const store = useStore.getState();

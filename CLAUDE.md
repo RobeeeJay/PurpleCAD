@@ -1772,11 +1772,17 @@ sources are picked) that reuses the creation UI.
   An outline must have no zero-length segment: OCC's wire builder rejects the
   whole profile (the cog's first cut had a duplicated base-circle point).
   Text can also follow a path (`textOnPath.js`): the shape is still `text`,
-  with `path: { offset, align, flip }`, and a `textPath` constraint names the
-  path by `pathIdx`. Its contours are re-laid by `applyDerivedShapes`
+  with `path: { offset, align, flip, spacing, below }`, and a `textPath`
+  constraint names the picked shape by `pathIdx`. The path runs on through
+  every line, arc and bezier joined end to end with it by coincidents
+  (`pathChain`), so hand `makePathTextShape` the chain, not
+  `shapes[pathIdx]`. Its contours are re-laid by `applyDerivedShapes`
   (`sketchDerived.js`), the one chain that also re-derives mirror and pattern
   copies -- a store path that moves sketch shapes without it leaves the text
-  behind. A text shape's `contours` are therefore NOT always straight text
+  behind -- and, since a join can lengthen or cut the path, by
+  `applyTextPathConstraints` wherever constraints are added or deleted
+  (`addSketchShape(s)`, `addSketchConstraints`, `deleteSketchConstraint`).
+  A text shape's `contours` are therefore NOT always straight text
   at its anchor: rebuild one through `makePathTextShape` when it has `path`,
   never `makeTextShape` (`ensureTextContours` does this).
 - **Sketch region finding enumerates EVERY simple cycle -- and that explodes
