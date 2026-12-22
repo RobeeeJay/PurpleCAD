@@ -822,6 +822,38 @@ describe("an Offset Faces result is a solid later steps can build on", () => {
     }
   });
 
+  // A peg standing on the face, its foot chamfered: the face's loop round
+  // the foot is the cone's wide circle, and the cone runs up out of the face
+  // to the peg.  Fusion carries the chamfer whole with the face, as it does a
+  // countersink's, and the plain peg above it gets shorter (a tape
+  // dispenser's hinge peg); BRepOffset left two faces elsewhere on that body
+  // unorientable.
+  it("carries a peg's chamfered foot along with the face it stands on", () => {
+    const part = (top) =>
+      addon.booleanOp(
+        [
+          addon.booleanOp(
+            [
+              addon.makeBox(-2, 0, -2, 2, top, 2),
+              addon.makeCylinder(top, 0.15, 2 - top),
+            ],
+            "union",
+          ),
+          addon.makeCone(top, 0.3, 0.15, 0.15),
+        ],
+        "union",
+      );
+    const face = {
+      faces: [{ nx: 0, ny: 1, nz: 0, cx: 1.5, cy: 1, cz: 1.5, onFace: true }],
+    };
+    for (const d of [0.1, -0.05]) {
+      const moved = addon.pushPullFaces(part(1), face, d, true);
+      const gap = apart(moved, part(1 + d));
+      expect(gap, `by ${d}: volume apart ${gap}`).toBeLessThan(1e-9);
+      expect(takesBoolean(moved), `by ${d}: a boolean takes it`).toBe(true);
+    }
+  });
+
   // BRepOffset rebuilds every face of the body, and where it meets two
   // spline sides again it can leave a vertex a micron or so further from the
   // new edge than the tolerance it gave it.  BRepCheck then calls the solid

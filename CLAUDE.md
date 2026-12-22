@@ -814,6 +814,10 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   (`ChamferAroundCircle`) is filled back to its corner, swept and cut again
   (`OffsetColumn`). The circle can be several arcs, wherever the faces'
   seams fall: a bore turned over met its cone in two.
+  A peg standing in a hole of the face, its foot chamfered, goes the same
+  way with the cone on the OUTSIDE (`RoundChamfer::above`): Fusion keeps the
+  chamfer whole and shortens the plain peg above it (a tape dispenser's
+  hinge peg), where BRepOffset broke two faces elsewhere on the body.
   **The unifier rewrites the shape it is given.** The offset's unify was
   refused as invalid and the raw result kept -- which the failed unify had
   already broken: invalid, meshing 0.02 cm3 too big. Every unify try now

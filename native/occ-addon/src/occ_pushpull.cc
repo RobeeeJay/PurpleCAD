@@ -37,14 +37,16 @@ static bool OnOneCircle(const TopoDS_Shape& edges, gp_Circ* circ) {
 
 // A chamfer round a loop of `face` that is a circle: the cone `g` beside
 // `edge`, one of the loop's edges, runs on an axis along the face's outward
-// normal `out`, down into the body to a second circle, where a cylinder on
-// the same axis carries on -- a countersunk hole's bore, or the side of a
-// chamfered round end.
+// normal `out` to a second circle, where a cylinder on the same axis carries
+// on.  Down into the body, that is a countersunk hole's bore or the side of a
+// chamfered round end; up out of a hole in the face, a peg standing on it
+// with its foot chamfered (`above`).
 struct RoundChamfer {
   gp_Pnt top;   // centre of the circle on the face
   double r0;    // its radius
   double rb;    // the cylinder's
-  double h;     // how far below the face the cone meets the cylinder
+  double h;     // how far from the face the cone meets the cylinder
+  bool above;   // the cone is on the face's outward side
 };
 
 static bool ChamferAroundCircle(
@@ -96,14 +98,16 @@ static bool ChamferAroundCircle(
   gp_Circ bottom;
   if (!OnOneCircle(far, &bottom)) return false;
   const double h = gp_Vec(bottom.Location(), top.Location()).Dot(out);
-  if (h < 1e-9 || gp_Lin(axis).Distance(bottom.Location()) > 1e-7 ||
+  const bool above = h < 0;
+  if (std::abs(h) < 1e-9 || (above && !hole) ||
+      gp_Lin(axis).Distance(bottom.Location()) > 1e-7 ||
       std::abs(bottom.Radius() - rb) > 1e-7)
     return false;
-  // A countersink narrows into its bore; a round end's chamfer widens out
-  // to its side.
+  // A countersink narrows into its bore, and a peg's foot up to the peg; a
+  // round end's chamfer widens out to its side.
   if (hole ? bottom.Radius() >= top.Radius() : bottom.Radius() <= top.Radius())
     return false;
-  *ch = {top.Location(), top.Radius(), bottom.Radius(), h};
+  *ch = {top.Location(), top.Radius(), bottom.Radius(), std::abs(h), above};
   return true;
 }
 
@@ -310,7 +314,10 @@ static bool PrismMatchesOffset(const TopoDS_Shape& shape,
 // out 1 mm lower and no wider, the bores run on down to meet them.  Widened
 // instead, as BRepOffset extends a cone, the base came out 0.068 cm3 short,
 // and one countersink broke into a slot beside it, after which BRepOffset
-// returned no solid at all.
+// returned no solid at all.  A peg's chamfered foot goes the same way: a
+// Pac-Man tape dispenser's hinge peg, its face offset 0.2 mm towards the
+// tip, kept its 1.5 mm chamfer whole in Fusion and lost 0.2 mm of the plain
+// peg above it; BRepOffset made two faces elsewhere on the body unorientable.
 static TopoDS_Shape OffsetColumn(
     const TopoDS_Face& face, const gp_Vec& vec, const gp_Dir& out,
     const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces) {
@@ -320,17 +327,23 @@ static TopoDS_Shape OffsetColumn(
   const TopoDS_Shape prism = prismMk.Shape();
   const gp_Dir dir(vec);
   const double len = vec.Magnitude();
-  // What a chamfer took off, between its cone and the corner it replaced,
-  // with its circle on the face at `top`.
-  auto cutAway = [&](const RoundChamfer& ch, const gp_Pnt& top) {
-    const gp_Ax2 up(top.Translated(gp_Vec(out) * -ch.h), out);
+  // What lies between a chamfer's cone and the corner it replaced, with its
+  // circle on the face at `top`: air under the face, material over it.
+  auto between = [&](const RoundChamfer& ch, const gp_Pnt& top) {
+    const gp_Ax2 up(ch.above ? top : top.Translated(gp_Vec(out) * -ch.h), out);
     const TopoDS_Shape cone =
-        BRepPrimAPI_MakeCone(up, ch.rb, ch.r0, ch.h).Shape();
+        ch.above ? BRepPrimAPI_MakeCone(up, ch.r0, ch.rb, ch.h).Shape()
+                 : BRepPrimAPI_MakeCone(up, ch.rb, ch.r0, ch.h).Shape();
     const TopoDS_Shape cyl = BRepPrimAPI_MakeCylinder(up, ch.rb, ch.h).Shape();
     return ch.rb < ch.r0 ? BRepAlgoAPI_Cut(cone, cyl).Shape()
                          : BRepAlgoAPI_Cut(cyl, cone).Shape();
   };
-  TopTools_ListOfShape fill, moved;
+  // Carried with a pulled face, a chamfer's air is filled where it was and
+  // opened where it goes; so is a peg foot's material carried with a pushed
+  // one, which the column cuts away.  The other way round, the moved chamfer
+  // is simply added to the column: none of the old one lies outside it.
+  const bool pull = vec.Dot(gp_Vec(out)) > 0;
+  TopTools_ListOfShape fill, minus, plus;
   for (TopExp_Explorer w(face, TopAbs_WIRE); w.More(); w.Next()) {
     TopExp_Explorer e(w.Current(), TopAbs_EDGE);
     if (!e.More()) continue;
@@ -350,11 +363,15 @@ static TopoDS_Shape OffsetColumn(
       const TopoDS_Shape narrow = BRepPrimAPI_MakeCylinder(
           along, std::min(ch.r0, ch.rb), len).Shape();
       fill.Append(BRepAlgoAPI_Cut(wide, narrow).Shape());
-      moved.Append(cutAway(ch, ch.top.Translated(vec)));
-      if (vec.Dot(gp_Vec(out)) > 0) fill.Append(cutAway(ch, ch.top));
+      if (pull != ch.above) {
+        fill.Append(between(ch, ch.top));
+        minus.Append(between(ch, ch.top.Translated(vec)));
+      } else {
+        plus.Append(between(ch, ch.top.Translated(vec)));
+      }
     }
   }
-  if (moved.IsEmpty()) return prism;
+  if (fill.IsEmpty()) return prism;
   auto run = [](BRepAlgoAPI_BooleanOperation& op, const TopoDS_Shape& a,
                 const TopTools_ListOfShape& tools) {
     TopTools_ListOfShape args;
@@ -366,20 +383,19 @@ static TopoDS_Shape OffsetColumn(
     if (!op.IsDone()) throw std::runtime_error("the chamfer would not move");
     return op.Shape();
   };
-  if (vec.Dot(gp_Vec(out)) > 0) {
-    // Pulled out: the old chamfers filled, the moved ones left open.  None
-    // of a moved chamfer lies in the body as it was, so taking it out of
-    // what is added takes nothing else.
-    BRepAlgoAPI_Fuse grow;
-    const TopoDS_Shape column = run(grow, prism, fill);
+  // Taking a moved chamfer out of the column takes nothing else: none of
+  // it lies in the body as it was (air) or outside it (a peg's foot).
+  BRepAlgoAPI_Fuse grow;
+  TopoDS_Shape column = run(grow, prism, fill);
+  if (!minus.IsEmpty()) {
     BRepAlgoAPI_Cut open;
-    return run(open, column, moved);
+    column = run(open, column, minus);
   }
-  // Pushed in: the moved chamfers cut too.  Each old one lies inside the
-  // prism or its moved self, so nothing of it is left to fill.
-  for (const auto& m : moved) fill.Append(m);
-  BRepAlgoAPI_Fuse cutter;
-  return run(cutter, prism, fill);
+  if (!plus.IsEmpty()) {
+    BRepAlgoAPI_Fuse add;
+    column = run(add, column, plus);
+  }
+  return column;
 }
 
 // BRepOffset rebuilds every face of the body, not only the moved ones, and
