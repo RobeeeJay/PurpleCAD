@@ -783,6 +783,11 @@ Val MakePipe(Js& js) {
   Val holeCurves = js.argc() > 8 ? js[8] : nullptr;
   // The path's exact curves, in world space (BuildWorldCurveWire).
   Val pathCurves = js.argc() > 9 ? js[9] : nullptr;
+  // A sweep in place, as Fusion's: the profile stays where its sketch has it
+  // (origin, then x, y and z axes, of the frame its loops are drawn in about
+  // cx, cy) instead of being moved to the path's start, square to it.
+  Val placeArg = js.argc() > 10 ? js[10] : nullptr;
+  const bool inPlace = placeArg != nullptr && js.isTypedArray(placeArg);
   size_t nPath = path.ElementLength() / 3;
   if (nPath < 2) throw std::runtime_error("pipe path needs at least 2 points");
 
@@ -816,6 +821,34 @@ Val MakePipe(Js& js) {
     d = gp_Dir(v);
     return true;
   };
+
+  if (inPlace) {
+    if (custom)
+      throw std::runtime_error("a sweep in place takes no twist or rotation");
+    F64 m = js.f64(placeArg);
+    if (m.ElementLength() < 12)
+      throw std::runtime_error("sweep placement needs 12 numbers");
+    TopoDS_Wire spine =
+        exactPath ? spineWire() : WorldWireArg(js, path, pathCurves, false);
+    if (spine.IsNull()) throw std::runtime_error("pipe path wire failed");
+    TopoDS_Face face =
+        BuildProfileFace(js, outer, holes, cx, cy, outerCurves, holeCurves);
+    gp_Trsf place;
+    place.SetTransformation(gp_Ax3(gp_Pnt(m[0], m[1], m[2]),
+                                   gp_Dir(m[9], m[10], m[11]),
+                                   gp_Dir(m[3], m[4], m[5])));
+    place.Invert();
+    TopoDS_Face placed =
+        TopoDS::Face(BRepBuilderAPI_Transform(face, place, true).Shape());
+    // MakePipe finds where along the spine the profile sits and sweeps from
+    // there, so the spine needs no re-ordering: a stadium-shaped loop gave
+    // the same ring started on each of its four sides, and a line drawn
+    // towards the profile swept it the right way (pipe.test.js).
+    BRepOffsetAPI_MakePipe pipe(spine, placed);
+    pipe.Build(CancelRange());
+    if (!pipe.IsDone()) throw std::runtime_error("pipe sweep failed");
+    return js.makeNumber(StoreShape(pipe.Shape()));
+  }
 
   if (!custom) {
     // Plain pipe: spine + a single start-oriented profile.

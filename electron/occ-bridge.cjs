@@ -372,7 +372,7 @@ function pipePathWorld(pathRef, allItems, precision) {
 
 // The renderer pre-bakes the live profile polygon into source.profile.polygon2D
 // (like revolve); the path is resolved from the live sketch in allItems.
-function pipeArgs(profileSource, pathRef, allItems, precision) {
+function pipeArgs(profileSource, pathRef, allItems, precision, inPlace) {
   const poly =
     profileSource && profileSource.profile && profileSource.profile.polygon2D;
   if (!poly || poly.length < 3) return null;
@@ -388,7 +388,20 @@ function pipeArgs(profileSource, pathRef, allItems, precision) {
     cx: c.x, cy: c.y, pathFlat,
     // The path's curves too, for a sweep made since exact curves.
     pathCurves: profileSource.profile.curves2D ? pathWorld.curves : null,
+    placement: inPlace ? profilePlacement(profileSource.profile, c) : null,
   };
+}
+
+// The frame a profile's loops are drawn in, about its centre c (mirrors
+// occOps.js).
+function profilePlacement(profile, c) {
+  const r = profile.rotation || { x: 0, y: 0, z: 0 };
+  const axis = (x, y, z) => {
+    const v = applyEulerXYZ(x, y, z, r.x || 0, r.y || 0, r.z || 0);
+    return [v.x, v.y, v.z];
+  };
+  const o = polyToWorld([c], profile.position, profile.rotation)[0];
+  return new Float64Array([o.x, o.y, o.z, ...axis(1, 0, 0), ...axis(0, 1, 0), ...axis(0, 0, 1)]);
 }
 
 // ── Loft helpers (mirror occOps.js) ──────────────────────────────────────
@@ -1089,11 +1102,12 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "pipe") {
-      const args = pipeArgs(regen.profileSource, regen.pathRef, allItems, precision);
+      const args = pipeArgs(regen.profileSource, regen.pathRef, allItems, precision, regen.inPlace);
       if (!args) return null;
       const resultId = occ.makePipe(
         args.outerFlat, args.holesFlat, args.cx, args.cy, args.pathFlat,
         regen.twistTurns ?? 0, !!regen.autoRotate, args.outerCurves, args.holeCurves, args.pathCurves,
+        args.placement,
       );
       if (!resultId) return null;
       const off = resultCenterOffset(regen, item);
@@ -1979,8 +1993,8 @@ function revolveItem({ source, axis, angleRad, prismSides, offsetPerRotation, al
 }
 
 // Sweep a sketch profile along a path polyline (mirrors occOps.js#pipeItem).
-function pipeItem({ profileSource, pathRef, twistTurns, autoRotate, allItems, printPrecision }) {
-  const args = pipeArgs(profileSource, pathRef, allItems, printPrecision);
+function pipeItem({ profileSource, pathRef, twistTurns, autoRotate, inPlace, allItems, printPrecision }) {
+  const args = pipeArgs(profileSource, pathRef, allItems, printPrecision, inPlace);
   if (!args) {
     throw new Error(
       "Pipe needs a closed profile loop and a path line on another sketch.",
@@ -1989,6 +2003,7 @@ function pipeItem({ profileSource, pathRef, twistTurns, autoRotate, allItems, pr
   const resultId = occ.makePipe(
     args.outerFlat, args.holesFlat, args.cx, args.cy, args.pathFlat,
     twistTurns ?? 0, !!autoRotate, args.outerCurves, args.holeCurves, args.pathCurves,
+    args.placement,
   );
   if (!resultId) throw new Error("Pipe produced no geometry.");
 

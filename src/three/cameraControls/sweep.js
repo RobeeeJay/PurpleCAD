@@ -52,8 +52,12 @@ const prismSidesOf = (params) =>
   params?.prism ? Math.max(3, Math.round(Number(params.sides) || 3)) : 0;
 // Pipe: full turns the profile twists over the sweep, and whether the section
 // auto-rotates to follow the path tangent.
-const twistTurnsOf = (params) => Number(params?.twistTurns) || 0;
-const autoRotateOf = (params) => !!params?.autoRotate;
+// In place, the profile stays where its sketch has it (as Fusion's Sweep
+// does), and OCC's in-place pipe takes no twist or rotation.
+const inPlaceOf = (params) => !!params?.inPlace;
+const twistTurnsOf = (params) =>
+  inPlaceOf(params) ? 0 : Number(params?.twistTurns) || 0;
+const autoRotateOf = (params) => !inPlaceOf(params) && !!params?.autoRotate;
 
 // Screen-space distance from P to segment AB.
 const segDist = (px, py, ax, ay, bx, by) => {
@@ -458,6 +462,7 @@ export function createSweepHelpers({
     pathRef,
     twistTurns,
     autoRotate,
+    inPlace,
     ghostItemId,
   }) => {
     const printPrecision = activePrecision();
@@ -469,6 +474,7 @@ export function createSweepHelpers({
         pathRef,
         twistTurns,
         autoRotate,
+        inPlace,
         allItems: itemsRef.current,
         printPrecision,
       });
@@ -515,6 +521,7 @@ export function createSweepHelpers({
         pathRef: sm.path,
         twistTurns: twistTurnsOf(sm.params),
         autoRotate: autoRotateOf(sm.params),
+        inPlace: inPlaceOf(sm.params),
       });
       return;
     }
@@ -582,6 +589,7 @@ export function createSweepHelpers({
     const profileSource = buildProfileSource(sm.profile);
     const twistTurns = twistTurnsOf(sm.params);
     const autoRotate = autoRotateOf(sm.params);
+    const inPlace = inPlaceOf(sm.params);
     const printPrecision = activePrecision(store);
     let result;
     try {
@@ -591,6 +599,7 @@ export function createSweepHelpers({
         pathRef: sm.path,
         twistTurns,
         autoRotate,
+        inPlace,
         allItems: itemsRef.current,
         printPrecision,
       });
@@ -609,6 +618,7 @@ export function createSweepHelpers({
       pathRef: sm.path,
       twistTurns,
       autoRotate,
+      ...(inPlace && { inPlace }),
       centerOffset,
       regeneratedAt: printPrecision,
     };
@@ -810,83 +820,9 @@ export function createSweepHelpers({
   };
 }
 
-// Open the rich Revolve editor (RevolveEditDialog): a sweep session seeded from
-// the committed revolve's recipe, with `editing` set so the dialog drives it
-// (params + re-pick profile/axis) while the original solid is hidden.  Confirm
-// replaces the original in place (via the retarget commit path).
-export function beginRevolveEdit(itemId, entryId) {
-  const store = useStore.getState();
-  const item = store.items.find((i) => i.id === itemId);
-  const r = item?.regenerator;
-  if (!r || r.kind !== "revolve") return;
-  const p = r.source?.profile;
-  store.setSweepSelectMode({
-    kind: "revolve",
-    editing: true,
-    profile: profileSnapshot(p),
-    axis: r.axis,
-    secondProfile: null,
-    params: {
-      rotations: (r.angleRad ?? 2 * Math.PI) / (2 * Math.PI),
-      offsetPerRotation: (r.offsetPerRotation ?? 0) * MM_PER_UNIT,
-      prism: (r.prismSides ?? 0) >= 3,
-      sides: r.prismSides >= 3 ? r.prismSides : 6,
-    },
-  });
-  store.setSweepRetargetTarget({ itemId, entryId });
-}
-
-// Re-open the Pipe tool to retarget a committed pipe (re-pick the profile/path),
-// seeded from its regenerator.  Mirrors beginRevolveEdit (minus the dialog).
-export function beginPipeRetarget(itemId, entryId) {
-  const store = useStore.getState();
-  const item = store.items.find((i) => i.id === itemId);
-  const r = item?.regenerator;
-  if (!r || r.kind !== "pipe") return;
-  const p = r.profileSource?.profile;
-  store.setSweepSelectMode({
-    kind: "pipe",
-    profile: profileSnapshot(p),
-    path: r.pathRef,
-    axis: null,
-    secondProfile: null,
-    params: {
-      twistTurns: r.twistTurns ?? 0,
-      autoRotate: !!r.autoRotate,
-    },
-  });
-  store.setSweepRetargetTarget({ itemId, entryId });
-}
-
-// A profile pick-snapshot reconstructed from a stored extrude source's profile.
-const profileSnapshot = (p) =>
-  p
-    ? {
-        sketchId: p.sketchId,
-        profileCentroid: p.profileCentroid,
-        polygon2D: p.polygon2D,
-        holes: p.holes || [],
-        curves2D: p.curves2D,
-        position: p.position,
-        rotation: p.rotation,
-        normalWorld: p.normalWorld,
-      }
-    : null;
-
-// Re-open the Loft tool to retarget a committed loft (re-pick both profiles),
-// seeded from its regenerator.  Mirrors beginPipeRetarget.
-export function beginLoftRetarget(itemId, entryId) {
-  const store = useStore.getState();
-  const item = store.items.find((i) => i.id === itemId);
-  const r = item?.regenerator;
-  if (!r || r.kind !== "loft") return;
-  store.setSweepSelectMode({
-    kind: "loft",
-    profile: profileSnapshot(r.profileSource?.profile),
-    secondProfile: profileSnapshot(r.secondProfileSource?.profile),
-    path: null,
-    axis: null,
-    params: {},
-  });
-  store.setSweepRetargetTarget({ itemId, entryId });
-}
+// The Timeline's Edit and Retarget openers live beside this file.
+export {
+  beginRevolveEdit,
+  beginPipeRetarget,
+  beginLoftRetarget,
+} from "./sweepEdit.js";

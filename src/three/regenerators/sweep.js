@@ -78,6 +78,7 @@ export async function regeneratePipe(
       pathRef: regenerator.pathRef,
       twistTurns: regenerator.twistTurns,
       autoRotate: regenerator.autoRotate,
+      inPlace: regenerator.inPlace,
       allItems: liveItems,
       printPrecision,
     });

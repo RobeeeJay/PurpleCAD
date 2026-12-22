@@ -1306,6 +1306,90 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     });
   }, 60000);
 
+  // A sweep in place keeps its profile where its sketch has it, 1 beside a
+  // path up Z, in the op and when a later step rebuilds it from its recipe.
+  it("pipe in place, and rebuilt from its recipe", async () => {
+    const beside = { x: 1, y: 0, z: 0 };
+    const profileSketch = {
+      id: 24,
+      type: "sketch",
+      position: beside,
+      rotation: O,
+      shapes: [
+        { type: "line", x1: -0.3, y1: -0.3, x2: 0.3, y2: -0.3 },
+        { type: "line", x1: 0.3, y1: -0.3, x2: 0.3, y2: 0.3 },
+        { type: "line", x1: 0.3, y1: 0.3, x2: -0.3, y2: 0.3 },
+        { type: "line", x1: -0.3, y1: 0.3, x2: -0.3, y2: -0.3 },
+      ],
+    };
+    const pathSketch = {
+      id: 25,
+      type: "sketch",
+      position: O,
+      rotation: { x: Math.PI / 2, y: 0, z: 0 },
+      shapes: [{ type: "line", x1: 0, y1: 5, x2: 0, y2: 0 }],
+    };
+    const profileSource = {
+      type: "extrude",
+      depth: 0,
+      position: beside,
+      rotation: O,
+      profile: {
+        sketchId: 24,
+        profileCentroid: { x: 0, y: 0 },
+        polygon2D: [
+          { x: -0.3, y: -0.3 },
+          { x: 0.3, y: -0.3 },
+          { x: 0.3, y: 0.3 },
+          { x: -0.3, y: 0.3 },
+        ],
+        holes: [],
+        position: beside,
+        rotation: O,
+        normalWorld: { x: 0, y: 0, z: 1 },
+        curves2D: { outer: [], holes: [] },
+      },
+    };
+    const pathRef = { sketchId: 25, shapeIdx: 0 };
+    const allItems = [profileSketch, pathSketch];
+    const made = await parity("pipeItem", {
+      profileSource,
+      pathRef,
+      inPlace: true,
+      allItems,
+      printPrecision: 0.05,
+    });
+    // The mesh is float32.
+    expect(made.position.x).toBeCloseTo(1, 6);
+    const item = {
+      id: 26,
+      type: "csg",
+      position: made.position,
+      rotation: O,
+      scale: S,
+      geometryData: made.geometryData,
+      regenerator: {
+        kind: "pipe",
+        profileSource,
+        pathRef,
+        inPlace: true,
+        centerOffset: made.centerOffset,
+      },
+    };
+    const args = {
+      source: item,
+      allItems: [...allItems, item],
+      printPrecision: 0.05,
+    };
+    const a = await ops.tessellateItem(JSON.parse(JSON.stringify(args)));
+    const b = bridge.tessellateItem(JSON.parse(JSON.stringify(args)));
+    expect(summarize(b.geometryData)).toEqual(summarize(a.geometryData));
+    // Rebuilt centred on the body, as the op made it: x -0.3 to 0.3.
+    expect(summarize(a.geometryData).bbox).toEqual(
+      summarize(made.geometryData).bbox,
+    );
+  }, 60000);
+
   it("loft", async () => {
     const sk = (id, half, z) => ({
       id,

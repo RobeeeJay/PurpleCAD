@@ -417,7 +417,7 @@ function pipePathWorld(pathRef, allItems, precision) {
 
 // Build makePipe args: 2D profile (live from sketch A) + the path's world
 // polyline (live from sketch B).  Returns null if either can't be resolved.
-function pipeArgs(profileSource, pathRef, allItems, precision) {
+function pipeArgs(profileSource, pathRef, allItems, precision, inPlace) {
   const live = extrudeWithLivePolygon(profileSource, allItems, precision);
   const poly = live.profile?.polygon2D;
   if (!poly || poly.length < 3) return null;
@@ -435,7 +435,28 @@ function pipeArgs(profileSource, pathRef, allItems, precision) {
     pathFlat,
     // The path's curves too, for a sweep made since exact curves.
     pathCurves: live.profile.curves2D ? pathWorld.curves : null,
+    placement: inPlace ? profilePlacement(live.profile, c) : null,
   };
+}
+
+// The frame a profile's loops are drawn in, about its centre c: origin,
+// then x, y and z axes in world, for a sweep that leaves the profile where
+// its sketch has it.
+function profilePlacement(profile, c) {
+  const r = profile.rotation || { x: 0, y: 0, z: 0 };
+  const axis = (x, y, z) => {
+    const v = applyEulerXYZ(x, y, z, r.x || 0, r.y || 0, r.z || 0);
+    return [v.x, v.y, v.z];
+  };
+  const o = polyToWorld([c], profile.position, profile.rotation)[0];
+  return new Float64Array([
+    o.x,
+    o.y,
+    o.z,
+    ...axis(1, 0, 0),
+    ...axis(0, 1, 0),
+    ...axis(0, 0, 1),
+  ]);
 }
 
 // ── Loft helpers ──────────────────────────────────────────────────────────
@@ -1113,7 +1134,13 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
     }
 
     if (r.kind === "pipe") {
-      const args = pipeArgs(r.profileSource, r.pathRef, allItems, precision);
+      const args = pipeArgs(
+        r.profileSource,
+        r.pathRef,
+        allItems,
+        precision,
+        r.inPlace,
+      );
       if (!args) return null;
       const resultId = occ.makePipe(
         args.outerFlat,
@@ -1126,6 +1153,7 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
         args.outerCurves,
         args.holeCurves,
         args.pathCurves,
+        args.placement,
       );
       if (!resultId) return null;
       // Built in WORLD; centerOffset (the world bbox centre) is also the item
@@ -2120,10 +2148,17 @@ async function pipeItem({
   pathRef,
   twistTurns,
   autoRotate,
+  inPlace,
   allItems,
   printPrecision,
 }) {
-  const args = pipeArgs(profileSource, pathRef, allItems, printPrecision);
+  const args = pipeArgs(
+    profileSource,
+    pathRef,
+    allItems,
+    printPrecision,
+    inPlace,
+  );
   if (!args) {
     throw new Error(
       "Pipe needs a closed profile loop and a path line on another sketch.",
@@ -2140,6 +2175,7 @@ async function pipeItem({
     args.outerCurves,
     args.holeCurves,
     args.pathCurves,
+    args.placement,
   );
   if (!resultId) throw new Error("Pipe produced no geometry.");
 
