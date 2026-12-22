@@ -799,6 +799,7 @@ const std::vector<occjs::Op>& occjs::Ops() {
       {"makeWrappedRelief", Guarded<MakeWrappedRelief>},
       {"draftFaces", Guarded<DraftFaces>},
       {"makeShell", Guarded<MakeShell>},
+      {"deleteFaces", Guarded<DeleteFaces>},
       {"makeHole", Guarded<MakeHole>},
       {"makeThread", Guarded<MakeThread>},
       {"enrichSubGeo", Guarded<EnrichSubGeo>},

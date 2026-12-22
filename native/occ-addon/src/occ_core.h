@@ -354,6 +354,7 @@ Val FilletShape(Js& js);
 Val FullRoundFaces(Js& js);
 Val DraftFaces(Js& js);
 Val MakeShell(Js& js);
+Val DeleteFaces(Js& js);
 Val MakeHole(Js& js);
 Val MakeThread(Js& js);
 Val EnrichSubGeo(Js& js);
