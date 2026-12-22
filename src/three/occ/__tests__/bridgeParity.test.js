@@ -15,6 +15,7 @@ import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
 import { ops } from "../../occOps.js";
 import { buildEmbossStamp } from "../../embossGeometry.js";
+import { regionsWithShapes } from "../../sceneObjects/closedLoops.js";
 import { applyEulerXYZ, buildBrushTransform } from "../../csgUtils.js";
 import { budget } from "../../../testBudget.js";
 
@@ -571,6 +572,54 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
       source: c,
       stamp,
       allItems: [c],
+      printPrecision: 0.1,
+    });
+  }, 60000);
+
+  // The relief is built exactly from the stamp's wrapped recipe; a bridge
+  // that sewed the stamp's mesh instead draws hundreds more triangles.
+  it("conform emboss wrapped round a cylinder", async () => {
+    const cyl = { ...cube(9), type: "cylinder" };
+    const half = Math.PI / 2;
+    const end = (cx, a0) => ({
+      type: "arc",
+      cx,
+      cy: 0,
+      r: 0.15,
+      startAngle: a0,
+      endAngle: a0 + Math.PI,
+    });
+    const [g] = regionsWithShapes(
+      [
+        { type: "line", x1: -0.25, y1: -0.15, x2: 0.25, y2: -0.15 },
+        { type: "line", x1: 0.25, y1: 0.15, x2: -0.25, y2: 0.15 },
+        end(0.25, -half),
+        end(-0.25, half),
+      ],
+      32,
+      0.05,
+    );
+    const stamp = buildEmbossStamp(
+      [
+        {
+          polygon2D: g.polygon,
+          holes: [],
+          curves2D: g.curves,
+          position: O,
+          rotation: O,
+        },
+      ],
+      { cx: 1, cy: 0, cz: 0, nx: 1, ny: 0, nz: 0 },
+      { projection: "conform", distanceMm: 0.5, scale: 1 },
+      [],
+      null,
+      { cylinder: { ax: 0, ay: 1, az: 0, cx: 0, cy: 0, cz: 0, radius: 1 } },
+    );
+    expect(stamp?.wrapped).toBeTruthy();
+    await parity("embossItem", {
+      source: cyl,
+      stamp,
+      allItems: [cyl],
       printPrecision: 0.1,
     });
   }, 60000);

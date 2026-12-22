@@ -1751,6 +1751,30 @@ export function buildHoleShape(partId, h) {
   return cut;
 }
 
+// An emboss relief built exactly on its wall (embossWrap.js's recipe), or 0
+// when the addon can't, and the mesh wrap takes over.
+function wrappedReliefShape(w) {
+  try {
+    return (
+      occ.makeWrappedRelief(
+        new Float64Array(w.frame),
+        new Float64Array(w.pieces),
+        w.profiles.map((p) => ({
+          outer: new Float64Array(p.outer),
+          outerCurves: p.outerCurves ? new Float64Array(p.outerCurves) : null,
+          holes: p.holes.map((h) => new Float64Array(h)),
+          holeCurves: p.holeCurves.map((c) => (c ? new Float64Array(c) : null)),
+        })),
+        w.lo,
+        w.hi,
+        w.period,
+      ) || 0
+    );
+  } catch {
+    return 0;
+  }
+}
+
 // Drill a hole into the source body.  Mirrors shellItem: rebuild the source, cut
 // the hole, tessellate, and bbox-centre.
 // Build the emboss/deboss "stamp" tool from a baked recipe (flat 2D loops +
@@ -1758,8 +1782,11 @@ export function buildHoleShape(partId, h) {
 // THREE-free for the Electron bridge).  Returns a shape id (caller releases) or 0.
 export function buildEmbossStampShape(stamp) {
   if (!stamp) return 0;
-  // Conform: a pre-wrapped watertight mesh, sewn into a solid.
+  // Conform: the relief built exactly on the wall where it can be, else a
+  // pre-wrapped watertight mesh, sewn into a solid.
   if (stamp.mode === "conform") {
+    const exact = stamp.wrapped ? wrappedReliefShape(stamp.wrapped) : 0;
+    if (exact) return exact;
     const m = stamp.mesh;
     if (!m || !m.positions || m.positions.length < 9) return 0;
     const positions = new Float64Array(m.positions);

@@ -769,10 +769,14 @@ describe("emboss op", () => {
     const onFlat = dev.curve
       .map((c, i) => ({ p: world(c), n: world(dev.norms[i]) }))
       .filter(({ p }) => Math.abs(p[2] + 8) < 1e-9);
-    // Cut halfway up, the fan's edges cross the flat at x = -4, -2 and 4.
+    // Cut halfway up, the fan's edges cross the flat at x = -4, -2 and 4
+    // too, and this used to keep them.  But a cut across a facet's diagonal
+    // lies on the facet's chord, off a curved wall (embossWrap.js fits arcs
+    // to the points), so only vertices and edges up the wall are kept: on
+    // the flat, its end and the corner's two sides.
     expect(
       onFlat.map(({ p }) => +p[0].toFixed(6)).sort((a, b) => a - b),
-    ).toEqual([-6, -4, -2, 4, 6, 6]);
+    ).toEqual([-6, 6, 6]);
     const round = (n) => n.map((v) => +v.toFixed(9) + 0);
     for (const { p, n } of onFlat.filter(({ p }) => p[0] < 6))
       expect(round(n), `the normal at x = ${p[0]}`).toEqual(down);

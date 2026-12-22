@@ -341,6 +341,15 @@ static TopoDS_Wire BuildCurveWire(const double* pts, size_t n, double cx,
   return wireMk.IsDone() ? wireMk.Wire() : TopoDS_Wire();
 }
 
+// A closed loop in the XY plane from its polygon [x0,y0, ...] and its packed
+// curve runs (null for none), for builders in other files (occ_wrap.cc).
+TopoDS_Wire PlanarLoopWire(const double* pts, size_t n, const double* runs,
+                           size_t runsLen) {
+  if (runs != nullptr && runsLen >= kCurveRunWidth)
+    return BuildCurveWire(pts, n, 0, 0, runs, runsLen / kCurveRunWidth);
+  return BuildPolyWire(pts, n, 0, 0);
+}
+
 // The packed curve runs in `v`, when it holds any.
 static bool CurveRunsArg(Js& js, Val v, F64& out) {
   if (!js.isTypedArray(v)) return false;

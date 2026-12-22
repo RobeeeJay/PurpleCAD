@@ -74,6 +74,7 @@ add_library(occ_core OBJECT
   src/occ_pushpull.cc
   src/occ_bevel.cc
   src/occ_round.cc
+  src/occ_wrap.cc
   src/occ_io.cc
   src/mesh_tools.cpp
   src/mesh_recognize.cpp

@@ -626,7 +626,14 @@ function slicedProfile(positions, normals, A, e1, e2, frame) {
         if (ha === 0 && hb === 0) continue;
         if (ha < 0 === hb < 0 && ha !== 0 && hb !== 0) continue;
         const p = a.clone().lerp(b, ha / (ha - hb || 1));
-        cut.push({ u: p.dot(e1), v: p.dot(e2) });
+        const d = b.clone().sub(a);
+        // On the wall's own surface: a vertex, or a point of an edge up the
+        // wall.  An edge across a facet crosses on the facet's chord.
+        const exact =
+          ha === 0 ||
+          hb === 0 ||
+          Math.hypot(d.dot(e1), d.dot(e2)) < 1e-9 * (1 + d.length());
+        cut.push({ u: p.dot(e1), v: p.dot(e2), exact });
       }
       const ends = [...new Map(cut.map((q) => [key(q), q]))];
       if (ends.length !== 2) continue;
@@ -634,8 +641,10 @@ function slicedProfile(positions, normals, A, e1, e2, frame) {
         u: normals[t][0] * e1.x + normals[t][1] * e1.y + normals[t][2] * e1.z,
         v: normals[t][0] * e2.x + normals[t][1] * e2.y + normals[t][2] * e2.z,
       };
-      for (const [k, q] of ends)
+      for (const [k, q] of ends) {
         if (!nodes.has(k)) nodes.set(k, { ...q, links: new Map() });
+        else if (q.exact) nodes.get(k).exact = true;
+      }
       nodes.get(ends[0][0]).links.set(ends[1][0], n);
       nodes.get(ends[1][0]).links.set(ends[0][0], n);
     }
@@ -653,15 +662,27 @@ function slicedProfile(positions, normals, A, e1, e2, frame) {
       cur = next;
     }
     if (order.length !== nodes.size) continue;
-    if (nodes.get(start).links.size === 2) order.push(start);
+    const exact = (k) => nodes.get(k).exact;
+    if (nodes.get(start).links.size === 2) {
+      const first = order.findIndex(exact);
+      if (first > 0) order.push(...order.splice(0, first));
+      order.push(order[0]);
+    }
     const unit = ({ u, v }) => {
       const l = Math.hypot(u, v) || 1;
       return { u: u / l, v: v / l };
     };
     const curve = order.map((k) => ({ u: nodes.get(k).u, v: nodes.get(k).v }));
+    // A closed cut's first point is its last too, with both sides; given one
+    // each, they differed by a facet's turn and read as a crease.
+    const last = order.length - 1;
+    const round = last > 1 && order[0] === order[last];
     const norms = order.map((k, i) => {
       const { links } = nodes.get(k);
-      const sides = [order[i - 1], order[i + 1]]
+      const ends = round && (i === 0 || i === last);
+      const sides = (
+        ends ? [order[last - 1], order[1]] : [order[i - 1], order[i + 1]]
+      )
         .filter((o) => o != null)
         .map((o) => unit(links.get(o)));
       return unit({
@@ -669,6 +690,19 @@ function slicedProfile(positions, normals, A, e1, e2, frame) {
         v: sides.reduce((t, n) => t + n.v, 0),
       });
     });
+    // A cut across a curved wall's facets meets each facet's diagonal on its
+    // chord, between two points on the wall: drop those, and the samples lie
+    // on the wall's exact surface (embossWrap.js fits its arcs to them).  The
+    // polyline is the same; a flat keeps at least its two ends.
+    const keep = order.map((k) => exact(k));
+    if (keep.filter(Boolean).length >= 2 && keep.some((k) => !k))
+      return {
+        ...frame,
+        ...splitCreases(
+          curve.filter((_, i) => keep[i]),
+          norms.filter((_, i) => keep[i]),
+        ),
+      };
     return { ...frame, ...splitCreases(curve, norms) };
   }
   return null;

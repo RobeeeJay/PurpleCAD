@@ -299,6 +299,11 @@ struct InvalidBevel : std::runtime_error {
 TopoDS_Shape RequireValidBevel(const TopoDS_Shape& result, const char* what,
                                const TopoDS_Shape& source, bool repair = false);
 
+// A closed loop in the XY plane from its polygon and packed curve runs
+// (occ_build.cc): exact edges where a run gives them, straight ones between.
+TopoDS_Wire PlanarLoopWire(const double* pts, size_t n, const double* runs,
+                           size_t runsLen);
+
 // ── Exported functions (registered in occ_io.cc) ────────────────────────
 
 // occ_build.cc
@@ -330,6 +335,8 @@ Val MakeThread(Js& js);
 Val EnrichSubGeo(Js& js);
 // occ_pushpull.cc
 Val PushPullFaces(Js& js);
+// occ_wrap.cc
+Val MakeWrappedRelief(Js& js);
 // occ_io.cc
 Val TessellateShape(Js& js);
 Val FaceNames(Js& js);

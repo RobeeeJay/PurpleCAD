@@ -1544,10 +1544,36 @@ function holeItem({ source, sourceShapeId, retainResult, hole, allItems, printPr
   return finishSolidResult(resultId, printPrecision, retainResult);
 }
 
+// An emboss relief built exactly on its wall (embossWrap.js's recipe), or 0
+// when the addon can't, and the mesh wrap takes over.  Mirrors occOps.js.
+function wrappedReliefShape(w) {
+  try {
+    return (
+      occ.makeWrappedRelief(
+        new Float64Array(w.frame),
+        new Float64Array(w.pieces),
+        w.profiles.map((p) => ({
+          outer: new Float64Array(p.outer),
+          outerCurves: p.outerCurves ? new Float64Array(p.outerCurves) : null,
+          holes: p.holes.map((h) => new Float64Array(h)),
+          holeCurves: p.holeCurves.map((c) => (c ? new Float64Array(c) : null)),
+        })),
+        w.lo,
+        w.hi,
+        w.period,
+      ) || 0
+    );
+  } catch {
+    return 0;
+  }
+}
+
 // Build the emboss/deboss stamp tool from a baked recipe (see occOps.js).
 function buildEmbossStampShape(stamp) {
   if (!stamp) return 0;
   if (stamp.mode === "conform") {
+    const exact = stamp.wrapped ? wrappedReliefShape(stamp.wrapped) : 0;
+    if (exact) return exact;
     const m = stamp.mesh;
     if (!m || !m.positions || m.positions.length < 9) return 0;
     const positions = new Float64Array(m.positions);

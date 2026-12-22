@@ -507,6 +507,7 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   `occ_build.cc` (primitives, sweeps,
   transforms), `occ_modify.cc` (boolean, draft, shell, hole, thread),
   `occ_bevel.cc` (chamfer/fillet), `occ_round.cc` (full round),
+  `occ_wrap.cc` (exact wrapped emboss reliefs),
   `occ_pushpull.cc` (push/pull and Offset Faces), `occ_io.cc` (STEP, mesh
   sewing, the op table), with
   `occ_core.h` declaring what they share. A new op is a function in the right
@@ -677,6 +678,21 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   sphere took the exact path, measured. The lettering stays sewn triangles,
   so the outline skips shallow edges between sewn triangles
   (`SewnTrianglesMeetFlat`).
+- **A conform relief on a wall of lines and arcs is built EXACTLY**
+  (`makeWrappedRelief`, occ_wrap.cc, from `embossWrap.js`'s recipe): the
+  wall's cross-section fitted as lines and arcs (`wallPieces`, to 0.1 um), the
+  profile's loops carried with their exact curves into wall coordinates, the
+  top and bottom on the wall's offset cylinders or planes, the sides flat or
+  ruled. Sewn from the wrapped mesh, every relief face was a triangle, and a
+  Fusion push/pull of the pocket a relief leaves found nothing to move. The
+  mesh wrap stays the fallback (a spline wall, a profile across a corner).
+  Two traps on the way: the face-set slicer (`slicedProfile`) kept the points
+  where its cut crossed facet DIAGONALS, which lie on chords inside the
+  circle, so no arc fitted -- it keeps only vertices and edges up the wall
+  now; and a closed cut gave its first point (also its last) one side's
+  normal each, a facet's turn apart, which read as a crease. Check a relief's
+  volume with ADAPTIVE integration: by default OCC read a slot's ruled ends
+  0.19% off.
 - **Conform emboss: the stamp mesh MUST be consistently wound.**
   `prismFromLoops` (`embossTessellate.js`) can emit mixed-handedness triangles for
   holed glyphs (O/A/e); sewn, that's a watertight but inconsistently-oriented
