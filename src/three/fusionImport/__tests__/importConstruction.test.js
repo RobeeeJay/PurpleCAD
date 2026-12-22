@@ -4,7 +4,7 @@
 import { describe, it, expect } from "vitest";
 import * as THREE from "three";
 import { useStore } from "../../../store";
-import { planFromProbe } from "../plan.js";
+import { planFromProbe, PROBE_VERSION } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
 
 const state = () => useStore.getState();
@@ -99,7 +99,7 @@ const sketchEntry = (sketchOrigin = origin) => ({
 
 const probe = (...timeline) => ({
   format: "purplecad-fusion-probe",
-  version: 17,
+  version: PROBE_VERSION,
   userParameters: [],
   timeline,
 });

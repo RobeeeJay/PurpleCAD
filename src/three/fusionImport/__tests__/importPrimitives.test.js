@@ -6,7 +6,7 @@ import * as THREE from "three";
 import { createRequire } from "module";
 import { ensureOcc } from "../../occ/init.js";
 import { useStore } from "../../../store";
-import { planFromProbe } from "../plan.js";
+import { planFromProbe, PROBE_VERSION } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
 import { buildItemShapeLocal } from "../../occOps.js";
 import { activePrecision } from "../../resolution.js";
@@ -82,7 +82,7 @@ const primitive = (name, type, body, faces, volume) => ({
 
 const probe = (...timeline) => ({
   format: "purplecad-fusion-probe",
-  version: 17,
+  version: PROBE_VERSION,
   userParameters: [],
   timeline,
 });

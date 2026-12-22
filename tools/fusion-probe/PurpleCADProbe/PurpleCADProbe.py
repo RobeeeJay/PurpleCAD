@@ -91,16 +91,29 @@ to place them by.  It also writes the start and end faces of an extrude
 that starts from or runs up to a face, a plane or a vertex: a dump couldn't
 say what the entity was for some (a chess board's, a light diffuser's), and
 the faces the extrude made say where it ended up.
+
+Version 18 writes mesh bodies.  A mesh is a list of thousands of points and
+triangles, and the reflection kept the first 25 of each, so no dump held a
+whole mesh: 26 sample designs insert one and convert, repair or reduce it.
+Each mesh body is now written once as a binary STL file beside the dump (in
+cm, in its component's frame, quads and polygons split into triangles), and
+the dump names the file wherever the body turns up: the bodies a mesh
+feature such as Convert Mesh takes, every mesh body after each Base Mesh
+Feature and mesh feature (an inserted mesh is listed by no property of the
+feature that inserted it), and every mesh body at the end, in "meshBodies".
+The same mesh read twice is written once.
 """
 import base64
+import hashlib
 import json
 import os
+import struct
 import traceback
 
 import adsk.core
 import adsk.fusion
 
-VERSION = 17
+VERSION = 18
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -362,6 +375,8 @@ def value(v, depth):
     if kind == "BRepBody":
         # Bodies are summarised once in the top-level "bodies" list.
         return ref(v)
+    if kind == "MeshBody":
+        return mesh_body(v)
     if is_collection(v):
         n = v.count
         limit = list_limit(v.item(0)) if n else MAX_ITEMS
@@ -799,6 +814,12 @@ def timeline_entry(o, index):
             attempt(entry, "made", lambda: made_faces(e))
             if entry.get("made") is None:
                 entry.pop("made", None)
+            # An inserted mesh is on no property of the feature inserting it.
+            if e.objectType == "adsk::fusion::Feature" or "Mesh" in e.objectType:
+                attempt(
+                    entry, "meshBodies",
+                    lambda: mesh_bodies(e.parentComponent.parentDesign),
+                )
             attempt(entry, "primitive", lambda: made_primitive(e))
             if entry.get("primitive") is None:
                 entry.pop("primitive", None)
@@ -889,6 +910,88 @@ def bodies(design):
     return out
 
 
+# Where mesh bodies are written while a design is probed: the dump's path
+# less ".json", and each mesh's file by the hash of its points and triangles.
+MESH_FILES = {"stem": None, "written": {}}
+
+
+def mesh_triangles(m):
+    """A PolygonMesh's points (flat, cm) and its faces as triangles (flat)."""
+    points = list(m.nodeCoordinatesAsDouble)
+    # Each list getter raises when its list is empty, so the counts decide.
+    tris = list(m.triangleNodeIndices) if m.triangleCount else []
+    if m.quadCount:
+        q = list(m.quadNodeIndices)
+        for i in range(0, len(q), 4):
+            a, b, c, d = q[i:i + 4]
+            tris += [a, b, c, a, c, d]
+    if m.polygonCount:
+        p = list(m.polygonNodeIndices)
+        at = 0
+        for n in m.nodeCountPerPolygon:
+            ring = p[at:at + n]
+            at += n
+            for k in range(1, n - 1):
+                tris += [ring[0], ring[k], ring[k + 1]]
+    return points, tris
+
+
+def write_stl(path, points, tris):
+    with open(path, "wb") as f:
+        f.write(b"PurpleCAD probe mesh, cm".ljust(80, b" "))
+        f.write(struct.pack("<I", len(tris) // 3))
+        for i in range(0, len(tris), 3):
+            a, b, c = (points[3 * t:3 * t + 3] for t in tris[i:i + 3])
+            u = [b[k] - a[k] for k in range(3)]
+            w = [c[k] - a[k] for k in range(3)]
+            n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2],
+                 u[0] * w[1] - u[1] * w[0]]
+            size = sum(x * x for x in n) ** 0.5 or 1.0
+            f.write(struct.pack("<12fH", *[x / size for x in n], *a, *b, *c, 0))
+
+
+def mesh_body(b):
+    """A mesh body by name, its counts and bounds, and the STL holding it."""
+    out = ref(b)
+    for key in ("isClosed", "isOriented", "area", "volume", "isLightBulbOn"):
+        attempt(out, key, lambda key=key: getattr(b, key))
+    attempt(out, "component", lambda: b.parentComponent.name)
+    try:
+        bb = b.boundingBox
+        out["min"], out["max"] = arr(bb.minPoint), arr(bb.maxPoint)
+    except Exception:
+        pass
+    if MESH_FILES["stem"] is None:
+        return out
+    try:
+        m = b.mesh
+        points, tris = mesh_triangles(m)
+        out["nodes"] = len(points) // 3
+        out["triangles"] = len(tris) // 3
+        out["split"] = {"quads": m.quadCount, "polygons": m.polygonCount}
+        key = hashlib.sha1(
+            struct.pack("<%dd" % len(points), *points)
+            + struct.pack("<%dI" % len(tris), *tris)
+        ).hexdigest()
+        written = MESH_FILES["written"]
+        if key not in written:
+            path = "{}-mesh-{}.stl".format(MESH_FILES["stem"], len(written) + 1)
+            write_stl(path, points, tris)
+            written[key] = os.path.basename(path)
+        out["file"] = written[key]
+    except Exception as e:
+        out["meshError"] = short_error(e)
+    return out
+
+
+def mesh_bodies(design):
+    return [
+        mesh_body(b)
+        for comp in each(design.allComponents)
+        for b in each(comp.meshBodies)
+    ]
+
+
 def occurrences(design):
     out = []
     for occ in each(design.rootComponent.allOccurrences):
@@ -942,9 +1045,15 @@ def probe(app, document, design, json_path):
         "occurrences": occurrences(design),
     }
     attempt(data, "upPreference", lambda: up_preference(app))
-    if parametric:
-        data["timeline"] = timeline(design)
-    data["bodies"] = bodies(design)
+    MESH_FILES["stem"] = os.path.splitext(json_path)[0]
+    MESH_FILES["written"] = {}
+    try:
+        if parametric:
+            data["timeline"] = timeline(design)
+        data["bodies"] = bodies(design)
+        data["meshBodies"] = mesh_bodies(design)
+    finally:
+        MESH_FILES["stem"] = None
     step_path = os.path.splitext(json_path)[0] + ".step"
     attempt(data, "step", lambda: export_step(design, step_path))
 

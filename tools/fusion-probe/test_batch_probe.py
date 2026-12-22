@@ -549,6 +549,71 @@ class BatchProbe(unittest.TestCase):
         probe.reflect(element, 0)
         self.assertEqual(read_names, ["isSuppressed"], read_names)
 
+    def test_the_probe_writes_a_mesh_body_once_as_an_stl_of_triangles(self):
+        import struct
+
+        probe = batch.load_probe()
+
+        def empty():
+            # Fusion's list getters raise on an empty list.
+            raise RuntimeError("2 : InternalValidationError : return_size > 0")
+
+        class Mesh:
+            nodeCoordinatesAsDouble = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 2, 0, 0]
+            triangleCount, triangleNodeIndices = 1, [1, 4, 2]
+            quadCount, quadNodeIndices = 1, [0, 1, 2, 3]
+            polygonCount = 0
+            polygonNodeIndices = property(lambda self: empty())
+
+        class MeshBody:
+            objectType = "adsk::fusion::MeshBody"
+            name, entityToken = "Scan", "tok"
+            isClosed, isOriented, area, volume, isLightBulbOn = False, True, 1.5, 0, True
+            parentComponent = types.SimpleNamespace(name="Root")
+            boundingBox = types.SimpleNamespace(minPoint=Vec(0, 0, 0), maxPoint=Vec(2, 1, 0))
+            mesh = Mesh()
+
+        body = MeshBody()
+        # The probe reflects properties only, as Fusion's API objects have.
+        Feature = type(
+            "Feature",
+            (),
+            {
+                "mesh": property(lambda self: body),
+                "inputBodies": property(lambda self: [body]),
+            },
+        )
+        feature = Feature()
+        feature.objectType = "adsk::fusion::MeshRepairFeature"
+        with tempfile.TemporaryDirectory() as d:
+            probe.MESH_FILES.update(stem=os.path.join(d, "design-probe"), written={})
+            try:
+                out = probe.reflect(feature, 0)
+            finally:
+                probe.MESH_FILES["stem"] = None
+            # The reflection used to keep the first 25 points and nothing
+            # else; the body is now a summary naming the file that holds it.
+            self.assertEqual(out["mesh"]["file"], "design-probe-mesh-1.stl", out)
+            self.assertEqual(out["inputBodies"][0]["file"], "design-probe-mesh-1.stl")
+            self.assertEqual(out["mesh"]["triangles"], 3, out)
+            self.assertEqual(sorted(os.listdir(d)), ["design-probe-mesh-1.stl"])
+            with open(os.path.join(d, "design-probe-mesh-1.stl"), "rb") as f:
+                data = f.read()
+        (count,) = struct.unpack_from("<I", data, 80)
+        self.assertEqual(count, 3)
+        corners = [
+            struct.unpack_from("<9f", data, 84 + 50 * i + 12) for i in range(count)
+        ]
+        # The triangle, then the quad split along its first diagonal.
+        self.assertEqual(
+            corners,
+            [
+                (1, 0, 0, 2, 0, 0, 1, 1, 0),
+                (0, 0, 0, 1, 0, 0, 1, 1, 0),
+                (0, 0, 0, 1, 1, 0, 0, 1, 0),
+            ],
+        )
+
     def test_a_direct_modelling_design_is_probed_without_its_parameters(self):
         probe = batch.load_probe()
 
