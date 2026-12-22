@@ -299,6 +299,11 @@ struct InvalidBevel : std::runtime_error {
 TopoDS_Shape RequireValidBevel(const TopoDS_Shape& result, const char* what,
                                const TopoDS_Shape& source, bool repair = false);
 
+// A round wider than a face beside its edge is tall, run over that face and
+// cut off where it meets the face beyond (occ_overflow.cc); null if not so.
+TopoDS_Shape FilletOverflow(const TopoDS_Shape& body,
+                            const std::vector<TopoDS_Edge>& edges, double r);
+
 // A closed loop in the XY plane from its polygon and packed curve runs
 // (occ_build.cc): exact edges where a run gives them, straight ones between.
 TopoDS_Wire PlanarLoopWire(const double* pts, size_t n, const double* runs,

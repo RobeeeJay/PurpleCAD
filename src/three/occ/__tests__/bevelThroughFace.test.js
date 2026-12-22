@@ -206,3 +206,77 @@ describe("a bevel as wide as the ring beside an arc", () => {
     near(volume(body) - volume(out), want, "removed");
   });
 });
+
+// A round wider than the face beside its edge is tall: a tape dispenser
+// rounds the tops of its 0.375 mm embosses by 0.4 mm.  OCC refuses it.
+// Fusion runs the round on as if the side carried on below the base, and
+// cuts it off where it meets the base.  Across the edge, what it takes is
+// then the strip between the corner and the arc, from the top down to the
+// base: r h less the arc's part of it.
+describe("a round taller than the face beside it", () => {
+  const h = 0.375;
+  const r = 0.4;
+  // The arc's centre is r in from the side and r below the top, so h - r
+  // above the base; t runs from it.
+  const under = (t) =>
+    (t * Math.sqrt(r * r - t * t) + r * r * Math.asin(t / r)) / 2;
+  const across = r * h - (under(r) - under(r - h));
+  // The piece taken, measured by itself: the difference of two bodies'
+  // volumes carries each one's integration error, ~1e-5 here.
+  const taken = (body, out) => volume(occ.booleanOp([body, out], "difference"));
+  const nearly = (got, want, what) =>
+    expect(
+      Math.abs(got - want) / want,
+      `${what} ${got}, worked out ${want}`,
+    ).toBeLessThan(1e-6);
+
+  it("runs over the side of a rib on a flat base", () => {
+    const body = occ.booleanOp(
+      [occ.makeBox(0, 0, 0, 10, 2, 6), occ.makeBox(0, 2, 2, 10, 2 + h, 4)],
+      "union",
+    );
+    const edges = [2, 4].map((z) => ({
+      ax: 0,
+      ay: 2 + h,
+      az: z,
+      bx: 10,
+      by: 2 + h,
+      bz: z,
+    }));
+    const out = occ.filletShape(body, pick(edges), r);
+    expect(out, "the round was refused").toBeGreaterThan(0);
+    nearly(taken(body, out), 2 * 10 * across, "removed");
+  });
+
+  // A band round a cylinder: the same strip, turned round the axis at its
+  // centroid's radius.
+  it("runs over the side of a band round a cylinder", () => {
+    const R = 3;
+    const body = occ.booleanOp(
+      [occ.makeCylinder(-4, R, 8), occ.makeCylinder(-1, R + h, 2)],
+      "union",
+    );
+    const edges = [1, -1].map((y) => ({
+      ax: R + h,
+      ay: y,
+      az: 0,
+      bx: 0,
+      by: y,
+      bz: R + h,
+    }));
+    const out = occ.filletShape(body, pick(edges), r);
+    expect(out, "the round was refused").toBeGreaterThan(0);
+    // The strip's first moment about the base, by Simpson's rule.
+    const n = 2000;
+    let moment = 0;
+    for (let i = 0; i <= n; i++) {
+      const y = (h * i) / n;
+      const t = y - h + r;
+      const w = i === 0 || i === n ? 1 : i % 2 ? 4 : 2;
+      moment += w * y * (r - Math.sqrt(r * r - t * t));
+    }
+    moment *= h / n / 3;
+    const want = 2 * 2 * Math.PI * (R * across + moment);
+    nearly(taken(body, out), want, "removed");
+  });
+});

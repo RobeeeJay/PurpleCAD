@@ -721,6 +721,14 @@ Val FilletShape(Js& js) {
       through = BevelThroughFace(shape, picked, radius, true);
     } catch (const std::exception&) { /* report the original refusal */ }
     if (!through.IsNull()) return js.makeNumber(StoreShape(through));
+    TopoDS_Shape over;
+    try {
+      over = FilletOverflow(shape, pickedEdges, radius);
+      if (!over.IsNull()) over = RequireValidBevel(over, "fillet", shape, true);
+    } catch (const std::exception&) {
+      over.Nullify();
+    }
+    if (!over.IsNull()) return js.makeNumber(StoreShape(over));
     throw std::runtime_error(
         "Fillet failed — try a smaller radius, fewer edges, or the whole "
         "face.");

@@ -74,6 +74,7 @@ add_library(occ_core OBJECT
   src/occ_pushpull.cc
   src/occ_offset_prism.cc
   src/occ_bevel.cc
+  src/occ_overflow.cc
   src/occ_round.cc
   src/occ_wrap.cc
   src/occ_io.cc

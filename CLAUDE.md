@@ -966,6 +966,33 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   `d` on its distance face and the corner triangle's third side on the
   other: a TV signal generator's surround takes its 1.5 mm underside whole at
   30 degrees.
+- **A round WIDER than the face beside its edge is tall runs over that face
+  and is cut off by the face beyond.** Fusion does that (a tape dispenser
+  rounds 0.375 mm reliefs by 0.4 mm; its STEP has the torus running past the
+  relief's foot, trimmed by the wall); OCC refuses it. `FilletOverflow`
+  (occ_overflow.cc, after `BevelThroughFace`) finds the base -- a plane or
+  cylinder closer than r to an edge of a face beside the picked one --
+  cuts a slab of thickness reach + r off the base under the relief
+  (`MakeThickSolidBySimple` of the base faces), fillets what is left, and
+  fuses back the part of the body beyond the base. Two traps: the lowered
+  body has to be UNIFIED (on a copy, kept only when valid) before the
+  fillet -- left as the side and the wall below it, a band round a cylinder
+  came back from MakeFillet with half the body gone and `IsDone()` true --
+  so the picked edges are re-found by geometry, not carried by history; and
+  the final unify of the result opened 70 edges on the dispenser's bottom
+  half, so it too is kept only when valid. A volume check refuses a result
+  that takes more than the plain round could (`bevelThroughFace.test.js`,
+  a rib on a plane and a band round a cylinder, against worked-out areas).
+  Measured on the dispenser against Fusion's STEP: the slot region matches
+  to 0.003 mm3 of 1.7 (the residual is not yet explained).
+- **`ComputeFaceNormal` (occ_select.cc) reads a CURVED face's normal at its
+  SURFACE's middle, not the face's.** It uses an unrestricted
+  `BRepAdaptor_Surface`, so every cylinder face gives the normal at u = pi
+  whatever part of the cylinder it covers. Edge picks' stored `n1`/`n2` for
+  curved faces therefore say nothing about the faces; they are only
+  consistent with themselves.
+  Not changed: saved documents carry normals computed this way, and a fix
+  must keep matching them.
 - **A pick is rebuilt field by field before a bevel matches it**
   (`EnrichSubGeo`, occ_modify.cc), so a new field on an edge or face pick has
   to be copied there too, or it reaches `SelectSubGeoEdges` missing and
