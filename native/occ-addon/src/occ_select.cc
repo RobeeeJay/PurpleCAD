@@ -78,21 +78,25 @@ static bool EdgeEndsAt(const TopoDS_Edge& edge, const Vec3d& posA,
           (close(pts[0], posB) && close(pts[1], posA)));
 }
 
+// How far the farther of two points lies from an edge's curve.
+static double CurveGap(const TopoDS_Edge& edge, const Vec3d& posA,
+                       const Vec3d& posB) {
+  auto gap = [&](const Vec3d& p) {
+    BRepBuilderAPI_MakeVertex vMk(gp_Pnt(p.x, p.y, p.z));
+    BRepExtrema_DistShapeShape dist(vMk.Vertex(), edge,
+                                    Extrema_ExtFlag_MIN, Extrema_ExtAlgo_Grad);
+    dist.Perform();
+    return dist.IsDone() && dist.NbSolution() >= 1 ? dist.Value() : 1e300;
+  };
+  return std::max(gap(posA), gap(posB));
+}
+
 bool EdgeMatchesEndpoints(const TopoDS_Edge& edge,
                                   const Vec3d& posA, const Vec3d& posB,
                                   double eps) {
   if (EdgeEndsAt(edge, posA, posB, eps)) return true;
   // Curved-edge fallback: check that both points lie ON the edge curve.
-  const double curveEps = 0.05;
-  auto pointOnEdge = [&](const Vec3d& p) {
-    gp_Pnt pnt(p.x, p.y, p.z);
-    BRepBuilderAPI_MakeVertex vMk(pnt);
-    BRepExtrema_DistShapeShape dist(vMk.Vertex(), edge,
-                                    Extrema_ExtFlag_MIN, Extrema_ExtAlgo_Grad);
-    dist.Perform();
-    return dist.IsDone() && dist.NbSolution() >= 1 && dist.Value() < curveEps;
-  };
-  return pointOnEdge(posA) && pointOnEdge(posB);
+  return CurveGap(edge, posA, posB) < 0.05;
 }
 
 // Tessellation-robust match: is the edge's midpoint on the stored segment
@@ -475,7 +479,12 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
     const Vec3d pa{ep.ax, ep.ay, ep.az}, pb{ep.bx, ep.by, ep.bz};
     TopoDS_Edge best;
     double bestFit = 1e300;
-    std::vector<TopoDS_Edge> onCurve;
+    // The curve test is loose (0.05) for a click's points off a mesh, and an
+    // edge running beside the picked one can pass it too: a Fusion pick of a
+    // 0.375 mm emboss's top edge, by its start and middle, took the edge at
+    // the relief's foot as well, and the fillet rounded both.  So where some
+    // edges hold both points to 1e-3, only those are taken.
+    std::vector<std::pair<TopoDS_Edge, double>> onCurve;
     for (TopExp_Explorer e1(shape, TopAbs_EDGE); e1.More(); e1.Next()) {
       TopoDS_Edge edge = TopoDS::Edge(e1.Current());
       if (EdgeEndsAt(edge, pa, pb, 1e-3)) {
@@ -484,15 +493,19 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
           best = edge;
           bestFit = fit;
         }
-      } else if (EdgeMatchesEndpoints(edge, pa, pb)) {
-        onCurve.push_back(edge);
+      } else {
+        const double gap = CurveGap(edge, pa, pb);
+        if (gap < 0.05) onCurve.push_back({edge, gap});
       }
     }
     if (!best.IsNull()) {
       addEdgeFor(best);
       matched = true;
     } else {
-      for (const auto& edge : onCurve) addEdgeFor(edge);
+      bool close = false;
+      for (const auto& [edge, gap] : onCurve) close = close || gap < 1e-3;
+      for (const auto& [edge, gap] : onCurve)
+        if (!close || gap < 1e-3) addEdgeFor(edge);
       matched = !onCurve.empty();
     }
     // Pass 2: tessellation-robust proximity.  If the exact endpoints didn't

@@ -311,3 +311,30 @@ describe("face picks a Fusion import makes", () => {
     expect(removed(body, out)).toBeGreaterThan(perLength(r) * 4);
   });
 });
+
+// Fusion names an edge by its start and its middle, not its two ends, so the
+// pick is matched by both points lying on the edge.  That test is loose (0.05
+// units) for points read off a mesh, and on a tape dispenser it took the
+// edge at the foot of a 0.0375-unit emboss along with the top edge the pick
+// was on: the fillet rounded the top and filled the foot.
+describe("an edge picked by its start and middle", () => {
+  const h = 0.0375;
+  const ribbed = () =>
+    occ.booleanOp(
+      [occ.makeBox(0, 0, 0, 4, 1, 2), occ.makeBox(0, 1, 0.5, 4, 1 + h, 1.5)],
+      "union",
+    );
+  it("takes the edge the points lie on, not one beside it", () => {
+    const body = ribbed();
+    const r = 0.01;
+    const edge = { ax: 0, ay: 1 + h, az: 1.5, bx: 2, by: 1 + h, bz: 1.5 };
+    const out = occ.filletShape(body, { edges: [edge], faces: [] }, r);
+    const cut = occ.shapeVolume(body, 1e-7) - occ.shapeVolume(out, 1e-7);
+    // The top edge alone: 4 long, a square less a quarter disc across.
+    const want = 4 * r * r * (1 - Math.PI / 4);
+    expect(
+      Math.abs(cut - want),
+      `removed ${cut}, the top edge alone ${want}`,
+    ).toBeLessThan(1e-9);
+  });
+});

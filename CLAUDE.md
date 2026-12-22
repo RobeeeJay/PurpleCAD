@@ -899,7 +899,14 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   endpoint match's "points on the curve" fallback took any edge within 0.5 mm
   of both ends of a picked segment, which on a mesh body picks up seams
   between coplanar triangles (unbevellable) and hole-wall seams; it is 1e-3
-  now (`holeRimChamfer.test.js`). Still unsolved there: the upper half of each
+  now (`holeRimChamfer.test.js`). **That 1e-3 was the END-POINT match only.**
+  The on-curve fallback (`EdgeMatchesEndpoints`, points within 0.05 of the
+  edge's curve) stayed at 0.05, and a Fusion edge comes across as its START
+  and MIDDLE, so no end matches and the fallback decides: on a tape
+  dispenser's relief, 0.375 mm tall, the fillet took the top edge AND the
+  foot edge below it. Where some edge's curve passes within 1e-3 of both
+  points (`CurveGap`), only those are taken now (`filletPicks.test.js`).
+  Still unsolved there: the upper half of each
   boss-hole rim, whose "flat" top faces are 1-7 um out of plane -- a loose
   merge lets the chamfer run but leaves faces the mesher can't close (79 open
   edges), so it was not kept. Nor was FLATTENING the mesh before sewing
