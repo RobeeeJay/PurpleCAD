@@ -56,7 +56,7 @@ const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
 // further off than this, so a profile there has no region to be.
 export const OFF_PLANE = 1e-5;
 // Off the height its sketch is drawn at: the plane, unless every curve of the
-// sketch lies at another one height (plan.js#sketchLevel).
+// sketch lies at another one height (sketchPlan.js#sketchLevel).
 const offPlane = (profile, level = 0) =>
   Math.abs((profile.centroid?.[2] ?? 0) - level) > OFF_PLANE;
 
