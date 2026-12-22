@@ -17,6 +17,7 @@ import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
 import { extrudeStep, kind, loftStep, revolveStep } from "./features.js";
 import { pipeSteps, sweepStep } from "./sweepPlan.js";
+import { primitiveStep } from "./primitivePlan.js";
 import { sketchLevel, sketchStep } from "./sketchPlan.js";
 import {
   bevelSteps,
@@ -104,6 +105,8 @@ export function stepIO(step) {
       };
     case "copy":
       return { reads: bodies([step.from]), writes: bodies([step.to]) };
+    case "primitive":
+      return { reads: [], writes: bodies(step.bodyNames) };
     case "move":
       return { reads: bodies(step.bodyNames), writes: bodies(step.bodyNames) };
     case "split":
@@ -355,6 +358,15 @@ export function planFromProbe(probe, { up } = {}) {
         here,
         report,
       );
+    else if (
+      [
+        "BoxFeature",
+        "CylinderFeature",
+        "SphereFeature",
+        "TorusFeature",
+      ].includes(k)
+    )
+      planned = [primitiveStep(entry, bodies, here, report)];
     else if (k === "EmbossFeature")
       planned = [
         embossStep(

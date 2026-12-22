@@ -692,6 +692,23 @@ export async function executeFusionPlan(plan) {
         }[step.kind];
         for (const id of await add(step, sketches, bodies, shown))
           built.push({ step: step.name, id });
+      } else if (step.kind === "primitive") {
+        // As the Box dialog adds one, placed and turned where Fusion's is.
+        const store = useStore.getState();
+        const id = maxItemId(store.history) + 1;
+        store.addItem({
+          id,
+          name: shown(step.bodyNames[0]),
+          type: step.type,
+          children: [],
+          position: step.position,
+          rotation: step.rotation,
+          scale: { x: 1, y: 1, z: 1 },
+          dimensions: step.dimensions,
+        });
+        bodies.set(step.bodyNames[0], id);
+        built.push({ step: step.name, id });
+        await waitForSettled();
       } else if (step.kind === "combine") {
         const store = useStore.getState();
         const ids = new Set(
