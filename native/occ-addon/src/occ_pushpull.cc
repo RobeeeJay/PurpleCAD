@@ -7,6 +7,9 @@
 #include <TopTools_MapOfShape.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepOffset_Analyse.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
 #include <memory>
 
 namespace occ {
@@ -519,6 +522,112 @@ static TopoDS_Shape RingMatchingOffset(const TopoDS_Shape& shape,
   return cut.Shape();
 }
 
+// Offsetting faces that aren't flat when every face beside them stands
+// square to them and runs straight on along their normals -- a pocket's
+// floor on a curved wall, its sides flat or ruled straight out from it (an
+// exact emboss leaves such pockets, occ_wrap.cc): what the offset takes away
+// or adds is each face thickened by the distance, walls ruled between its
+// edges and their offsets (BRepOffset's simple offset).  BRepOffset_MakeOffset
+// has to extend the ruled sides itself, and refused the Pac-Man tape
+// dispenser's pockets ("could not be offset together", and a broken solid).
+// The thickened faces, or none when the neighbours don't allow it.
+static std::vector<TopoDS_Shape> FaceSweeps(
+    const TopoDS_Shape& shape, const std::vector<TopoDS_Face>& faces,
+    double distance) {
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  auto moving = [&](const TopoDS_Shape& f) {
+    for (const auto& m : faces)
+      if (m.IsSame(f)) return true;
+    return false;
+  };
+  // A neighbour runs on along the normal `n` at fraction t of the edge: a
+  // plane does whenever it is square, a cylinder or extrusion along n, and
+  // a ruled B-spline when its rulings go along n there.
+  auto runsOn = [&](const TopoDS_Face& g, const TopoDS_Edge& e, double t,
+                    const gp_Dir& n) {
+    BRepAdaptor_Surface gs(g, false);
+    if (gs.GetType() == GeomAbs_Plane) return true;
+    if (gs.GetType() == GeomAbs_Cylinder)
+      return gs.Cylinder().Axis().Direction().IsParallel(n, 1e-7);
+    if (gs.GetType() == GeomAbs_SurfaceOfExtrusion)
+      return gs.Direction().IsParallel(n, 1e-7);
+    if (gs.GetType() != GeomAbs_BSplineSurface) return false;
+    Handle(Geom_Surface) surf = BRep_Tool::Surface(g);
+    Handle(Geom_RectangularTrimmedSurface) trimmed =
+        Handle(Geom_RectangularTrimmedSurface)::DownCast(surf);
+    if (!trimmed.IsNull()) surf = trimmed->BasisSurface();
+    Handle(Geom_BSplineSurface) bs = Handle(Geom_BSplineSurface)::DownCast(surf);
+    if (bs.IsNull()) return false;
+    double f, l;
+    Handle(Geom2d_Curve) pc = BRep_Tool::CurveOnSurface(e, g, f, l);
+    if (pc.IsNull()) return false;
+    const gp_Pnt2d uv = pc->Value(f + (l - f) * t);
+    gp_Pnt p;
+    gp_Vec du, dv;
+    gs.D1(uv.X(), uv.Y(), p, du, dv);
+    for (const auto& [degree, d] :
+         {std::pair{bs->UDegree(), du}, std::pair{bs->VDegree(), dv}}) {
+      if (degree != 1 || d.Magnitude() < 1e-12) continue;
+      if (d.Crossed(gp_Vec(n)).Magnitude() <= 1e-6 * d.Magnitude())
+        return true;
+    }
+    return false;
+  };
+  std::vector<TopoDS_Shape> out;
+  for (const auto& face : faces) {
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+      const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+      if (BRep_Tool::Degenerated(edge)) continue;
+      const int k = edgeFaces.FindIndex(edge);
+      if (k == 0) return {};
+      for (const auto& g : edgeFaces(k)) {
+        if (g.IsSame(face)) continue;
+        if (moving(g)) return {};
+        for (const double t : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+          gp_Dir nf, ng;
+          if (!NormalAlongEdge(face, edge, t, nf) ||
+              !NormalAlongEdge(TopoDS::Face(g), edge, t, ng) ||
+              std::abs(nf.Dot(ng)) > 1e-7 ||
+              !runsOn(TopoDS::Face(g), edge, t, nf))
+            return {};
+        }
+      }
+    }
+    // Which way the simple offset thickens is the face's own normal; the
+    // sweep must hold the point the distance takes the face's middle to.
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    BRepAdaptor_Surface fs(face, false);
+    gp_Pnt mid;
+    gp_Vec du, dv;
+    fs.D1((u0 + u1) / 2, (v0 + v1) / 2, mid, du, dv);
+    gp_Vec n = du.Crossed(dv);
+    if (n.Magnitude() < 1e-12) return {};
+    if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+    const gp_Pnt probe = mid.Translated(n.Normalized() * (distance / 2));
+    TopoDS_Shape sweep;
+    for (const double d : {distance, -distance}) {
+      BRepOffsetAPI_MakeThickSolid mk;
+      mk.MakeThickSolidBySimple(face, d);
+      if (!mk.IsDone()) continue;
+      // The simple offset can hand its solid back inside out.
+      TopoDS_Shape made = mk.Shape();
+      GProp_GProps g;
+      BRepGProp::VolumeProperties(made, g, 1e-7);
+      if (g.Mass() < 0) made.Reverse();
+      BRepClass3d_SolidClassifier inside(made, probe, 1e-7);
+      if (inside.State() == TopAbs_IN) {
+        sweep = made;
+        break;
+      }
+    }
+    if (sweep.IsNull()) return {};
+    out.push_back(sweep);
+  }
+  return out;
+}
+
 // pushPullFaces(id, subGeo, distance[, offset]) → newShapeId
 // Moves each selected planar face along its OUTWARD normal by `distance`
 // (signed: +pull grows the solid, -push shrinks it).  Each face is swept into
@@ -579,7 +688,7 @@ Val PushPullFaces(Js& js) {
   }
   const TopoDS_Shape ringCut =
       oneWay ? TopoDS_Shape() : RingMatchingOffset(shape, faces, distance);
-  if (!oneWay && ringCut.IsNull()) {
+  auto offsetTogether = [&]() -> Val {
     try {
       BRepOffset_MakeOffset offset;
       offset.Initialize(shape, 0.0, 1.0e-5, BRepOffset_Skin, false, false,
@@ -627,13 +736,53 @@ Val PushPullFaces(Js& js) {
           std::string("Push/pull failed — try a smaller distance (") +
           e.what() + ")");
     }
-  }
+  };
+  const std::vector<TopoDS_Shape> sweeps =
+      !oneWay && ringCut.IsNull() && asOffset
+          ? FaceSweeps(shape, faces, distance)
+          : std::vector<TopoDS_Shape>();
+  if (!oneWay && ringCut.IsNull() && sweeps.empty()) return offsetTogether();
 
   const bool pull = distance > 0;
   const Standard_Real kFuzzy = 1.0e-5;
   TopoDS_Shape result = ringCut.IsNull() ? shape : ringCut;
-  const std::vector<TopoDS_Face> swept =
-      ringCut.IsNull() ? faces : std::vector<TopoDS_Face>();
+  const std::vector<TopoDS_Face> swept = ringCut.IsNull() && sweeps.empty()
+                                            ? faces
+                                            : std::vector<TopoDS_Face>();
+  if (!sweeps.empty()) {
+    // All in one boolean, and only when it moved exactly the sweeps'
+    // material: a sweep reaching past the body (a neighbour this didn't
+    // see) would leave a lip, so that offset goes to BRepOffset after all.
+    TopTools_ListOfShape args, tools;
+    args.Append(result);
+    double sweptVolume = 0;
+    for (const auto& sw : sweeps) {
+      tools.Append(sw);
+      GProp_GProps g;
+      BRepGProp::VolumeProperties(sw, g, 1e-7);
+      sweptVolume += std::abs(g.Mass());
+    }
+    std::unique_ptr<BRepAlgoAPI_BooleanOperation> op;
+    if (pull)
+      op = std::make_unique<BRepAlgoAPI_Fuse>();
+    else
+      op = std::make_unique<BRepAlgoAPI_Cut>();
+    op->SetArguments(args);
+    op->SetTools(tools);
+    op->SetFuzzyValue(kFuzzy);
+    op->Build(CancelRange());
+    GProp_GProps before, after;
+    BRepGProp::VolumeProperties(result, before, 1e-7);
+    if (op->IsDone()) BRepGProp::VolumeProperties(op->Shape(), after, 1e-7);
+    // Each volume is integrated to 1e-7 of itself, the body's too.
+    const double moved = after.Mass() - before.Mass();
+    if (!op->IsDone() ||
+        std::abs(std::abs(moved) - sweptVolume) >
+            1e-3 * sweptVolume + 1e-6 * std::abs(before.Mass()) ||
+        (moved > 0) != pull)
+      return offsetTogether();
+    result = op->Shape();
+  }
   TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
   if (asOffset)
     TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);

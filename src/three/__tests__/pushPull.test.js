@@ -956,4 +956,74 @@ describe("an Offset Faces result is a solid later steps can build on", () => {
     const gap = apart(grown, addon.makeBox(0, 0, 0, 1.2, 1, 1.2));
     expect(gap, `volume apart ${gap}`).toBeLessThan(1e-9);
   });
+
+  // Fusion makes room round an emboss by offsetting the floor of the pocket
+  // it leaves.  On a tape dispenser that floor is a cylinder and the pocket's
+  // round ends are ruled, and BRepOffset couldn't offset them together.  Each
+  // side runs on along the floor's normals, so the floor thickened along
+  // them is the offset.
+  it("offsets a slot's floor in a cylinder, its ruled ends running on", async () => {
+    const { buildEmbossStamp } = await import("../embossGeometry.js");
+    const { buildEmbossStampShape } = await import("../occOps.js");
+    const { regionsWithShapes } =
+      await import("../sceneObjects/closedLoops.js");
+    const end = (cx, a0) => ({
+      type: "arc",
+      cx,
+      cy: 0,
+      r: 0.15,
+      startAngle: a0,
+      endAngle: a0 + Math.PI,
+    });
+    const [g] = regionsWithShapes(
+      [
+        { type: "line", x1: -0.25, y1: -0.15, x2: 0.25, y2: -0.15 },
+        { type: "line", x1: 0.25, y1: 0.15, x2: -0.25, y2: 0.15 },
+        end(0.25, -Math.PI / 2),
+        end(-0.25, Math.PI / 2),
+      ],
+      32,
+      0.05,
+    );
+    const O = { x: 0, y: 0, z: 0 };
+    // Sunk 0.05 into a cylinder of radius 1 along Y, where it faces +X.
+    const stamp = buildEmbossStamp(
+      [
+        {
+          polygon2D: g.polygon,
+          holes: [],
+          curves2D: g.curves,
+          position: O,
+          rotation: O,
+        },
+      ],
+      { cx: 1, cy: 0, cz: 0, nx: 1, ny: 0, nz: 0 },
+      { projection: "conform", distanceMm: 0.5, scale: 1, deboss: true },
+      [],
+      null,
+      { cylinder: { ax: 0, ay: 1, az: 0, cx: 0, cy: 0, cz: 0, radius: 1 } },
+    );
+    const body = addon.booleanOp(
+      [addon.makeCylinder(-1, 1, 2), buildEmbossStampShape(stamp)],
+      "difference",
+    );
+    const floor = {
+      faces: [{ nx: 1, ny: 0, nz: 0, cx: 0.95, cy: 0, cz: 0, onFace: true }],
+    };
+    // The slot's area on the wall, which shrinks with the radius as r / 1.
+    const area = 0.5 * 0.3 + Math.PI * 0.15 ** 2;
+    for (const d of [-0.02, 0.01]) {
+      const moved = addon.pushPullFaces(body, floor, d, true);
+      expect(moved, `offset by ${d}`).toBeGreaterThan(0);
+      const r = 0.95 + d;
+      const want =
+        addon.shapeVolume(body, 1e-7) + (area * (r * r - 0.95 * 0.95)) / 2;
+      const v = addon.shapeVolume(moved, 1e-7);
+      expect(
+        Math.abs(v - want),
+        `by ${d}: volume ${v}, want ${want}`,
+      ).toBeLessThan(1e-7);
+      expect(takesBoolean(moved), `by ${d}: a boolean takes it`).toBe(true);
+    }
+  });
 });

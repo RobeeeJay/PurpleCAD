@@ -817,6 +817,16 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   checks the turn itself and otherwise keeps cylinder and cone seams.
   `UnifyWithinATurn` re-unifies a body its first pass has rewritten, and on
   that bore returned a broken solid; it is not used there.
+  **A pocket's floor on a curved wall is thickened, not offset.** An exact
+  emboss (occ_wrap.cc) leaves pockets whose floor is a cylinder and whose
+  round ends are RULED B-splines; BRepOffset has to extend those itself, and
+  on the Pac-Man tape dispenser refused them ("could not be offset
+  together"). When every neighbour of every moved face is square to it and
+  runs straight on along its normals (a plane, a cylinder or extrusion along
+  it, a ruled B-spline whose rulings do), `FaceSweeps` thickens each face by
+  the distance (`MakeThickSolidBySimple`; it can come back inside out, so
+  reverse a negative volume before classifying) and cuts or fuses them all
+  in one boolean, kept only when the volume moved is the sweeps' own.
 - **`MakeChamfer` / `MakeFillet` can say `IsDone()` and hand back a broken
   solid.** A bevel wider than the material it runs along -- 1 mm off both
   sides of a cog's 1.4 mm tooth tips, 0.6 mm off both rims of a 1.0 mm wall --
