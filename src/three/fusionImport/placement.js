@@ -244,3 +244,65 @@ export function liesOnPlane(sketch, plane) {
     Math.abs(off) < 1e-6
   );
 }
+
+// A construction axis as a sketch of its own holding one dashed line along
+// it, which PurpleCAD's Revolve and Circular Pattern take as an axis; there
+// is no axis object.  Fusion's axis is an infinite line, so the line spans
+// the finished bodies' extent along it, a tenth longer at each end (5 cm
+// each way with no bodies).  Its sketch's plane holds the axis, square to
+// whichever of Fusion's axes the axis runs least along.
+export function axisStep(entry, toScene, bodies, report) {
+  const e = entry.entity;
+  const o = e?.geometry?.origin?.array;
+  const d = e?.geometry?.direction?.array;
+  if (!o || !d || Math.hypot(...d) < 1e-12) {
+    report.push(
+      `${entry.name}: not imported yet, because the dump doesn't say where it is`,
+    );
+    return null;
+  }
+  const origin = new THREE.Vector3(...o);
+  const x = new THREE.Vector3(...d).normalize();
+  const least = [0, 1, 2].reduce((a, i) =>
+    Math.abs(x.getComponent(i)) < Math.abs(x.getComponent(a)) ? i : a,
+  );
+  const y = new THREE.Vector3()
+    .setComponent(least, 1)
+    .addScaledVector(x, -x.getComponent(least))
+    .normalize();
+  const z = x.clone().cross(y);
+  let [t0, t1] = [Infinity, -Infinity];
+  for (const b of bodies ?? []) {
+    if (!b.min || !b.max) continue;
+    for (let c = 0; c < 8; c++) {
+      const corner = new THREE.Vector3(
+        ...[0, 1, 2].map((i) => (c & (1 << i) ? b.max[i] : b.min[i])),
+      );
+      const t = corner.sub(origin).dot(x);
+      [t0, t1] = [Math.min(t0, t), Math.max(t1, t)];
+    }
+  }
+  if (!(t1 > t0)) [t0, t1] = [-5, 5];
+  const margin = (t1 - t0) / 10;
+  const frame = placement(
+    [x.x, y.x, z.x, o[0], x.y, y.y, z.y, o[1], x.z, y.z, z.z, o[2], 0, 0, 0, 1],
+    toScene,
+  );
+  return {
+    kind: "sketch",
+    name: entry.name,
+    ...frame,
+    shapes: [
+      {
+        type: "line",
+        x1: t0 - margin,
+        y1: 0,
+        x2: t1 + margin,
+        y2: 0,
+        dashed: true,
+      },
+    ],
+    constraints: [],
+    hideAtEnd: e.isLightBulbOn === false,
+  };
+}

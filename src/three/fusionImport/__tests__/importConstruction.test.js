@@ -1,5 +1,6 @@
-// Fusion's construction planes, imported as PurpleCAD Planes with the
-// sketches drawn on them hosted there, so editing the Plane moves them.
+// Fusion's construction geometry: planes, imported as PurpleCAD Planes with
+// the sketches drawn on them hosted there, so editing the Plane moves them,
+// and axes, as sketches holding a construction line along them.
 import { describe, it, expect } from "vitest";
 import * as THREE from "three";
 import { useStore } from "../../../store";
@@ -201,5 +202,78 @@ describe("Fusion construction planes", () => {
     expect(plan.report).toEqual([
       "Sketch1: not put on Plane1, because it doesn't lie on it here",
     ]);
+  });
+});
+
+// PurpleCAD has no axis object; a sketch line is what its Revolve and
+// Circular Pattern take as an axis, so that's what an axis becomes.
+describe("Fusion construction axes", () => {
+  const dir = v(1, 2, 2).normalize();
+  const through = v(1, -1, 0.5);
+  const axisEntry = (lightBulb = true) => ({
+    name: "Axis1",
+    entityType: "adsk::fusion::ConstructionAxis",
+    entity: {
+      name: "Axis1",
+      isLightBulbOn: lightBulb,
+      definition: { type: "adsk::fusion::ConstructionAxisTwoPointDefinition" },
+      geometry: {
+        origin: { array: through.toArray() },
+        direction: { array: dir.toArray() },
+      },
+    },
+  });
+  // A body whose box runs from 0 to 30 along the axis from `through`,
+  // longer than the 5 cm each way the line has with no bodies.
+  const body = {
+    name: "Body1",
+    min: through.toArray(),
+    max: through.clone().addScaledVector(dir, 30).toArray(),
+  };
+
+  it("adds a sketch with a dashed line along the axis, spanning the bodies", async () => {
+    state().newDocument();
+    const p = probe(axisEntry());
+    p.bodies = [body];
+    const plan = planFromProbe(p);
+    expect(plan.report).toEqual([]);
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const sketch = state().items.find((i) => i.name === "Axis1");
+    expect(sketch.type).toBe("sketch");
+    const [line] = sketch.shapes;
+    expect(line.dashed).toBe(true);
+    const r = sketch.rotation;
+    const q = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(r.x, r.y, r.z, "XYZ"),
+    );
+    const world = (sx, sy) =>
+      v(sx, sy, 0)
+        .applyQuaternion(q)
+        .add(v(sketch.position.x, sketch.position.y, sketch.position.z));
+    const a = toScene(dir);
+    const o = toScene(through);
+    for (const [sx, sy] of [
+      [line.x1, line.y1],
+      [line.x2, line.y2],
+    ]) {
+      const off = world(sx, sy).sub(o);
+      const across = off.clone().addScaledVector(a, -off.dot(a)).length();
+      expect(across, `end (${sx}, ${sy}) off the axis`).toBeLessThan(1e-9);
+    }
+    // The box's corners project onto the axis from 0 to 30 at most and at
+    // least; the line covers them with a tenth to spare at each end.
+    const ts = [world(line.x1, 0), world(line.x2, 0)]
+      .map((p) => p.sub(o).dot(a))
+      .sort((m, n) => m - n);
+    expect(ts[0]).toBeLessThan(0);
+    expect(ts[1], `line ends at ${ts[1]}`).toBeGreaterThan(30);
+  });
+
+  it("hides an axis Fusion hides", async () => {
+    state().newDocument();
+    await executeFusionPlan(planFromProbe(probe(axisEntry(false))));
+    const sketch = state().items.find((i) => i.name === "Axis1");
+    expect(state().history.at(-1).hiddenIds).toContain(sketch.id);
   });
 });

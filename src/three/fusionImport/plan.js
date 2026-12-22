@@ -15,6 +15,7 @@ import { uniqueNames } from "./uniqueNames.js";
 import {
   worldToScene,
   canvasImage,
+  axisStep,
   liesOnPlane,
   placeCanvas,
   planeStep,
@@ -371,6 +372,16 @@ export function planFromProbe(probe, { up } = {}) {
         planeNames.set(plane.name, planeNames.has(plane.name) ? null : plane);
       }
       planned = [plane];
+    } else if (k === "ConstructionAxis") {
+      const own = frames.get(entry.entity?.component?.name);
+      planned = [
+        axisStep(
+          entry,
+          own ? toScene.clone().multiply(own) : here,
+          probe.bodies,
+          report,
+        ),
+      ];
     } else if (k === "RevolveFeature")
       planned = [
         revolveStep(entry, bodies, sketchTransforms, sketchLevels, report),

@@ -616,10 +616,10 @@ export async function executeFusionPlan(plan) {
   // Items show Fusion's names; the plan's own tell apart what shares one.
   const shown = (n) => plan.names[n] ?? n;
   const sketches = new Map();
-  // Each imported construction plane's id by its token, and those Fusion
-  // has hidden, to hide once everything on them is built.
+  // Each imported construction plane's id by its token, and the planes and
+  // axes Fusion has hidden, to hide once everything on them is built.
   const planes = new Map();
-  const hiddenPlanes = [];
+  const hiddenRefs = [];
   // Per sketch id, the shape each of its planned texts became (or null).
   const sketchTexts = new Map();
   const bodies = new BodyNames();
@@ -643,6 +643,7 @@ export async function executeFusionPlan(plan) {
           planes.get(step.hostPlane),
         );
         sketches.set(step.name, id);
+        if (step.hideAtEnd) hiddenRefs.push(id);
         // Its texts go in a sketch of their own on the same plane: in Fusion
         // a text doesn't divide the sketch's profiles, and in PurpleCAD its
         // letters would be holes in whatever region they sit in -- the
@@ -719,7 +720,7 @@ export async function executeFusionPlan(plan) {
         });
         useStore.getState().selectItem(null);
         planes.set(step.token, id);
-        if (!step.visible) hiddenPlanes.push(id);
+        if (!step.visible) hiddenRefs.push(id);
         built.push({ step: step.name, id });
       } else if (step.kind === "primitive") {
         // As the Box dialog adds one, placed and turned where Fusion's is.
@@ -869,8 +870,8 @@ export async function executeFusionPlan(plan) {
       await waitForSettled();
     }
   }
-  // Hidden at the end only, so a plane shows at the steps that use it.
-  for (const id of hiddenPlanes) useStore.getState().toggleItemVisibility(id);
+  // Hidden at the end only, so a plane or axis shows at the steps that use it.
+  for (const id of hiddenRefs) useStore.getState().toggleItemVisibility(id);
   await placeComponents(plan.components ?? [], bodies, notes);
   // These are in the document and look finished, so the alert says they
   // aren't.
