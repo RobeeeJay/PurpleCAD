@@ -18,6 +18,67 @@ const probe = fs.readFileSync("test-files/fusion-block-probe.json", "utf8");
 // The fillet takes (r^2 - pi r^2 / 4) of the cross-section, along 5 mm.
 const VOLUME = 20 * 10 * 5 - (4 - Math.PI) * 5;
 
+// A binary STL of the box from the origin to (1, 2, 3) cm, outward.
+function boxStl() {
+  const corner = (i) => [i & 1 ? 1 : 0, i & 2 ? 2 : 0, i & 4 ? 3 : 0];
+  const quads = [
+    [0, 2, 3, 1],
+    [4, 5, 7, 6],
+    [0, 1, 5, 4],
+    [2, 6, 7, 3],
+    [0, 4, 6, 2],
+    [1, 3, 7, 5],
+  ];
+  const tris = quads.flatMap(([a, b, c, d]) => [
+    [a, b, c],
+    [a, c, d],
+  ]);
+  const buf = Buffer.alloc(84 + 50 * tris.length);
+  buf.writeUInt32LE(tris.length, 80);
+  tris.forEach((t, i) =>
+    t.forEach((c, j) =>
+      corner(c).forEach((x, k) =>
+        buf.writeFloatLE(x, 84 + 50 * i + 12 + 12 * j + 4 * k),
+      ),
+    ),
+  );
+  return buf;
+}
+
+// A version 18 dump that inserts that box as a mesh and converts it.
+function meshProbe() {
+  const mesh = {
+    type: "adsk::fusion::MeshBody",
+    name: "Scan",
+    file: "Scan-probe-mesh-1.stl",
+    triangles: 12,
+    isClosed: true,
+    volume: 6,
+  };
+  return {
+    format: "purplecad-fusion-probe",
+    version: 18,
+    userParameters: [],
+    timeline: [
+      {
+        name: "Base Mesh Feature1",
+        entityType: "adsk::fusion::Feature",
+        entity: {},
+        meshBodies: [mesh],
+      },
+      {
+        name: "Convert Mesh1",
+        entityType: "adsk::fusion::MeshConvertFeature",
+        entity: {
+          meshConvertMethodType: 0,
+          inputBodies: [mesh],
+          bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Scan" }] },
+        },
+      },
+    ],
+  };
+}
+
 const call = (name, args) =>
   page.evaluate(({ name, args }) => window.__api.call(name, args), {
     name,
@@ -162,6 +223,59 @@ test.describe.serial("Fusion import", () => {
     await expect(help).toBeVisible();
     await help.getByRole("button", { name: "Cancel" }).click();
     await page.locator(".projects-close").click();
+  });
+
+  // Probe version 18 writes each mesh body as an STL beside the dump; chosen
+  // together with the dump, an inserted mesh and its faceted conversion come
+  // in as one body, 1 x 2 x 3 cm, at Fusion's volume.
+  test("imports an inserted mesh and its conversion from the dump's STL, chosen with it", async () => {
+    await page
+      .locator(tip("Projects — manage and switch between projects"))
+      .click();
+    const help = page.getByRole("dialog", { name: "Import a Fusion Design" });
+    await page.getByRole("button", { name: "Import Fusion design" }).click();
+    const chooser = page.waitForEvent("filechooser");
+    await help.getByRole("button", { name: "Choose the .json…" }).click();
+    await (
+      await chooser
+    ).setFiles([
+      {
+        name: "Scan-probe.json",
+        mimeType: "application/json",
+        buffer: Buffer.from(JSON.stringify(meshProbe())),
+      },
+      {
+        name: "Scan-probe-mesh-1.stl",
+        mimeType: "model/stl",
+        buffer: boxStl(),
+      },
+    ]);
+    const report = page.getByRole("dialog", {
+      name: "Rebuilt 2 steps of the Fusion design.",
+    });
+    await expect(report).toBeVisible({ timeout: 60_000 });
+    await report.getByRole("button", { name: "OK" }).click();
+    const r = await call("body.list", {});
+    const scan = r.result.bodies.find((b) => b.name === "Scan");
+    expect(scan.bboxMm.size.map((v) => Math.round(v * 1e3) / 1e3)).toEqual([
+      10, 20, 30,
+    ]);
+    expect(
+      Math.abs(scan.volumeMm3 - 6000),
+      `volume ${scan.volumeMm3}`,
+    ).toBeLessThan(1e-3);
+  });
+
+  test("takes the dump's mesh files through the agent API as base64", async () => {
+    await call("document.new", { discardCurrent: true });
+    const r = await call("document.importFusion", {
+      probe: meshProbe(),
+      meshes: { "Scan-probe-mesh-1.stl": boxStl().toString("base64") },
+    });
+    expect(r.ok, JSON.stringify(r.error)).toBe(true);
+    expect(r.result.ok, r.result.notes.join("\n")).toBe(true);
+    const scan = r.result.bodies.find((b) => b.name === "Scan");
+    expect(Math.abs(scan.volumeMm3 - 6000)).toBeLessThan(1e-3);
   });
 
   // The report was a native alert, which grows with its text: a design with

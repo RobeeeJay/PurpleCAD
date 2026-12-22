@@ -118,7 +118,15 @@ it.skipIf(!dump)(
     useStore.getState().newDocument();
     let result;
     try {
-      result = await executeFusionPlan(plan);
+      // The mesh files the probe wrote beside the dump, as the app is handed
+      // them when they're chosen with it.
+      const meshFiles = new Map();
+      for (const st of plan.steps)
+        if (st.file && !meshFiles.has(st.file)) {
+          const at = path.join(path.dirname(fs.realpathSync(dump)), st.file);
+          if (fs.existsSync(at)) meshFiles.set(st.file, fs.readFileSync(at));
+        }
+      result = await executeFusionPlan(plan, { meshFiles });
     } catch (err) {
       result = {
         ok: false,

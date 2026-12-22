@@ -1,7 +1,8 @@
 // A Fusion design's components as PurpleCAD components (the tree's folders):
 // one for each occurrence of a component other than the root, holding the
 // bodies the import builds in it.  No occurrence places the root component,
-// so its bodies stay at the top of the tree.  Pure, like plan.js.
+// so its bodies stay at the top of the tree.  planComponents is pure, like
+// plan.js; placeComponents builds what it planned.
 //
 // Fusion keeps a component's bodies in the component's own frame and places
 // them by the occurrence's transform; every probe dump that exports all of
@@ -16,6 +17,11 @@
 // moved into a component.  A component's second placing gets copies.
 
 import * as THREE from "three";
+import { useStore } from "../../store";
+import { nextFolderId } from "../../store/folderSlice.js";
+import { MOVED_AND_TURNED } from "../../store/uiToolReset.js";
+import { waitForSettled } from "../../api/settle.js";
+import { duplicateBody } from "../duplicateBody.js";
 
 // Each component's frame in Fusion's world: its first occurrence's transform,
 // for components placed anywhere but where they were drawn.
@@ -114,4 +120,94 @@ export function planComponents(
     });
   }
   return out;
+}
+
+// A rigid motion applied to a body the way the gizmo would, as a transform
+// step.  An item's world placement is T(position) R(rotation) of a frame
+// fixed to it (an extrude's profile centroid rides inside that frame), so
+// the motion M gives rotation M.R and position M.position.
+export function moveBody(id, elements) {
+  const store = useStore.getState();
+  const item = store.items.find((i) => i.id === id);
+  const m = new THREE.Matrix4().fromArray(elements);
+  const turn = new THREE.Quaternion().setFromRotationMatrix(m);
+  const r = item.rotation ?? { x: 0, y: 0, z: 0 };
+  const q = turn
+    .clone()
+    .multiply(
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(r.x, r.y, r.z)),
+    );
+  const e = new THREE.Euler().setFromQuaternion(q, "XYZ");
+  const p = new THREE.Vector3(
+    item.position.x,
+    item.position.y,
+    item.position.z,
+  ).applyMatrix4(m);
+  const turned = Math.abs(turn.w) < 1 - 1e-12;
+  store.setItemTransform(id, { x: p.x, y: p.y, z: p.z }, item.scale, {
+    x: e.x,
+    y: e.y,
+    z: e.z,
+  });
+  store.recordTransformHistory(id, turned ? MOVED_AND_TURNED : "Moved");
+}
+
+// Each planned component (components.js) as a component of the tree, holding
+// its bodies, each moved by its planned move (none when it was built where
+// Fusion places it).  A component's later placings hold copies, made before
+// the first placing's bodies move.  A body is put in one component only: a
+// pattern's copies are one body here.
+export async function placeComponents(components, bodies, notes, refId) {
+  const store = () => useStore.getState();
+  const taken = new Set();
+  const first = new Map();
+  const groups = [];
+  for (const c of components) {
+    // One move per body here, from the first of its names.
+    const moves = new Map();
+    c.bodyNames.forEach((n, k) => {
+      const id = bodies.get(n);
+      if (id !== undefined && !moves.has(id)) moves.set(id, c.moves[k]);
+    });
+    const of = first.get(c.component);
+    if (of) {
+      groups.push({ ...c, of, moves });
+      continue;
+    }
+    for (const id of moves.keys()) if (taken.has(id)) moves.delete(id);
+    if (!moves.size) continue;
+    for (const id of moves.keys()) taken.add(id);
+    first.set(c.component, moves);
+    groups.push({ ...c, moves, placed: [...moves] });
+  }
+  for (const g of groups) {
+    if (!g.of) continue;
+    g.placed = [];
+    for (const id of g.of.keys()) {
+      const name = store().items.find((i) => i.id === id).name;
+      const copy = await duplicateBody(id, name);
+      await waitForSettled();
+      // The copy moves as its source would to this placing.
+      const source = [...g.moves].find(([sid]) => sid === id);
+      g.placed.push([copy, source ? source[1] : null]);
+    }
+  }
+  for (const g of groups) {
+    const folder = nextFolderId(store().folders);
+    store().addFolder(null);
+    store().renameFolder(folder, g.name);
+    for (const [id, move] of g.placed) {
+      if (move) moveBody(id, move);
+      store().reparentItem(id, folder);
+    }
+    for (const ref of g.refs ?? []) {
+      const id = refId(ref);
+      if (id !== undefined) store().reparentItem(id, folder);
+    }
+    await waitForSettled();
+    if (g.of)
+      notes.push(
+        `${g.name}: a second placing of ${g.component}, so its bodies are copies`,
+      );
+  }
 }

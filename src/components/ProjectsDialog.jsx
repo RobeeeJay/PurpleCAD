@@ -60,15 +60,20 @@ const ProjectsDialog = () => {
     fusionHelpWanted() ? setHelpOpen(true) : pickFile(fusionInputRef);
 
   const openFusionFile = async (e) => {
-    const file = e.target.files?.[0];
+    // The dump, and the mesh files the probe wrote beside it, if chosen too.
+    const chosen = [...(e.target.files ?? [])];
+    const file = chosen.find((f) => f.name.toLowerCase().endsWith(".json"));
     if (!file) return;
     close();
     try {
       const probe = JSON.parse(await file.text());
+      const meshFiles = new Map();
+      for (const f of chosen)
+        if (f !== file) meshFiles.set(f.name, await f.arrayBuffer());
       // Planned first, so a dump that can't be read leaves no empty project.
       const plan = planFromProbe(probe);
       await createProject(fusionDesignName(probe, file.name));
-      const result = await executeFusionPlan(plan);
+      const result = await executeFusionPlan(plan, { meshFiles });
       const built = new Set(result.built.map((b) => b.step)).size;
       const failed = result.failed.length;
       // A report of several lines, which the 4-second toast is too small
@@ -160,7 +165,8 @@ const ProjectsDialog = () => {
         <input
           ref={fusionInputRef}
           type="file"
-          accept=".json"
+          accept=".json,.stl"
+          multiple
           style={{ display: "none" }}
           onChange={openFusionFile}
         />

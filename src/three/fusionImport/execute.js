@@ -7,7 +7,6 @@ import { placeTexts, textRegions } from "./texts.js";
 import * as THREE from "three";
 import { useStore } from "../../store";
 import { maxItemId } from "../../store/internals.js";
-import { nextFolderId } from "../../store/folderSlice.js";
 import { buildExtrudeDef } from "../cameraControls/extrude.js";
 import {
   runCutExtrudes,
@@ -15,7 +14,6 @@ import {
   worldBox,
 } from "../cameraControls/extrudeBoolean.js";
 import { resolveItemDepth } from "../geometryParams.js";
-import { MOVED_AND_TURNED } from "../../store/uiToolReset.js";
 import { variablesToMap } from "../../utils/formulas.js";
 import { touchingItems } from "../occClient.js";
 import {
@@ -33,6 +31,8 @@ import { extrudeProfile } from "../../api/profiles.js";
 import { waitForSettled } from "../../api/settle.js";
 import { duplicateBody, patternBody } from "../duplicateBody.js";
 import { addLoft, addRevolve, addSweep } from "./sweeps.js";
+import { addMeshStep } from "./meshes.js";
+import { moveBody, placeComponents } from "./components.js";
 import { commitBoolean } from "../booleanCommit.js";
 import {
   isSliver,
@@ -508,100 +508,12 @@ async function joinGroups(step, hosts, defs, bodies) {
   return [...groups.values()];
 }
 
-// A rigid motion applied to a body the way the gizmo would, as a transform
-// step.  An item's world placement is T(position) R(rotation) of a frame
-// fixed to it (an extrude's profile centroid rides inside that frame), so
-// the motion M gives rotation M.R and position M.position.
-function moveBody(id, elements) {
-  const store = useStore.getState();
-  const item = store.items.find((i) => i.id === id);
-  const m = new THREE.Matrix4().fromArray(elements);
-  const turn = new THREE.Quaternion().setFromRotationMatrix(m);
-  const r = item.rotation ?? { x: 0, y: 0, z: 0 };
-  const q = turn
-    .clone()
-    .multiply(
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(r.x, r.y, r.z)),
-    );
-  const e = new THREE.Euler().setFromQuaternion(q, "XYZ");
-  const p = new THREE.Vector3(
-    item.position.x,
-    item.position.y,
-    item.position.z,
-  ).applyMatrix4(m);
-  const turned = Math.abs(turn.w) < 1 - 1e-12;
-  store.setItemTransform(id, { x: p.x, y: p.y, z: p.z }, item.scale, {
-    x: e.x,
-    y: e.y,
-    z: e.z,
-  });
-  store.recordTransformHistory(id, turned ? MOVED_AND_TURNED : "Moved");
-}
-
-// Each planned component (components.js) as a component of the tree, holding
-// its bodies, each moved by its planned move (none when it was built where
-// Fusion places it).  A component's later placings hold copies, made before
-// the first placing's bodies move.  A body is put in one component only: a
-// pattern's copies are one body here.
-async function placeComponents(components, bodies, notes, refId) {
-  const store = () => useStore.getState();
-  const taken = new Set();
-  const first = new Map();
-  const groups = [];
-  for (const c of components) {
-    // One move per body here, from the first of its names.
-    const moves = new Map();
-    c.bodyNames.forEach((n, k) => {
-      const id = bodies.get(n);
-      if (id !== undefined && !moves.has(id)) moves.set(id, c.moves[k]);
-    });
-    const of = first.get(c.component);
-    if (of) {
-      groups.push({ ...c, of, moves });
-      continue;
-    }
-    for (const id of moves.keys()) if (taken.has(id)) moves.delete(id);
-    if (!moves.size) continue;
-    for (const id of moves.keys()) taken.add(id);
-    first.set(c.component, moves);
-    groups.push({ ...c, moves, placed: [...moves] });
-  }
-  for (const g of groups) {
-    if (!g.of) continue;
-    g.placed = [];
-    for (const id of g.of.keys()) {
-      const name = store().items.find((i) => i.id === id).name;
-      const copy = await duplicateBody(id, name);
-      await waitForSettled();
-      // The copy moves as its source would to this placing.
-      const source = [...g.moves].find(([sid]) => sid === id);
-      g.placed.push([copy, source ? source[1] : null]);
-    }
-  }
-  for (const g of groups) {
-    const folder = nextFolderId(store().folders);
-    store().addFolder(null);
-    store().renameFolder(folder, g.name);
-    for (const [id, move] of g.placed) {
-      if (move) moveBody(id, move);
-      store().reparentItem(id, folder);
-    }
-    for (const ref of g.refs ?? []) {
-      const id = refId(ref);
-      if (id !== undefined) store().reparentItem(id, folder);
-    }
-    await waitForSettled();
-    if (g.of)
-      notes.push(
-        `${g.name}: a second placing of ${g.component}, so its bodies are copies`,
-      );
-  }
-}
-
 // Returns what was built, every note on the way, and the steps that failed.
 // A step that throws taints what it writes (plan.js#stepIO): a later step
 // that reads any of it is skipped, saying why, and every other step is built.
-export async function executeFusionPlan(plan) {
+// `meshFiles`: the probe's mesh files by name (ArrayBuffer or bytes), which
+// sit beside the dump and are chosen with it.
+export async function executeFusionPlan(plan, { meshFiles } = {}) {
   const notes = [...plan.report];
   const built = [];
   const s = useStore.getState();
@@ -624,6 +536,7 @@ export async function executeFusionPlan(plan) {
   // axes Fusion has hidden, to hide once everything on them is built.
   const planes = new Map();
   const hiddenRefs = [];
+  const meshes = new Map();
   // Per sketch id, the shape each of its planned texts became (or null).
   const sketchTexts = new Map();
   const bodies = new BodyNames();
@@ -725,6 +638,15 @@ export async function executeFusionPlan(plan) {
         useStore.getState().selectItem(null);
         planes.set(step.token, id);
         if (!step.visible) hiddenRefs.push(id);
+        built.push({ step: step.name, id });
+      } else if (step.kind === "mesh" || step.kind === "meshConvert") {
+        const id = await addMeshStep(step, {
+          meshes,
+          bodies,
+          meshFiles,
+          notes,
+          shown,
+        });
         built.push({ step: step.name, id });
       } else if (step.kind === "primitive") {
         // As the Box dialog adds one, placed and turned where Fusion's is.

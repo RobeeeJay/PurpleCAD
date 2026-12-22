@@ -25,6 +25,7 @@ import { angleFormula, lengthFormula } from "./expressions.js";
 import { extrudeStep, kind, loftStep, revolveStep } from "./features.js";
 import { pipeSteps, sweepStep } from "./sweepPlan.js";
 import { primitiveStep } from "./primitivePlan.js";
+import { meshStepIO, meshSteps } from "./meshes.js";
 import { sketchLevel, sketchStep } from "./sketchPlan.js";
 import {
   bevelSteps,
@@ -73,6 +74,9 @@ export function stepIO(step) {
   switch (step.kind) {
     case "sketch":
       return { reads: [], writes: sketches([step.name]) };
+    case "mesh":
+    case "meshConvert":
+      return meshStepIO(step);
     // A sketch on a plane that failed is still drawn where Fusion's is,
     // just not on the plane.
     case "plane":
@@ -294,6 +298,12 @@ export function planFromProbe(probe, { up } = {}) {
   // sketches name a plane by a token its own entry doesn't carry).
   const planes = new Map();
   const planeNames = new Map();
+  // Each mesh body's file as the timeline stands (meshes.js).
+  const meshes = new Map();
+  const frameOf = (component) => {
+    const f = frames.get(component);
+    return f ? toScene.clone().multiply(f) : toScene;
+  };
   for (const entry of probe.timeline ?? []) {
     // Probes before version 7 didn't write a group's features at all, and
     // nothing else in the dump says what they were.
@@ -449,6 +459,16 @@ export function planFromProbe(probe, { up } = {}) {
       planned = [patternStep(entry, bodies, here, report)];
     else if (k === "RectangularPatternFeature")
       planned = rectangularPatternSteps(entry, bodies, here, report);
+    // A generic Feature is a mesh inserted only if it brought a new mesh
+    // body; Fusion lists other kinds the same way (Modify, MoveFace).
+    else if (
+      k === "MeshConvertFeature" ||
+      (entry.meshBodies &&
+        k.startsWith("Mesh") &&
+        k !== "MeshConvertFeature") ||
+      (k === "Feature" && entry.meshBodies?.some((b) => !meshes.has(b.name)))
+    )
+      planned = meshSteps(entry, meshes, bodies, frameOf, report);
     // Made from the design's occurrences at the end (planComponents).
     else if (k === "Occurrence") continue;
     else if (k === "Canvas") {
