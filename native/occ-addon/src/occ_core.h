@@ -304,6 +304,25 @@ TopoDS_Shape RequireValidBevel(const TopoDS_Shape& result, const char* what,
 TopoDS_Wire PlanarLoopWire(const double* pts, size_t n, const double* runs,
                            size_t runsLen);
 
+// Offset Faces where the push/pull prism is the offset (occ_offset_prism.cc).
+// A column the prisms need beside them: `edge` swept along `a`, then `b`.
+struct EdgeColumn {
+  TopoDS_Edge edge;
+  gp_Vec a, b;
+};
+// The outward normal of `face` at fraction `t` along `edge`.
+bool NormalAlongEdge(const TopoDS_Face& face, const TopoDS_Edge& edge,
+                     double t, gp_Dir& out);
+// Whether offsetting `faces` by `distance` is the same solid as sweeping each
+// into a prism, plus the `columns` it needs.
+bool PrismMatchesOffset(const TopoDS_Shape& shape,
+                        const std::vector<TopoDS_Face>& faces, double distance,
+                        std::vector<EdgeColumn>* columns);
+// What offsetting `face` by `vec` adds or takes away, its chamfers carried.
+TopoDS_Shape OffsetColumn(
+    const TopoDS_Face& face, const gp_Vec& vec, const gp_Dir& out,
+    const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces);
+
 // ── Exported functions (registered in occ_io.cc) ────────────────────────
 
 // occ_build.cc

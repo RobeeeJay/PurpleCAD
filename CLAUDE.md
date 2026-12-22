@@ -508,7 +508,8 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   transforms), `occ_modify.cc` (boolean, draft, shell, hole, thread),
   `occ_bevel.cc` (chamfer/fillet), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
-  `occ_pushpull.cc` (push/pull and Offset Faces), `occ_io.cc` (STEP, mesh
+  `occ_pushpull.cc` (push/pull and Offset Faces), `occ_offset_prism.cc`
+  (where Offset Faces is the push/pull prism), `occ_io.cc` (STEP, mesh
   sewing, the op table), with
   `occ_core.h` declaring what they share. A new op is a function in the right
   topic file, a declaration in `occ_core.h` and a row in `Ops()` -- never an
