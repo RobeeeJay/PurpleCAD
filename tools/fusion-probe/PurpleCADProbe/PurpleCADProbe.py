@@ -81,6 +81,16 @@ everywhere else (a sketch's are written by sketch()), and that skipped
 Emboss's too, so a dump said which faces an emboss raised and by how much
 but not what shape: a tape dispenser's two halves each lost an emboss, and
 the Offset Faces after it found no pocket to offset.
+
+Version 17 writes the body a box, cylinder, sphere or torus primitive made,
+face by face with each face's exact surface (a plane's origin and normal, a
+cylinder's axis and radius, a sphere's centre and radius), and its bounding
+box and volume.  Fusion's API gives a primitive's sizes as parameters but
+nothing about where it is, so 34 primitives in the sample dumps had nothing
+to place them by.  It also writes the start and end faces of an extrude
+that starts from or runs up to a face, a plane or a vertex: a dump couldn't
+say what the entity was for some (a chess board's, a light diffuser's), and
+the faces the extrude made say where it ended up.
 """
 import base64
 import json
@@ -90,7 +100,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 16
+VERSION = 17
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -558,11 +568,32 @@ def first_faces(coll):
     }
 
 
+# Extent definitions that name a face, plane or vertex the extrude meets.
+ENTITY_EXTENTS = ("ToEntityExtentDefinition", "FromEntityStartDefinition")
+
+
+def entity_extent(e):
+    for key in ("extentOne", "extentTwo", "startExtent"):
+        try:
+            d = getattr(e, key)
+        except Exception:
+            continue
+        if d is not None and kind_of(downcast(d)) in ENTITY_EXTENTS:
+            return True
+    return False
+
+
 def made_faces(e):
     """The end and side faces an extrude of body faces made, else None."""
     # Read with the marker just after the feature: a later one can take them.
     if kind_of(e) != "ExtrudeFeature":
         return None
+    if entity_extent(e):
+        out = {}
+        attempt(out, "startFaces", lambda: first_faces(e.startFaces))
+        attempt(out, "endFaces", lambda: first_faces(e.endFaces))
+        attempt(out, "sideFaces", lambda: first_faces(e.sideFaces))
+        return out
     # A face the extrude used up can't be read back now, so only a profile
     # that reads back as sketch profiles and text throughout is passed over.
     try:
@@ -581,6 +612,55 @@ def made_faces(e):
     attempt(out, "endFaces", lambda: first_faces(e.endFaces))
     attempt(out, "sideFaces", lambda: first_faces(e.sideFaces))
     return out
+
+
+PRIMITIVES = ("BoxFeature", "CylinderFeature", "SphereFeature", "TorusFeature")
+
+
+def surface(g):
+    """A face's surface exactly, for the kinds a primitive is made of."""
+    kind = kind_of(g)
+    out = {"surface": kind}
+    if kind == "Plane":
+        out["origin"] = arr(g.origin)
+        out["normal"] = arr(g.normal)
+        out["uDirection"] = arr(g.uDirection)
+    elif kind in ("Cylinder", "Cone"):
+        out["origin"] = arr(g.origin)
+        out["axis"] = arr(g.axis)
+        out["radius"] = g.radius
+        if kind == "Cone":
+            out["halfAngle"] = g.halfAngle
+    elif kind == "Sphere":
+        out["origin"] = arr(g.origin)
+        out["radius"] = g.radius
+    elif kind == "Torus":
+        out["origin"] = arr(g.origin)
+        out["axis"] = arr(g.axis)
+        out["majorRadius"] = g.majorRadius
+        out["minorRadius"] = g.minorRadius
+    return out
+
+
+def made_primitive(e):
+    """The bodies a primitive feature made, face by face, else None."""
+    # Read with the marker just after the feature, before anything changes them.
+    if kind_of(e) not in PRIMITIVES:
+        return None
+    found = []
+    for b in each(e.bodies):
+        out = {"name": b.name}
+        faces = []
+        for f in each(b.faces):
+            row = face(f)
+            attempt(row, "geometry", lambda: surface(f.geometry))
+            faces.append(row)
+        out["faces"] = faces
+        attempt(out, "min", lambda: arr(b.boundingBox.minPoint))
+        attempt(out, "max", lambda: arr(b.boundingBox.maxPoint))
+        attempt(out, "volume", lambda: b.volume)
+        found.append(out)
+    return {"bodies": found}
 
 
 # BRepBody.pointContainment's answers, in the order of Fusion's enum.
@@ -719,6 +799,9 @@ def timeline_entry(o, index):
             attempt(entry, "made", lambda: made_faces(e))
             if entry.get("made") is None:
                 entry.pop("made", None)
+            attempt(entry, "primitive", lambda: made_primitive(e))
+            if entry.get("primitive") is None:
+                entry.pop("primitive", None)
             after_names = []
             try:
                 after_names = names_of(e.bodies)
