@@ -930,6 +930,16 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   distance face -- the one whose boundary runs along it, as Fusion's does
   (`fusionImport/README.md`) -- and the face-rim retry, which bevels a rim
   equally, is skipped for an angle.
+- **A bevel's face pick takes the NEAREST face, however far, unless it is
+  marked `onFace`.** A click's point needn't lie on the face, so
+  `SelectSubGeoEdges` measures every face and keeps the closest, with no
+  normal check. For a Fusion pick that is wrong without a word: a fillet on
+  an emboss the import never built rounded the wall beside it and reported
+  success, and on a tape dispenser the same import filleted once and failed
+  once in two runs. The import marks its bevel face picks `onFace`
+  (`FaceUnderPick`, occ_select.cc: within 1 um, the pick's normal to a
+  degree, else the whole selection is refused), as it already did push/pull's.
+  A new caller with picks that lie ON their faces should mark them too.
 - **A chamfer step's flag has to reach the addon on every path that builds
   it.** `fusionAngle` (Fusion's distance-and-angle rule: the angle where it
   fits, d and d tan(a) where it doesn't, `fusionImport/README.md`) is read in

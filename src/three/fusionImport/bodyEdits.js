@@ -177,10 +177,17 @@ export async function addBevel(step, itemId) {
   const amount2 = step.size2 ?? null;
   const chamfer = step.kind === "chamfer";
   const segments = chamfer ? 1 : 3;
+  // Fusion's face points lie on their faces, so they are matched onFace, as
+  // push/pull's are: the nearest face, however far, rounded the wall beside
+  // an emboss the import never built.
+  const local = localSelection(item, step);
   const { source, subGeo } = buildChamferSourceAndSubGeo({
     item,
     items: state.items,
-    selectedSubGeometry: localSelection(item, step),
+    selectedSubGeometry: {
+      ...local,
+      faces: local.faces.map((x) => ({ ...x, onFace: true })),
+    },
     amount,
     segments,
     printPrecision,

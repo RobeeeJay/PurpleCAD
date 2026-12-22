@@ -482,6 +482,58 @@ TopoDS_Face MostCommonAdjacentFace(
   return best;
 }
 
+// Distance from a point to a face (1e299 if it can't be measured).
+static double PointToFace(const gp_Pnt& p, const TopoDS_Face& face) {
+  BRepBuilderAPI_MakeVertex vMk(p);
+  BRepExtrema_DistShapeShape dist(vMk.Vertex(), face, Extrema_ExtFlag_MIN,
+                                  Extrema_ExtAlgo_Grad);
+  dist.Perform();
+  return (dist.IsDone() && dist.NbSolution() >= 1) ? dist.Value() : 1e299;
+}
+
+// The outward normal of `face` at the point of it nearest `p`.
+static bool NormalNear(const TopoDS_Face& face, const gp_Pnt& p,
+                       gp_Dir& out) {
+  try {
+    Handle(Geom_Surface) s = BRep_Tool::Surface(face);
+    if (s.IsNull()) return false;
+    ShapeAnalysis_Surface sas(s);
+    const gp_Pnt2d uv = sas.ValueOfUV(p, 1e-7);
+    GeomLProp_SLProps props(s, uv.X(), uv.Y(), 1, 1e-9);
+    if (!props.IsNormalDefined()) return false;
+    gp_Dir n = props.Normal();
+    if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+    out = n;
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+// The face a pick known to lie ON a face lies on: within 1e-4 units (1 um),
+// with the pick's normal there to a degree, or a null face.
+static TopoDS_Face FaceUnderPick(const TopoDS_Shape& shape,
+                                 const EdgeFaceSpec::FaceNorm& req) {
+  const gp_Pnt p(req.cx, req.cy, req.cz);
+  gp_Vec want(req.nx, req.ny, req.nz);
+  if (want.Magnitude() < 1e-12) return TopoDS_Face();
+  want.Normalize();
+  TopoDS_Face best;
+  double bestDist = 1e-4;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    const TopoDS_Face face = TopoDS::Face(ex.Current());
+    const double d = PointToFace(p, face);
+    if (d >= bestDist) continue;
+    gp_Dir n;
+    if (!NormalNear(face, p, n) ||
+        gp_Vec(n).Dot(want) < std::cos(M_PI / 180.0))
+      continue;
+    best = face;
+    bestDist = d;
+  }
+  return best;
+}
+
 std::vector<SelectedEdge> SelectSubGeoEdges(
     const TopoDS_Shape& shape, const EdgeFaceSpec& spec,
     const std::map<std::string, TopoDS_Shape>* namedFaces,
@@ -648,6 +700,17 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
         addEdge(TopoDS::Edge(eexp.Current()), named);
       continue;
     }
+    // A Fusion import's picks lie on their faces, and the nearest face below
+    // is taken however far away it is: a fillet whose faces the import never
+    // built (an emboss's relief) rounded the rims of the wall beside them
+    // without a word.  A pick on no face refuses the whole selection.
+    if (req.onFace && req.hasCentroid) {
+      const TopoDS_Face face = FaceUnderPick(shape, req);
+      if (face.IsNull()) return {};
+      for (TopExp_Explorer eexp(face, TopAbs_EDGE); eexp.More(); eexp.Next())
+        addEdge(TopoDS::Edge(eexp.Current()), face);
+      continue;
+    }
     TopoDS_Face best;
     double bestDist = 1e300;
     bool found = false;
@@ -752,34 +815,6 @@ static void GrowSmoothRegion(
   }
 }
 
-// Distance from a point to a face (1e299 if it can't be measured).
-static double PointToFace(const gp_Pnt& p, const TopoDS_Face& face) {
-  BRepBuilderAPI_MakeVertex vMk(p);
-  BRepExtrema_DistShapeShape dist(vMk.Vertex(), face, Extrema_ExtFlag_MIN,
-                                  Extrema_ExtAlgo_Grad);
-  dist.Perform();
-  return (dist.IsDone() && dist.NbSolution() >= 1) ? dist.Value() : 1e299;
-}
-
-// The outward normal of `face` at the point of it nearest `p`.
-static bool NormalNear(const TopoDS_Face& face, const gp_Pnt& p,
-                       gp_Dir& out) {
-  try {
-    Handle(Geom_Surface) s = BRep_Tool::Surface(face);
-    if (s.IsNull()) return false;
-    ShapeAnalysis_Surface sas(s);
-    const gp_Pnt2d uv = sas.ValueOfUV(p, 1e-7);
-    GeomLProp_SLProps props(s, uv.X(), uv.Y(), 1, 1e-9);
-    if (!props.IsNormalDefined()) return false;
-    gp_Dir n = props.Normal();
-    if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
-    out = n;
-    return true;
-  } catch (...) {
-    return false;
-  }
-}
-
 // Resolve the actual faces a subGeo spec selects — the face-only analogue of
 // SelectSubGeoEdges (which explodes matched faces into their edges for
 // chamfer/fillet).  Matches by normal, using the stored centroid only as a
@@ -807,23 +842,7 @@ std::vector<TopoDS_Face> SelectSubGeoFaces(
       // which for a Fusion face on some other body moved the wrong face
       // without a word.  A pick that finds nothing refuses the whole
       // selection, rather than moving the rest without it.
-      const gp_Pnt p(req.cx, req.cy, req.cz);
-      gp_Vec want(req.nx, req.ny, req.nz);
-      if (want.Magnitude() < 1e-12) return {};
-      want.Normalize();
-      TopoDS_Face best;
-      double bestDist = 1e-4;
-      for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-        const TopoDS_Face face = TopoDS::Face(ex.Current());
-        const double d = PointToFace(p, face);
-        if (d >= bestDist) continue;
-        gp_Dir n;
-        if (!NormalNear(face, p, n) ||
-            gp_Vec(n).Dot(want) < std::cos(M_PI / 180.0))
-          continue;
-        best = face;
-        bestDist = d;
-      }
+      const TopoDS_Face best = FaceUnderPick(shape, req);
       if (best.IsNull()) return {};
       picked.push_back(best);
     } else {
