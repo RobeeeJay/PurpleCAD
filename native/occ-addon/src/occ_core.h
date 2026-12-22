@@ -260,6 +260,14 @@ std::map<std::string, TopoDS_Shape> NameEdgesByFacePairs(
     const std::map<std::string, TopoDS_Shape>& faceNames);
 int StoreNamedSolid(const TopoDS_Shape& s,
                     std::map<std::string, TopoDS_Shape> faces);
+TopoDS_Face ResolveNamedFace(
+    const TopoDS_Shape& shape,
+    const std::map<std::string, TopoDS_Shape>* named,
+    const std::string& name);
+TopoDS_Edge ResolveNamedEdge(
+    const TopoDS_Shape& shape,
+    const std::map<std::string, TopoDS_Shape>* named,
+    const std::string& name);
 TopoDS_Face MostCommonAdjacentFace(const TopoDS_Shape& shape,
                                    const std::vector<SelectedEdge>& edges);
 std::vector<SelectedEdge> SelectSubGeoEdges(

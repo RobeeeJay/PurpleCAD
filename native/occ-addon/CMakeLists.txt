@@ -68,6 +68,7 @@ set(OCC_LIBS
 add_library(occ_core OBJECT
   src/occ_kernel.cc
   src/occ_select.cc
+  src/occ_names.cc
   src/occ_build.cc
   src/occ_modify.cc
   src/occ_pushpull.cc

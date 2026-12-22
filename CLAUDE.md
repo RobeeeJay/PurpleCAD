@@ -503,7 +503,8 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   `napi_binding.cc` (Node/Electron) and `jsc_binding.cc` (iPad) implement that
   interface and register `occjs::Ops()`. The core is split by topic:
   `occ_kernel.cc` (shape store, cancel, tessellation), `occ_select.cc` (edge /
-  face matching and persistent names), `occ_build.cc` (primitives, sweeps,
+  face matching), `occ_names.cc` (persistent face and edge names),
+  `occ_build.cc` (primitives, sweeps,
   transforms), `occ_modify.cc` (boolean, draft, shell, hole, thread),
   `occ_bevel.cc` (chamfer/fillet), `occ_round.cc` (full round),
   `occ_pushpull.cc` (push/pull and Offset Faces), `occ_io.cc` (STEP, mesh

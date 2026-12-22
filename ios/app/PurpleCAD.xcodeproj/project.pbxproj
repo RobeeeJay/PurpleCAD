@@ -15,6 +15,7 @@
 		52B0B6F046119DDE05C8239A /* DbHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 799C554D689972F2F0362144 /* DbHost.swift */; };
 		BC3FCA1E974C65958D65082A /* occ_kernel.cc in Sources */ = {isa = PBXBuildFile; fileRef = CCF43FAA4881CF4AECFBF1A6 /* occ_kernel.cc */; };
 		DCB2138D0DB564BB9EADA4C1 /* occ_select.cc in Sources */ = {isa = PBXBuildFile; fileRef = E1B5C78AEEDCB31EC3B7267E /* occ_select.cc */; };
+		AD40CFF0E9C0FCC291DD3686 /* occ_names.cc in Sources */ = {isa = PBXBuildFile; fileRef = 4A06D9AF71B00D9C60684D06 /* occ_names.cc */; };
 		87B7351F8141DD095D6753C5 /* occ_build.cc in Sources */ = {isa = PBXBuildFile; fileRef = F86FCF390DE6F1A1EBF2776E /* occ_build.cc */; };
 		C8F27E1ADD63D8D7D7480D65 /* occ_modify.cc in Sources */ = {isa = PBXBuildFile; fileRef = 9DC46CABBBC311308CC88842 /* occ_modify.cc */; };
 		1AF1C371C0DB1DBA45A99A42 /* occ_pushpull.cc in Sources */ = {isa = PBXBuildFile; fileRef = 61D0FD0DDA52F921EB7EBC98 /* occ_pushpull.cc */; };
@@ -42,6 +43,7 @@
 		799C554D689972F2F0362144 /* DbHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DbHost.swift"; path = "DbHost.swift"; sourceTree = "<group>"; };
 		CCF43FAA4881CF4AECFBF1A6 /* occ_kernel.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_kernel.cc"; path = "../../native/occ-addon/src/occ_kernel.cc"; sourceTree = "SOURCE_ROOT"; };
 		E1B5C78AEEDCB31EC3B7267E /* occ_select.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_select.cc"; path = "../../native/occ-addon/src/occ_select.cc"; sourceTree = "SOURCE_ROOT"; };
+		4A06D9AF71B00D9C60684D06 /* occ_names.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_names.cc"; path = "../../native/occ-addon/src/occ_names.cc"; sourceTree = "SOURCE_ROOT"; };
 		F86FCF390DE6F1A1EBF2776E /* occ_build.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_build.cc"; path = "../../native/occ-addon/src/occ_build.cc"; sourceTree = "SOURCE_ROOT"; };
 		9DC46CABBBC311308CC88842 /* occ_modify.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_modify.cc"; path = "../../native/occ-addon/src/occ_modify.cc"; sourceTree = "SOURCE_ROOT"; };
 		61D0FD0DDA52F921EB7EBC98 /* occ_pushpull.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_pushpull.cc"; path = "../../native/occ-addon/src/occ_pushpull.cc"; sourceTree = "SOURCE_ROOT"; };
@@ -85,6 +87,7 @@
 		6181C844C135BE67318DCF39 /* OCC core */ = {isa = PBXGroup; children = (
 				CCF43FAA4881CF4AECFBF1A6 /* occ_kernel.cc */,
 				E1B5C78AEEDCB31EC3B7267E /* occ_select.cc */,
+				4A06D9AF71B00D9C60684D06 /* occ_names.cc */,
 				F86FCF390DE6F1A1EBF2776E /* occ_build.cc */,
 				9DC46CABBBC311308CC88842 /* occ_modify.cc */,
 				61D0FD0DDA52F921EB7EBC98 /* occ_pushpull.cc */,
@@ -148,6 +151,7 @@
 				52B0B6F046119DDE05C8239A /* DbHost.swift in Sources */,
 				BC3FCA1E974C65958D65082A /* occ_kernel.cc in Sources */,
 				DCB2138D0DB564BB9EADA4C1 /* occ_select.cc in Sources */,
+				AD40CFF0E9C0FCC291DD3686 /* occ_names.cc in Sources */,
 				87B7351F8141DD095D6753C5 /* occ_build.cc in Sources */,
 				C8F27E1ADD63D8D7D7480D65 /* occ_modify.cc in Sources */,
 				1AF1C371C0DB1DBA45A99A42 /* occ_pushpull.cc in Sources */,
