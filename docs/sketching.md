@@ -10,8 +10,9 @@ editing tools like fillet and mirror are in [Sketch Tools](sketch-tools.md).
 
 ## Entering and leaving a sketch
 
-- Start a new sketch on the **ground plane**, a **[reference plane](creating-shapes.md)**,
-  or a **flat face** of a body.
+- Pick **Sketch** from the first dropdown in the Create group, then click the
+  **ground plane**, a **[reference plane](creating-shapes.md)** or a **flat
+  face** of a body to start the sketch on.
 - The camera flies to look straight down at the sketch plane, rulers appear, and
   the toolbar's Create group is replaced by the **Draw** tools.
 - Click **Close Sketch** (top-right) when you're done. The sketch stays in the

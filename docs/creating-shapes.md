@@ -40,8 +40,8 @@ size and export cleanly.
 Solids are built on planes. The ground (world) plane is always available, but
 you'll often want to sketch on a face of an existing body or on a custom plane.
 
-Click the **Plane** button in the Create group (the small one under the
-**Sketch** button):
+Open the **Sketch** dropdown, the first button in the Create group, and pick
+**Plane**:
 
 - With a **sketch selected**, it creates a reference plane from that sketch.
 - Otherwise, **pick 3 points** in the scene to define the plane.

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "../../store";
 import ToolbarSection from "./ToolbarSection";
+import ToolbarDropdown from "./ToolbarDropdown";
 import SweepSection from "./SweepSection";
 import Pattern3dSection from "./Pattern3dSection";
 import {
@@ -29,6 +30,7 @@ const ObjectCreateSection = () => {
   const selectedId = useStore((s) => s.selectedId);
   const items = useStore((s) => s.items);
   const startPlaneTool = useStore((s) => s.startPlaneTool);
+  const placingSketch = useStore((s) => s.sketchPlacementMode || !!s.planeTool);
 
   const hasFaceSelected = (selectedSubGeometry?.faces?.length ?? 0) > 0;
 
@@ -99,25 +101,31 @@ const ObjectCreateSection = () => {
 
   return (
     <ToolbarSection label="Create">
-      {/* Sketch and Plane share one slot, a plane being where a sketch goes. */}
-      <div className="toolbar-stack">
-        <button
-          className="toolbar-btn half"
-          data-tooltip="Sketch Plane"
-          aria-label="Sketch Plane"
-          onClick={() => setSketchPlacementMode(true)}
-        >
-          <SvgIcon name="sketch-plane" size={13} />
-        </button>
-        <button
-          className="toolbar-btn half"
-          data-tooltip="Plane — a reference plane to sketch on (from the selected sketch, else pick 3 points)"
-          aria-label="Plane — a reference plane to sketch on (from the selected sketch, else pick 3 points)"
-          onClick={handlePlane}
-        >
-          <SvgIcon name="plane" size={13} />
-        </button>
-      </div>
+      {/* Sketch and Plane share one dropdown, a plane being where a sketch
+          goes. */}
+      <ToolbarDropdown
+        trigger={<SvgIcon name="sketch-plane" size={20} />}
+        title="Sketch — a new sketch, or a reference plane to put one on"
+        triggerActive={placingSketch}
+        items={[
+          {
+            key: "sketch",
+            label: "Sketch",
+            title:
+              "Sketch — start a sketch on the ground, a plane or a flat face",
+            icon: <SvgIcon name="sketch-plane" size={20} />,
+            onClick: () => setSketchPlacementMode(true),
+          },
+          {
+            key: "plane",
+            label: "Plane",
+            title:
+              "Plane — a reference plane to sketch on (from the selected sketch, else pick 3 points)",
+            icon: <SvgIcon name="plane" size={20} />,
+            onClick: handlePlane,
+          },
+        ]}
+      />
       <button
         ref={primBtnRef}
         className={`toolbar-btn ${primMenuOpen ? "active" : ""}`}
