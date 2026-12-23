@@ -125,6 +125,36 @@ test("the Create group's Sketch dropdown starts a sketch or a reference plane", 
   await page.evaluate(() => window.__store.getState().cancelPlaneTool());
 });
 
+test("the Create group's primitives dropdown opens each primitive's dialog", async () => {
+  const trigger = page.locator(tip("Create a primitive", { exact: false }));
+  for (const [label, type] of [
+    ["Box", "cube"],
+    ["Sphere", "sphere"],
+    ["Cylinder", "cylinder"],
+    ["Cone", "cone"],
+    ["Torus", "torus"],
+  ]) {
+    await trigger.click();
+    const items = page.locator(".toolbar-dropdown-item");
+    await expect(items).toHaveText([
+      "Box",
+      "Sphere",
+      "Cylinder",
+      "Cone",
+      "Torus",
+    ]);
+    await items.filter({ hasText: label }).click();
+    await expect(items).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => window.__store.getState().boxDialog?.create?.type,
+      ),
+      `${label} opens its dimensions dialog`,
+    ).toBe(type);
+    await page.evaluate(() => window.__store.getState().closeBoxDialog());
+  }
+});
+
 test("hovering a toolbar button displays the app tooltip", async () => {
   for (const name of ["Chamfer", "Bevel"]) {
     const btn = page.locator(tip(name, { exact: false })).first();

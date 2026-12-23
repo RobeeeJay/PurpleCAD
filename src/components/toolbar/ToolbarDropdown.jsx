@@ -38,6 +38,7 @@ const ToolbarDropdown = ({ trigger, title, triggerActive = false, items }) => {
         ref={btnRef}
         className={`toolbar-btn ${open || triggerActive ? "active" : ""}`}
         data-tooltip={title}
+        aria-label={title}
         onClick={() => setOpen((o) => !o)}
       >
         {trigger}
