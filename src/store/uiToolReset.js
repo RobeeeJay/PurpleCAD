@@ -30,6 +30,7 @@ export const TOOL_RESET_PATCH = {
   embossTool: null,
   textureTool: null,
   draftTool: null,
+  deleteFacesTool: null,
   measureTool: null,
   sweepSelectMode: null,
   sweepRetargetTarget: null,

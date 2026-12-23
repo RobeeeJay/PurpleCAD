@@ -30,6 +30,7 @@ import TextureDialog from "./TextureDialog";
 import TextureLibraryDialog from "./TextureLibraryDialog";
 import SceneInspectorDialog from "./SceneInspectorDialog";
 import DraftDialog from "./DraftDialog";
+import DeleteFacesDialog from "./DeleteFacesDialog";
 import BoxDialog from "./BoxDialog";
 import ProjectsDialog from "./ProjectsDialog";
 import TransformDialog from "./TransformDialog";
@@ -384,6 +385,7 @@ const Viewport = () => {
       <TextureLibraryDialog />
       <SceneInspectorDialog />
       <DraftDialog />
+      <DeleteFacesDialog />
       <BoxDialog />
       <ProjectsDialog />
       <TransformDialog />

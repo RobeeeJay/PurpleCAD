@@ -470,6 +470,71 @@ export const createUiModifyToolsSlice = (set, get) => ({
     set((s) =>
       s.draftTool ? { draftTool: { ...s.draftTool, ...partial } } : {},
     ),
+  startDeleteFacesTool: () =>
+    set({
+      ...TOOL_RESET_PATCH,
+      deleteFacesTool: { picking: true, itemId: null, source: null, faces: [] },
+    }),
+  // An edit views the step before the delete (beginDeleteFacesEdit); a plain
+  // cancel puts the user back on the entry, as the texture tool does.
+  cancelDeleteFacesTool: () => {
+    const { deleteFacesTool, activeHistoryId, restoreToHistory } = get();
+    if (
+      deleteFacesTool?.editEntryId != null &&
+      activeHistoryId != null &&
+      activeHistoryId !== deleteFacesTool.editEntryId
+    )
+      restoreToHistory(deleteFacesTool.editEntryId);
+    set({ deleteFacesTool: null });
+  },
+  setDeleteFacesPicking: (picking) =>
+    set((s) =>
+      s.deleteFacesTool
+        ? { deleteFacesTool: { ...s.deleteFacesTool, picking } }
+        : {},
+    ),
+  // Toggle a face to delete; the first pick decides the body, and the last
+  // face taken off frees it again.
+  toggleDeleteFace: (face, itemId) =>
+    set((s) => {
+      const t = s.deleteFacesTool;
+      if (!t) return {};
+      if (t.itemId != null && itemId != null && itemId !== t.itemId) return {};
+      const same = (a, b) =>
+        Math.abs(a.nx - b.nx) < 0.02 &&
+        Math.abs(a.ny - b.ny) < 0.02 &&
+        Math.abs(a.nz - b.nz) < 0.02 &&
+        Math.hypot(a.cx - b.cx, a.cy - b.cy, a.cz - b.cz) < 0.1;
+      const faces = t.faces.some((f) => same(f, face))
+        ? t.faces.filter((f) => !same(f, face))
+        : [...t.faces, face];
+      const free = faces.length === 0 && t.editEntryId == null;
+      return {
+        deleteFacesTool: {
+          ...t,
+          faces,
+          itemId: free ? null : (t.itemId ?? itemId),
+        },
+      };
+    }),
+  beginDeleteFacesEdit: (entryId) => {
+    const state = get();
+    const idx = state.history.findIndex((h) => h.id === entryId);
+    const entry = state.history[idx];
+    const r = entry?.instruction?.patches?.regenerator;
+    if (idx < 1 || r?.kind !== "deleteFaces") return;
+    state.restoreToHistory(state.history[idx - 1].id);
+    set({
+      ...TOOL_RESET_PATCH,
+      deleteFacesTool: {
+        picking: true,
+        editEntryId: entryId,
+        itemId: entry.itemId,
+        source: r.source,
+        faces: r.faces || [],
+      },
+    });
+  },
   beginDraftEdit: (entryId) =>
     set((state) => {
       const entry = state.history.find((h) => h.id === entryId);

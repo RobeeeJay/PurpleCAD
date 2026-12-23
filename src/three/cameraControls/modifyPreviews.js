@@ -16,6 +16,7 @@ import { createHolePreviewHelpers } from "./hole.js";
 import { createEmbossPreviewHelpers } from "./emboss.js";
 import { createTexturePreviewHelpers } from "./texture.js";
 import { createDraftPreviewHelpers } from "./draft.js";
+import { createDeleteFacesPreviewHelpers } from "./deleteFaces.js";
 import { faceDownPose, itemPose } from "../faceToGround.js";
 
 // Returns the component-motion helpers, which the caller disposes.
@@ -126,6 +127,15 @@ export function attachModifyPreviews({
   });
   controls.updateDraftPreview = () => draftPreview.updateDraftPreview();
   controls.clearDraftPreview = () => draftPreview.clearDraftPreview();
+  const deleteFacesPreview = createDeleteFacesPreviewHelpers({
+    scene,
+    itemsRef,
+    objectsRef,
+  });
+  controls.updateDeleteFacesPreview = () =>
+    deleteFacesPreview.updateDeleteFacesPreview();
+  controls.clearDeleteFacesPreview = () =>
+    deleteFacesPreview.clearDeleteFacesPreview();
 
   // Point-to-Point move: preview by sliding the REAL mesh to its target spot
   // (A's position + (B - A)) once both points are picked, restoring it on

@@ -24,6 +24,9 @@ const BevelSection = ({ bare = false }) => {
   const draftTool = useStore((s) => s.draftTool);
   const startDraftTool = useStore((s) => s.startDraftTool);
   const cancelDraftTool = useStore((s) => s.cancelDraftTool);
+  const deleteFacesTool = useStore((s) => s.deleteFacesTool);
+  const startDeleteFacesTool = useStore((s) => s.startDeleteFacesTool);
+  const cancelDeleteFacesTool = useStore((s) => s.cancelDeleteFacesTool);
 
   // Shell hollows the whole selected body, so it only needs a solid selected
   // (no face/edge pick).  Sketches and the empty selection are ineligible.
@@ -34,6 +37,11 @@ const BevelSection = ({ bare = false }) => {
   const toggleDraft = () => {
     if (draftTool) cancelDraftTool();
     else startDraftTool();
+  };
+  // Delete Face picks its own faces; the first one names the body.
+  const toggleDeleteFaces = () => {
+    if (deleteFacesTool) cancelDeleteFacesTool();
+    else startDeleteFacesTool();
   };
   const openShell = () => {
     if (canShell) setShellTarget({ itemId: selectedId });
@@ -169,6 +177,14 @@ const BevelSection = ({ bare = false }) => {
         onClick={toggleDraft}
       >
         <SvgIcon name="draft" size={20} />
+      </button>
+      <button
+        className={`toolbar-btn ${deleteFacesTool ? "active" : ""}`}
+        data-tooltip="Delete Face — remove faces and extend the faces around them to close the gap"
+        aria-label="Delete Face — remove faces and extend the faces around them to close the gap"
+        onClick={toggleDeleteFaces}
+      >
+        <SvgIcon name="delete-face" size={20} />
       </button>
     </>
   );

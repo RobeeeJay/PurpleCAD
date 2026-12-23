@@ -23,6 +23,8 @@ function toolSelectionLock(s) {
   if (s.draftTool && s.draftTool.picking) return ["face"];
   // Shell: pick the faces to leave open.
   if (s.shellTarget?.picking) return ["face"];
+  // Delete Face: pick the faces to delete.
+  if (s.deleteFacesTool?.picking) return ["face"];
   // Circular pattern axis: a face's edge (or a sketch line).  The pattern
   // itself locks to objects, which greyed out the very thing being picked.
   if (s.circularAxisPick) return ["edge"];
@@ -64,6 +66,7 @@ export function anyToolActive(s) {
     s.holeTool ||
     s.embossTool ||
     s.draftTool ||
+    s.deleteFacesTool ||
     s.sweepSelectMode ||
     s.sweepRetargetTarget ||
     s.planeTool ||

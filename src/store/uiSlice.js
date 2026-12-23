@@ -160,6 +160,11 @@ export const uiInitial = {
   //     faces:[{nx..,cx..}], angleDeg, flip }
   draftTool: null,
 
+  // Delete Face tool: remove faces and extend the faces round them over the
+  // gap.  { picking, itemId, source, faces:[{nx..,cx..}], editEntryId? }; an
+  // edit views the step before, where the deleted faces still are.
+  deleteFacesTool: null,
+
   // Sketch→solid sweep tools (Revolve / Pipe / Loft), all sharing one select
   // mode driven by the Modify toolbar.  Shape:
   //   { kind:"revolve"|"pipe"|"loft", profile, axis, secondProfile, params }

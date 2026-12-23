@@ -256,6 +256,189 @@ test.describe.serial("modify tools through their dialogs", () => {
       .toBe("draft");
   });
 
+  // A boss on a block: deleting the boss's five faces extends the block's top
+  // over its foot and leaves the block.  The top is clicked in the view (the
+  // tool's own pick); the four sides are seeded through the store.
+  test("delete face removes a boss through its dialog, and its Edit reopens on the step before", async () => {
+    for (const [id, position, scale] of [
+      [40, { x: 20, y: 0.5, z: 0 }, { x: 3, y: 0.5, z: 3 }],
+      [41, { x: 20, y: 1.5, z: 0 }, { x: 0.5, y: 0.5, z: 0.5 }],
+    ])
+      await page.evaluate(
+        ({ id, position, scale }) =>
+          window.__store.getState().addItem({
+            id,
+            name: `Cube ${id}`,
+            type: "cube",
+            children: [],
+            position,
+            rotation: { x: 0, y: 0, z: 0 },
+            scale,
+          }),
+        { id, position, scale },
+      );
+    await page.evaluate(() => {
+      window.__store.getState().startBooleanTool("union");
+      window.__store.setState({ selectedIds: [40, 41] });
+    });
+    await page.locator(tip("Apply Union")).click();
+    const bodyId = await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              window.__store
+                .getState()
+                .items.find(
+                  (i) =>
+                    i.regenerator?.kind === "boolean" &&
+                    i.regenerator.inputIds?.includes(40),
+                )?.id ?? null,
+          ),
+        { timeout: 30000 },
+      )
+      .not.toBe(null)
+      .then(() =>
+        page.evaluate(
+          () =>
+            window.__store
+              .getState()
+              .items.find(
+                (i) =>
+                  i.regenerator?.kind === "boolean" &&
+                  i.regenerator.inputIds?.includes(40),
+              ).id,
+        ),
+      );
+    const height = () =>
+      page.evaluate((id) => {
+        const p = window.__store.getState().items.find((i) => i.id === id)
+          .geometryData.positions;
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (let i = 1; i < p.length; i += 3) {
+          lo = Math.min(lo, p[i]);
+          hi = Math.max(hi, p[i]);
+        }
+        return hi - lo;
+      }, bodyId);
+    expect(await height(), "the block with its boss").toBeCloseTo(2, 3);
+
+    await page.locator(".home-button").click();
+    await page.waitForTimeout(600);
+    await page
+      .locator(tip("Delete Face — remove faces", { exact: false }))
+      .click();
+    const overlay = page.locator(".sketch-distance-input-overlay");
+    await expect(overlay.locator(".delete-faces-pick")).toHaveText("Faces (0)");
+    const at = await page.evaluate(() => {
+      const { cam } = window.__store
+        .getState()
+        ._cameraControls.getOrbitIndicator();
+      cam.updateMatrixWorld();
+      const p = new cam.position.constructor(20, 2, 0).project(cam);
+      const r = document
+        .querySelector(".viewport canvas")
+        .getBoundingClientRect();
+      return {
+        x: r.left + ((p.x + 1) / 2) * r.width,
+        y: r.top + ((1 - p.y) / 2) * r.height,
+      };
+    });
+    await page.mouse.click(at.x, at.y);
+    const picked = await page.evaluate(
+      () => window.__store.getState().deleteFacesTool,
+    );
+    expect(picked.itemId, JSON.stringify(picked)).toBe(bodyId);
+    expect(picked.faces.length, JSON.stringify(picked.faces)).toBe(1);
+    expect(picked.faces[0].ny, "the boss's top faces up").toBeGreaterThan(0.99);
+    // The boss's sides, in the body's frame: world less its position.
+    await page.evaluate((id) => {
+      const s = window.__store.getState();
+      const o = s.items.find((i) => i.id === id).position;
+      for (const [n, c] of [
+        [
+          [1, 0, 0],
+          [20.5, 1.5, 0],
+        ],
+        [
+          [-1, 0, 0],
+          [19.5, 1.5, 0],
+        ],
+        [
+          [0, 0, 1],
+          [20, 1.5, 0.5],
+        ],
+        [
+          [0, 0, -1],
+          [20, 1.5, -0.5],
+        ],
+      ])
+        s.toggleDeleteFace(
+          {
+            nx: n[0],
+            ny: n[1],
+            nz: n[2],
+            cx: c[0] - o.x,
+            cy: c[1] - o.y,
+            cz: c[2] - o.z,
+          },
+          id,
+        );
+    }, bodyId);
+    await expect(overlay.locator(".delete-faces-pick")).toHaveText("Faces (5)");
+    await page.locator(tip("Delete the faces")).click();
+    await expect
+      .poll(() => item(bodyId).then((i) => i.kind), { timeout: 30000 })
+      .toBe("deleteFaces");
+    expect(await height(), "the block alone").toBeCloseTo(1, 3);
+    const committed = await page.evaluate(() => {
+      const s = window.__store.getState();
+      const at = s.history.findIndex(
+        (h) => h.instruction?.patches?.regenerator?.kind === "deleteFaces",
+      );
+      return {
+        entries: s.history.length,
+        entryId: s.history[at].id,
+        before: s.history[at - 1].id,
+        label: s.history[at].label,
+      };
+    });
+    expect(committed.label).toBe("Deleted faces");
+
+    // Edit from the timeline: the tool reopens on the step before, where the
+    // boss is still there to pick from, with its five faces listed.
+    await page
+      .locator(tip("Edit deleted faces", { exact: false }))
+      .first()
+      .click();
+    await expect(overlay.locator(".delete-faces-pick")).toHaveText("Faces (5)");
+    expect(
+      await page.evaluate(() => window.__store.getState().activeHistoryId),
+    ).toBe(committed.before);
+    expect(await height(), "the boss is back while editing").toBeCloseTo(2, 3);
+    // Updating rewrites the step in place: no new step.
+    await page.locator(tip("Update the deleted faces")).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => !!window.__store.getState().deleteFacesTool),
+      )
+      .toBe(false);
+    const after = await page.evaluate(() => {
+      const s = window.__store.getState();
+      return {
+        entries: s.history.length,
+        active: s.activeHistoryId,
+      };
+    });
+    expect(after.entries).toBe(committed.entries);
+    expect([null, committed.entryId]).toContain(after.active);
+    expect(await height(), "the block alone after the update").toBeCloseTo(
+      1,
+      3,
+    );
+  });
+
   test("material dialog applies a colour to the selected body", async () => {
     await addCube(15, -10);
     await page.evaluate(() => window.__store.getState().selectItem(15));

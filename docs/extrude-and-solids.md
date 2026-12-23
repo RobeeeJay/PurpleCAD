@@ -130,6 +130,24 @@ release from the mould.
    taper.
 2. Set the **draft angle** and confirm.
 
+## Delete Face
+
+Remove faces from a body and close the gap by extending the faces around them,
+so the body stays a solid. It's how you take a boss, a fillet or a stray facet
+off a part without rebuilding what made it.
+
+1. Pick **Delete Face** and **click the faces** to delete (click one again to
+   keep it). The first face you click decides the body.
+2. The preview shows the body with the gap closed. **Confirm**.
+
+If the faces around them can't be extended to meet, the tool says so and
+nothing changes: deleting one side of a wedge leaves a hole nothing can cover.
+A flat face lying in the same plane as the face beside it deletes to the same
+body, since extending that face over it gives back what was there.
+
+The timeline **Edit** goes back to the step before the delete, where the faces
+are still there to click, with your faces already picked.
+
 ## Texture (displacement)
 
 Displace a face with a black-and-white image to create genuine 3D surface
