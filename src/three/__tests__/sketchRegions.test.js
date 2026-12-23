@@ -534,6 +534,31 @@ describe("sketch region detection", () => {
       groups.forEach((g) => expect(g.holes).toHaveLength(0));
     });
 
+    // Parents are ruled out by their bounding boxes before any point is
+    // tested, so the box test must let through everything the point test
+    // accepts -- including a point the containment nudge pulls in from just
+    // outside, here 0.004 past the side of a 100-wide square.  A box test
+    // widened only by the outline tolerance (1e-4) made this a second
+    // outline instead of a hole.
+    it("keeps a hole whose point the nudge accepts from just outside its parent", () => {
+      const square = [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 100 },
+        { x: 0, y: 100 },
+      ];
+      const sliver = [
+        { x: 90, y: 40 },
+        { x: 100.004, y: 50 },
+        { x: 90, y: 60 },
+      ];
+      const groups = groupLoopsWithHoles([square, sliver]);
+      expect(
+        groups.map((g) => g.holes.length),
+        "holes per top-level group",
+      ).toEqual([1]);
+    });
+
     it("outer contains inner → inner classified as hole of outer", () => {
       // Outer (0,0..10,10), inner (1,1..4,4). Outer centroid (5,5) is NOT inside inner.
       // Inner centroid (2.5,2.5) IS inside outer.
@@ -570,6 +595,51 @@ describe("sketch region detection", () => {
       ];
       expect(polyContainsPoint(outer, polyCentroid(inner))).toBe(true);
       expect(polyContainsPoint(inner, polyCentroid(outer))).toBe(false);
+    });
+
+    // A keyring's house: an outline with a door notch, and inside it an
+    // outline with a wider, taller door.  The inner house's vertex centroid
+    // lies in its own doorway and in the outer one's too, so the outer house
+    // was refused as its parent and the plate took it as a hole of its own:
+    // the plate lost the inner house's area twice, and Fusion's profile of
+    // it matched nothing.
+    it("nests a loop whose centroid is outside it in the loop round it", () => {
+      const plate = [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+        { x: 10, y: 10 },
+        { x: 0, y: 10 },
+      ];
+      const house = [
+        { x: 2, y: 2 },
+        { x: 4.5, y: 2 },
+        { x: 4.5, y: 5 },
+        { x: 5.5, y: 5 },
+        { x: 5.5, y: 2 },
+        { x: 8, y: 2 },
+        { x: 8, y: 6 },
+        { x: 5, y: 9 },
+        { x: 2, y: 6 },
+      ];
+      const inner = [
+        { x: 3, y: 3 },
+        { x: 4, y: 3 },
+        { x: 4, y: 6 },
+        { x: 6, y: 6 },
+        { x: 6, y: 3 },
+        { x: 7, y: 3 },
+        { x: 7, y: 6 },
+        { x: 5, y: 8 },
+        { x: 3, y: 6 },
+      ];
+      // The premise: the centroid is in both doorways.
+      expect(polyContainsPoint(inner, polyCentroid(inner))).toBe(false);
+      expect(polyContainsPoint(house, polyCentroid(inner))).toBe(false);
+
+      const [root, ...others] = groupLoopsWithHoles([plate, house, inner]);
+      expect(others).toEqual([]);
+      expect(root.holes, "the plate's holes").toEqual([house]);
+      expect(root.entries[0].holes, "the house's holes").toEqual([inner]);
     });
   });
 
@@ -1465,20 +1535,173 @@ describe("sketch region detection", () => {
   });
 });
 
-describe("region detection is bounded on dense input", () => {
-  it("completes quickly on a dense crossing-line grid instead of hanging", () => {
-    // A 40x40 grid of crossing lines (a projected wireframe is similarly dense):
-    // every horizontal crosses every vertical, exploding intersections + cycles.
-    const shapes = [];
-    for (let i = 0; i < 40; i++) {
-      shapes.push({ type: "line", x1: 0, y1: i, x2: 40, y2: i });
-      shapes.push({ type: "line", x1: i, y1: 0, x2: i, y2: 40 });
+// A side drawn as two lines overlapping along the same line is one side.
+// Neither divided the other where it ended, so each end dangled and the
+// strip beside them was no region: an LCR meter's 1 mm strip, Fusion's
+// profile of 62.8 mm2, matched nothing.
+describe("a side drawn as two overlapping lines", () => {
+  it("bounds the region beside it", () => {
+    const regions = regionsWithShapes(
+      [
+        L(0, 1, 10, 1),
+        L(10, 1, 10, 0),
+        L(0, 0, 6, 0),
+        L(4, 0, 10, 0),
+        L(0, 0, 0, 1),
+      ],
+      32,
+      0.001,
+    );
+    const areas = regions.map((r) => polyArea(r.polygon));
+    expect(areas, "region areas").toEqual([expect.closeTo(10, 9)]);
+    // and as ONE edge: saved face names (side{k}) count the vertices.
+    expect(regions[0].polygon.length, "rectangle's vertices").toBe(4);
+  });
+
+  it("keeps one edge where a short line is drawn over part of a side", () => {
+    const regions = regionsWithShapes(
+      [...squareLines(), L(1, 4, 3, 4)],
+      32,
+      0.001,
+    );
+    expect(regions.map((r) => r.polygon.length)).toEqual([4]);
+  });
+
+  // A crossing keeps its vertex, as it always did: here the inner circle
+  // crosses the long line exactly where the short one ends.  The half disc
+  // of the outer circle runs straight along the line through that crossing.
+  it("keeps the vertex where a curve crosses the line at an overlap's end", () => {
+    for (const lines of [
+      [L(-3, 0, 3, 0), L(-2, 0, 2, 0)],
+      [L(-2, 0, 2, 0), L(-3, 0, 3, 0)],
+    ]) {
+      const regions = regionsWithShapes(
+        [...lines, C(0, 0, 3), C(0, 0, 2)],
+        32,
+        0.001,
+      );
+      const halfDisc = regions.find(
+        (r) => Math.abs(polyArea(r.polygon) - (9 * Math.PI) / 2) < 0.1,
+      );
+      const onLine = halfDisc.polygon.filter((p) => Math.abs(p.y) < 1e-9);
+      expect(
+        onLine.map((p) => p.x).sort((a, b) => a - b),
+        "half disc's vertices along the line",
+      ).toEqual([-3, -2, 2, 3]);
     }
+  });
+});
+
+// A circle tangent to a line divides both where they touch, as Fusion's
+// profiles do.  Rounding put a chamfer tool's circle 1.2e-14 clear of its
+// line, the intersection found nothing, and the two slivers either side of
+// the touch came out as one loop pinched there, matching neither profile.
+describe("a circle touching a line", () => {
+  it("divides the line where it touches, even a hair clear of it", () => {
+    const regions = regionsWithShapes(
+      [
+        L(-1, 0, 1, 0),
+        L(1, 0, 1, 1),
+        L(1, 1, -1, 1),
+        L(-1, 1, -1, 0),
+        { type: "circle", cx: 0, cy: 1 + 1e-12, r: 1 },
+      ],
+      32,
+      0.001,
+    );
+    const areas = regions.map(
+      (r) => polyArea(r.polygon) - r.holes.reduce((a, h) => a + polyArea(h), 0),
+    );
+    const corners = areas.filter((a) => Math.abs(a - (1 - Math.PI / 4)) < 1e-3);
+    expect(
+      corners.length,
+      `region areas ${areas.map((a) => a.toFixed(4))}`,
+    ).toBe(2);
+  });
+});
+
+// Fusion counts a curve drawn twice once.  Two copies of a circle used to
+// come back as two loops of equal area, neither holding the other, so both
+// were holes of the ring round them and the ring's area lost the bore twice:
+// a magnifier adapter's loft section matched no profile.
+describe("a circle drawn twice", () => {
+  it("is one hole in the ring round it", () => {
+    const circle = (r) => ({ type: "circle", cx: 1, cy: 2, r });
+    const regions = regionsWithShapes(
+      [circle(3), circle(1), circle(1)],
+      32,
+      0.001,
+    );
+    const ring = regions.find((r) => polyArea(r.polygon) > 20);
+    const area =
+      polyArea(ring.polygon) - ring.holes.reduce((a, h) => a + polyArea(h), 0);
+    expect(ring.holes.length, "holes in the ring").toBe(1);
+    expect(area, `ring area ${area}`).toBeCloseTo(8 * Math.PI, 2);
+    expect(regions.length, `${regions.length} regions`).toBe(2);
+  });
+
+  // Divided, the two copies gave two arcs between each pair of nodes, and
+  // the cycles through either copy multiplied past the enumeration limit:
+  // a fan's sketch of two rings drawn twice and four blade arcs came back as
+  // one region instead of ten, and its loft sections matched nothing.
+  it("is one curve once something divides it", () => {
+    const areas = (shapes) =>
+      regionsWithShapes(shapes, 32, 0.001).map((r) =>
+        polyArea(r.polygon).toFixed(3),
+      );
+    expect(
+      areas([C(0, 0, 3), L(-3, 0, 3, 0), C(0, 0, 3)]),
+      "region areas, drawn twice",
+    ).toEqual(areas([C(0, 0, 3), L(-3, 0, 3, 0)]));
+    // A spline the same way: here an arch over a line, split by an upright.
+    const P = (x, y) => ({ x, y });
+    const arch = {
+      type: "bezier",
+      p0: P(-3, 0),
+      p1: P(-2, 4),
+      p2: P(2, 4),
+      p3: P(3, 0),
+    };
+    const once = [arch, L(-3, 0, 3, 0), L(0, 0, 0, 4)];
+    expect(areas([...once, arch]), "region areas, spline drawn twice").toEqual(
+      areas(once),
+    );
+  });
+});
+
+describe("region detection is bounded on dense input", () => {
+  const grid = (n) => {
+    const shapes = [];
+    for (let i = 0; i < n; i++) {
+      shapes.push({ type: "line", x1: 0, y1: i, x2: n, y2: i });
+      shapes.push({ type: "line", x1: i, y1: 0, x2: i, y2: n });
+    }
+    return shapes;
+  };
+
+  // A 40x40 grid of crossing lines is 3280 pieces once divided at every
+  // crossing.  The region finder used to give up past 2500, because its node
+  // merge scanned every node for every end, and returned no regions at all:
+  // a Fusion sketch of lettering, 3088 pieces, then had nothing to extrude.
+  // The merge is a grid lookup now and the whole grid takes milliseconds.
+  it("finds every cell of a 40x40 grid of crossing lines", () => {
     const start = Date.now();
-    const loops = findClosedLoops(shapes);
-    // It must return (bailing/budget) well under vitest's timeout — not hang.
-    expect(Date.now() - start).toBeLessThan(3000);
-    expect(Array.isArray(loops)).toBe(true);
+    const loops = findClosedLoops(grid(40));
+    const ms = Date.now() - start;
+    // 39 x 39 cells and the outline round them all.
+    expect(loops.length, `${loops.length} loops`).toBe(39 * 39 + 1);
+    expect(ms, `${ms} ms`).toBeLessThan(3000);
+  });
+
+  // A projected wireframe can be denser than anything drawn.  Past the piece
+  // limit the finder still gives up rather than hold up every edit; a grid
+  // of 120 lines each way is 29,040 pieces.
+  it("gives up quickly on a grid past the piece limit", () => {
+    const start = Date.now();
+    const loops = findClosedLoops(grid(120));
+    const ms = Date.now() - start;
+    expect(loops.length, `${loops.length} loops`).toBe(0);
+    expect(ms, `${ms} ms`).toBeLessThan(3000);
   });
 });
 
@@ -1657,136 +1880,128 @@ describe("a very long plain loop is found within the search budget", () => {
   });
 });
 
-// A curve that ENDS on another, or crosses an arc, divides it there.  Lines
-// crossing lines and circles always did; a line ending on a circle, an arc
-// ending partway along a line, and anything meeting an arc did not, so a
-// region bounded that way didn't exist.  A Fusion medal's hook (an arc over
-// a hole, its two legs ending on the medal's rim, one leg crossing the arc)
-// had no region at all.  Areas are worked out by hand and measured on
-// finely sampled regions.
-describe("curves that end on or cross other curves", () => {
-  const areas = (shapes) =>
-    regionsWithShapes(shapes, 32, 0.0001).map(
-      (r) =>
-        Math.abs(polyArea(r.polygon)) -
-        r.holes.reduce((s, h) => s + Math.abs(polyArea(h)), 0),
+// A Fusion lamp diffuser's plate has an ellipse crossing its edge: Fusion's
+// profiles are the bite inside the plate and the plate round it.  Ellipses
+// were never divided, so the bite was no region and the plate came back with
+// the whole ellipse overlapping its edge.
+describe("an ellipse crossing a line", () => {
+  const E = (cx, cy, rx, ry, rotation = 0) => ({
+    type: "ellipse",
+    cx,
+    cy,
+    rx,
+    ry,
+    rotation,
+  });
+  const plate = () => [
+    L(0, 0, 4, 0),
+    L(4, 0, 4, 1.2),
+    L(4, 1.2, 0, 1.2),
+    L(0, 1.2, 0, 0),
+  ];
+  const net = (r) =>
+    polyArea(r.polygon) - r.holes.reduce((a, h) => a + polyArea(h), 0);
+
+  it("divides the ellipse where it crosses, and the bite is a region", () => {
+    const regions = regionsWithShapes(
+      [...plate(), E(0.25, 0.6, 0.75, 0.5), E(3, 0.6, 0.75, 0.5)],
+      32,
+      0.0001,
     );
-  const expectRegion = (shapes, area) => {
-    const found = areas(shapes);
+    // The unit disc right of u = -1/3, stretched by 0.75 x 0.5.
+    const d = 1 / 3;
+    const bite = 0.375 * (Math.PI - (Math.acos(d) - d * Math.sqrt(1 - d * d)));
+    const areas = regions.map((r) => net(r).toFixed(4));
+    const biteRegion = regions.find((r) => Math.abs(net(r) - bite) < 1e-3);
+    expect(biteRegion, `region areas ${areas}`).toBeTruthy();
     expect(
-      found.some((a) => Math.abs(a - area) < area * 1e-4),
-      `no region of area ${area.toFixed(5)}; found ${found.map((a) => a.toFixed(5))}`,
+      biteRegion.curves.outer.some((c) => c.type === "ellipse"),
+      "the bite's curved side is an ellipse run",
     ).toBe(true);
+    const rest = 4 * 1.2 - bite - 0.375 * Math.PI;
+    const plateRegion = regions.find((r) => Math.abs(net(r) - rest) < 1e-3);
+    expect(plateRegion, `region areas ${areas}`).toBeTruthy();
+    expect(plateRegion.holes.length, "holes in the plate").toBe(1);
+  });
+
+  it("is divided where it is turned, and its two pieces make the whole", () => {
+    const ell = E(0.1, 0.6, 0.75, 0.4, Math.PI / 6);
+    const regions = regionsWithShapes([...plate(), ell], 32, 0.0001);
+    const areas = regions.map(net);
+    const whole = Math.PI * 0.75 * 0.4;
+    // A bite and the piece outside the plate that make the ellipse, with the
+    // plate less that bite among the regions too.
+    const has = (x) => areas.some((a) => Math.abs(a - x) < 1e-3);
+    const bite = areas.find(
+      (a) => a < whole - 1e-3 && has(whole - a) && has(4.8 - a),
+    );
+    expect(bite, `region areas ${areas}`).toBeTruthy();
+  });
+});
+
+// A Fusion bookmark's eye is two ellipses, the smaller poking 0.03 mm out
+// past the larger's end: Fusion's profiles are the lens between them and each
+// ellipse less it.  An ellipse was divided only by lines, so the lens was no
+// region and the bookmark's extrude of it matched nothing.
+describe("an ellipse crossing an ellipse or a circle", () => {
+  const E = (cx, cy, rx, ry) => ({ type: "ellipse", cx, cy, rx, ry });
+  const net = (r) =>
+    polyArea(r.polygon) - r.holes.reduce((a, h) => a + polyArea(h), 0);
+  // The overlap: a region whose area, taken from either whole, leaves another.
+  const overlapOf = (regions, a, b) => {
+    const areas = regions.map(net);
+    const has = (x) => areas.some((y) => Math.abs(y - x) < 1e-3);
+    return areas.find((x) => x < Math.min(a, b) && has(a - x) && has(b - x));
   };
 
-  it("a line ending on a circle divides the circle", () => {
-    // A 1.2-wide post standing on a unit circle: legs at x = +-0.6 end on the
-    // circle at y = 0.8.  The region is the post minus the cap of the circle
-    // poking into it: a 1.2 x 1.2 square less the segment above y = 0.8.
-    const shapes = [
-      { type: "circle", cx: 0, cy: 0, r: 1 },
-      { type: "line", x1: -0.6, y1: 0.8, x2: -0.6, y2: 2 },
-      { type: "line", x1: -0.6, y1: 2, x2: 0.6, y2: 2 },
-      { type: "line", x1: 0.6, y1: 2, x2: 0.6, y2: 0.8 },
-    ];
-    const t = 2 * Math.asin(0.6);
-    expectRegion(shapes, 1.44 - (t - Math.sin(t)) / 2);
+  it("divides two ellipses where they cross, and their overlap is a region", () => {
+    const regions = regionsWithShapes(
+      [E(0, 0, 1, 0.6), E(0.8, 0, 0.5, 0.3)],
+      32,
+      0.0001,
+    );
+    const overlap = overlapOf(regions, Math.PI * 0.6, Math.PI * 0.15);
+    expect(overlap, `region areas ${regions.map(net)}`).toBeTruthy();
   });
 
-  it("an end a fraction of a micron past the circle still divides it", () => {
-    // Fusion's medal: the hook's legs end 0.24 um past the rim, inside it.
-    // That divided the circle even before, as a crossing; this checks the
-    // end-on-curve rule, which also fires there, doesn't spoil it.
-    const shapes = [
-      { type: "circle", cx: 0, cy: 0, r: 1 },
-      { type: "line", x1: -0.6, y1: 0.79998, x2: -0.6, y2: 2 },
-      { type: "line", x1: -0.6, y1: 2, x2: 0.6, y2: 2 },
-      { type: "line", x1: 0.6, y1: 2, x2: 0.6, y2: 0.79998 },
-    ];
-    const t = 2 * Math.asin(0.6);
-    // The legs are 0.2 um longer, so the region grows by that much.
-    expectRegion(shapes, 1.44 - (t - Math.sin(t)) / 2 + 2 * 0.6 * 2e-5);
+  it("divides an ellipse and a circle where they cross", () => {
+    const circle = { type: "circle", cx: 1, cy: 0, r: 0.3 };
+    const regions = regionsWithShapes([E(0, 0, 1, 0.5), circle], 32, 0.0001);
+    const overlap = overlapOf(regions, Math.PI * 0.5, Math.PI * 0.09);
+    expect(overlap, `region areas ${regions.map(net)}`).toBeTruthy();
   });
 
-  it("an arc ending partway along a line divides the line", () => {
-    // A semicircle standing on a longer base line: a half disc.
-    const shapes = [
-      { type: "line", x1: -2, y1: 0, x2: 2, y2: 0 },
-      { type: "arc", cx: 0, cy: 0, r: 1, startAngle: 0, endAngle: Math.PI },
-    ];
-    expectRegion(shapes, Math.PI / 2);
+  it("finds a lens where one ellipse pokes just past another's end", () => {
+    // The bookmark's two ellipses, near enough: the small one's left end is
+    // 0.003 past the large one's, and they cross 0.3 rad apart on it.
+    const regions = regionsWithShapes(
+      [E(0, 0, 0.6906, 0.9861), E(-0.322, 0, 0.3713, 0.4649)],
+      32,
+      0.0001,
+    );
+    const lens = regions.find((r) => net(r) < 0.001);
+    expect(lens, `region areas ${regions.map(net)}`).toBeTruthy();
+    const xs = lens.polygon.map((p) => p.x);
+    expect(Math.min(...xs), "the lens's left end").toBeCloseTo(-0.6933, 3);
   });
 
-  it("a line crossing an arc divides both", () => {
-    // A D shape (the right half of a unit disc) cut by x = 0.5.  The left
-    // part is the disc between x = 0 and 0.5:  x sqrt(1 - x^2) + asin x.
-    const shapes = [
-      {
-        type: "arc",
-        cx: 0,
-        cy: 0,
-        r: 1,
-        startAngle: -Math.PI / 2,
-        endAngle: Math.PI / 2,
-      },
-      { type: "line", x1: 0, y1: 1, x2: 0, y2: -1 },
-      { type: "line", x1: 0.5, y1: -2, x2: 0.5, y2: 2 },
-    ];
-    const left = 0.5 * Math.sqrt(0.75) + Math.asin(0.5);
-    expectRegion(shapes, left);
-    expectRegion(shapes, Math.PI / 2 - left);
-  });
-
-  it("an arc ending on a circle divides the circle", () => {
-    // A unit semicircle above the x axis, from (1, 0) to (-1, 0), sitting on
-    // a circle of radius 1 centred at (0, -1)... both ends on it?  Its ends
-    // (+-1, 0) are at distance sqrt(2) from (0, -1), so use radius sqrt(2).
-    // The region is the half disc above y = 0 less the circle's cap there.
-    const R = Math.SQRT2;
-    const shapes = [
-      { type: "circle", cx: 0, cy: -1, r: R },
-      { type: "arc", cx: 0, cy: 0, r: 1, startAngle: 0, endAngle: Math.PI },
-    ];
-    const t = Math.PI / 2; // the cap's angle at (0, -1): chord of length 2
-    expectRegion(shapes, Math.PI / 2 - (R * R * (t - Math.sin(t))) / 2);
-  });
-
-  // A Fusion spline imports as beziers, and the label cog's end on circles'
-  // rims; nothing divided a curve where a bezier ended on it, so its lobes
-  // had no region.  The arch below runs from (-a, y0) to (a, y0) with both
-  // control points h above its ends: x' = 12 a t(1-t) and y - y0 =
-  // 3 h t(1-t), so it encloses 36 a h / 30 = 1.2 a h with its chord.
-  const arch = (y0, a = 0.6, h = 1) => ({
-    type: "bezier",
-    p0: { x: -a, y: y0 },
-    p1: { x: -a, y: y0 + h },
-    p2: { x: a, y: y0 + h },
-    p3: { x: a, y: y0 },
-  });
-  const archArea = 1.2 * 0.6 * 1;
-  const capOverChord = () => {
-    const t = 2 * Math.asin(0.6);
-    return (t - Math.sin(t)) / 2;
-  };
-
-  it("a bezier ending on a circle divides the circle", () => {
-    // The arch's ends sit on a unit circle at y = 0.8; the region is the arch
-    // less the circle's cap above that chord.
-    const shapes = [{ type: "circle", cx: 0, cy: 0, r: 1 }, arch(0.8)];
-    expectRegion(shapes, archArea - capOverChord());
-  });
-
-  it("a bezier ending on an arc divides the arc", () => {
-    const shapes = [
-      { type: "arc", cx: 0, cy: 0, r: 1, startAngle: 0, endAngle: Math.PI },
-      { type: "line", x1: -1, y1: 0, x2: 1, y2: 0 },
-      arch(0.8),
-    ];
-    expectRegion(shapes, archArea - capOverChord());
-  });
-
-  it("a bezier ending partway along a line divides the line", () => {
-    const shapes = [{ type: "line", x1: -2, y1: 0, x2: 2, y2: 0 }, arch(0)];
-    expectRegion(shapes, archArea);
+  it("divides an ellipse and a bezier where they cross", () => {
+    // A straight bezier across the ellipse at y = 0.1: the cap above it is
+    // the unit disc's above v = 1/6, stretched by 1 x 0.6.
+    const bezier = {
+      type: "bezier",
+      p0: { x: -2, y: 0.1 },
+      p1: { x: -0.7, y: 0.1 },
+      p2: { x: 0.7, y: 0.1 },
+      p3: { x: 2, y: 0.1 },
+    };
+    const regions = regionsWithShapes([E(0, 0, 1, 0.6), bezier], 32, 0.0001);
+    const d = 1 / 6;
+    const cap = 0.6 * (Math.acos(d) - d * Math.sqrt(1 - d * d));
+    const areas = regions.map(net);
+    expect(
+      areas.some((a) => Math.abs(a - cap) < 1e-3),
+      `the cap ${cap} among region areas ${areas}`,
+    ).toBe(true);
   });
 });

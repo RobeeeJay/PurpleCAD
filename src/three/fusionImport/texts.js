@@ -3,29 +3,43 @@
 // an angle, and the box's size, which the probe has as its axis-aligned
 // bounding box.  PurpleCAD lays the same characters, in the same installed
 // font at the same size, on a dashed line along the box's baseline
-// direction, placed so its letters' ink is centred in Fusion's box.  Fusion's
-// own layout inside the box can't be read (the probe gets an internal error
-// asking for it), so centring is the guess, and the import notes how the ink
-// compares with the box.
+// direction, placed so its letters' ink is centred in Fusion's box, which
+// is the ink's bounds in every dump measured.  The import notes how the two
+// compare.
 
 import {
   TEXT_FONTS,
+  averageCharWidth,
   enumerateSystemFonts,
   ensureFontLoaded,
   glyphAdvance,
   textToLoops,
 } from "../sketchText.js";
-import { makePathTextShape } from "../textOnPath.js";
+import { makePathTextShape, pathTextLoops } from "../textOnPath.js";
 import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
 import { activePrecision } from "../resolution.js";
 
 // PurpleCAD's text height isn't the font's em.  three.js's font converters
 // (TTFLoader, and facetype.js for the bundled typefaces) scale glyphs by
 // 100000 / (72 * unitsPerEm) against a resolution of 1000, so a text of
-// height h draws an em of h / 0.72.  Fusion's height is the em: measured on
-// the medal, Impact at Fusion's 8 mm came out 1.389 times Fusion's box both
-// ways (22.46 x 8.91 mm against 16.17 x 6.42) until scaled by this.
+// height h draws an em of h / 0.72.  The height of a text whose definition
+// Fusion won't give (the medal's, older texts) is the em: Impact at Fusion's
+// 8 mm came out 1.389 times Fusion's box both ways (22.46 x 8.91 mm against
+// 16.17 x 6.42) until scaled by this.  A text whose definition it gives
+// (Fusion's newer box text) is another matter: see capHeight.
 const EM_PER_HEIGHT = 0.72;
+
+// The PurpleCAD height at which a font's capital H stands `height` tall.
+// Fusion's newer texts are that size: on the 15 plain ones in the sample
+// dumps whose letters PurpleCAD has, Fusion's box was the em-sized ink 1.397
+// times over both ways in Arial and Arial Black and 1.366 in CutOutsFLF,
+// which is one over each font's H (0.716 and 0.732 of the em).  Null for a
+// font with no H.
+function capHeight(height, font) {
+  const ys = textToLoops("H", 1, font).flatMap((l) => l.pts.map((p) => p.y));
+  const tall = ys.length ? Math.max(...ys) - Math.min(...ys) : 0;
+  return tall > 0 ? height / tall : null;
+}
 
 // Below this |cos^2 - sin^2| a turned box's size can't be told from its
 // bounding box (at 45 degrees every box of the same perimeter fits it).
@@ -33,51 +47,160 @@ const BOX_SOLVABLE = 0.05;
 
 // Fusion's texts in a sketch, in its order -- the order an extrude's text
 // items are matched against.  Each is what placing it needs, or a reason it
-// can't be placed; either way with its characters and corner, to be found by.
-export function planTexts(sk) {
-  return (sk.texts ?? []).map(planText);
+// can't be placed; either way with its characters, corner and token, to be
+// found by.  `boxLines` is textBoxLines' map; `paths` the sketch's shapes by
+// the token of the Fusion curve each was made from.
+export function planTexts(sk, boxLines = new Map(), paths = new Map()) {
+  const lines = new Map(sk.curves.map((c) => [c.token, c]));
+  return (sk.texts ?? []).map((t) => {
+    const first = lines.get(boxLines.get(t.entityToken)?.[0]);
+    const lineAngle =
+      first &&
+      Math.atan2(
+        first.end.xyz[1] - first.start.xyz[1],
+        first.end.xyz[0] - first.start.xyz[0],
+      );
+    return {
+      ...planText(t, lineAngle, paths),
+      token: t.entityToken,
+      lineAngle,
+    };
+  });
+}
+
+// Each box text's four box lines, by the text's token.  Fusion no longer
+// gives a box text's corner or angle (both read "InternalValidationError" in
+// every dump of version 12), but an extrude of the text lists the lines of
+// its box, which are construction lines of the sketch.  Line 0 runs along
+// the text: on all 25 such texts in the sample dumps, left-aligned text
+// starts at its start, top-aligned text reaches the side to its left, and
+// centred text is centred, though line 1 turns left of it in some boxes and
+// right in others.
+export function textBoxLines(probe) {
+  const boxes = new Map();
+  for (const entry of probe.timeline ?? [])
+    for (const p of entry.entity?.profile?.items ?? [entry.entity?.profile])
+      if (p?.entityToken && Array.isArray(p.definition?.rectangleLines))
+        boxes.set(
+          p.entityToken,
+          p.definition.rectangleLines.map((l) => l.entityToken),
+        );
+  return boxes;
 }
 
 // One Fusion text.  A sketch's own list of texts comes without the box's
 // corners (the probe writes them one level too shallow); an extrude of the
-// text has them on its item, and fillTextBox takes them from there.
-export function planText(t) {
-  const pos = t.position?.array;
+// text has them on its item, and fillTextBox takes them from there.  Where
+// Fusion wouldn't give the angle, `lineAngle` is its box's line 0, and where
+// it wouldn't give the corner, the corner is half the box back from the
+// bounding box's middle, which is the box's middle whatever its angle.
+export function planText(t, lineAngle, paths = new Map()) {
+  let pos = t.position?.array;
   const at = { text: t.text, position: pos && [pos[0], pos[1]] };
   if (t.isHorizontalFlip || t.isVerticalFlip)
     return { ...at, reason: "it is mirrored" };
+  if (/OnPath|AlongPath/.test(t.definition?.type ?? ""))
+    return pathText(t, at, paths);
+  const angle = typeof t.angle === "number" ? t.angle : lineAngle;
   const min = t.boundingBox?.minPoint?.array;
   const max = t.boundingBox?.maxPoint?.array;
-  if (!min || !max || !pos || !t.fontName || !(t.height > 0))
+  if (!min || !max || !(pos || angle != null) || !t.fontName || !(t.height > 0))
     return { ...at, reason: "the dump has no box, font or height for it" };
   const W = max[0] - min[0];
   const H = max[1] - min[1];
-  const c = Math.abs(Math.cos(t.angle ?? 0));
-  const s = Math.abs(Math.sin(t.angle ?? 0));
+  const c = Math.abs(Math.cos(angle ?? 0));
+  const s = Math.abs(Math.sin(angle ?? 0));
   const det = c * c - s * s;
   if (Math.abs(det) < BOX_SOLVABLE)
     return { ...at, reason: "it is turned too near 45 degrees to size" };
+  const w = (W * c - H * s) / det;
+  const h = (H * c - W * s) / det;
+  if (!pos) {
+    const u = [Math.cos(angle), Math.sin(angle)];
+    const v = [-u[1], u[0]];
+    pos = [0, 1].map(
+      (k) => (min[k] + max[k]) / 2 - (u[k] * w) / 2 - (v[k] * h) / 2,
+    );
+  }
+  return {
+    ...at,
+    position: [pos[0], pos[1]],
+    fontName: t.fontName,
+    height: t.height,
+    capHeight: /TextDefinition$/.test(t.definition?.type ?? ""),
+    spacing: t.definition?.characterSpacing ?? 0,
+    angle: angle ?? 0,
+    w,
+    h,
+  };
+}
+
+// A text Fusion lays along a sketch curve.  Probe version 14 names the curve
+// (`pathDefinition`); an older dump doesn't.
+function pathText(t, at, paths) {
+  const d = t.pathDefinition;
+  if (!d?.path)
+    return { ...at, reason: "the dump doesn't say which curve it follows" };
+  const shape = paths.get(d.path.entityToken);
+  if (!shape)
+    return {
+      ...at,
+      reason: `PurpleCAD can't lay text along its ${kindOf(d.path.type)}`,
+    };
+  if (!t.fontName || !(t.height > 0))
+    return { ...at, reason: "the dump has no font or height for it" };
+  const fit = /FitOnPath/.test(d.type);
   return {
     ...at,
     fontName: t.fontName,
     height: t.height,
-    angle: t.angle ?? 0,
-    w: (W * c - H * s) / det,
-    h: (H * c - W * s) / det,
+    capHeight: true,
+    path: {
+      shape,
+      align: fit
+        ? "fit"
+        : (["start", "center", "end"][d.horizontalAlignment] ?? "start"),
+      // Above an arc or line is on its left, as PurpleCAD lays text; above a
+      // circle is outside it, read clockwise from its leftmost point, where
+      // PurpleCAD's would stand inside, read anticlockwise from its right.
+      flip: shape.type === "circle",
+      offset: shape.type === "circle" ? Math.PI * shape.r : 0,
+      // Below is taken to hang the same letters from the other side, reading
+      // the same way; no sample dump has a text below its curve to check.
+      below: d.isAbovePath === false,
+      // Fit on Path has none.
+      spacing: d.characterSpacing ?? 0,
+    },
   };
 }
+
+const kindOf = (type) =>
+  String(type ?? "curve")
+    .split("::")
+    .pop()
+    .replace(/^Sketch/, "")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .toLowerCase();
 
 // An extrude's text item read in full, in place of the sketch's planned text
 // when that one lacked its box.
 export function fillTextBox(texts, index, item) {
-  if (!texts[index].reason) return;
-  const full = planText(item);
-  if (!full.reason) texts[index] = full;
+  const planned = texts[index];
+  if (!planned.reason) return;
+  const full = planText(item, planned.lineAngle);
+  if (!full.reason) texts[index] = { ...full, token: planned.token };
 }
 
-// Which planned text an extrude's SketchText item is: the same characters at
-// the same place, in any sketch.  { sketch, index } or null.
+// Which planned text an extrude's SketchText item is: the one with its
+// token, else the same characters at the same place, in any sketch.
+// { sketch, index } or null.
 export function findText(item, sketchTexts) {
+  for (const [sketch, texts] of sketchTexts) {
+    const index = texts.findIndex(
+      (t) => item.entityToken && t.token === item.entityToken,
+    );
+    if (index !== -1) return { sketch, index };
+  }
   const pos = item.position?.array;
   if (!pos) return null;
   for (const [sketch, texts] of sketchTexts) {
@@ -125,15 +248,50 @@ export async function placeTexts(step, notes) {
       continue;
     }
     const font = await fontFor(t.fontName);
-    const height = t.height * EM_PER_HEIGHT;
     if (!font) {
       left(`the font ${t.fontName} isn't installed here`);
       continue;
     }
-    // Ink extents of the straight text, baseline at y = 0, pen from x = 0.
-    const pts = textToLoops(t.text, height, font).flatMap((l) => l.pts);
+    const height =
+      (t.capHeight && capHeight(t.height, font)) || t.height * EM_PER_HEIGHT;
+    // Ink extents of the straight text, baseline at y = 0, pen from x = 0,
+    // letters spaced as Fusion spaces them.
+    const spacing = t.path ? 0 : t.spacing;
+    const level = { type: "line", x1: 0, y1: 0, x2: 1, y2: 0 };
+    const pts = pathTextLoops(
+      { text: t.text, height, font, spacing },
+      level,
+    ).flatMap((l) => l.pts);
     if (!pts.length) {
       left(`${t.fontName} has no outlines for it`);
+      continue;
+    }
+    if (t.path) {
+      const path = { ...t.path.shape, dashed: true };
+      const text = makePathTextShape(
+        {
+          text: t.text,
+          height,
+          font,
+          align: t.path.align,
+          flip: t.path.flip,
+          offset: t.path.offset,
+          below: t.path.below,
+          spacing: t.path.spacing,
+        },
+        path,
+        0,
+      );
+      const pathIdx = shapes.length;
+      shapes.push(path, text);
+      constraints.push(
+        { type: "text", shapeIdx: pathIdx + 1 },
+        { type: "textPath", shapeIdx: pathIdx + 1, pathIdx },
+      );
+      textShapes.push(pathIdx + 1);
+      notes.push(
+        `${step.name}: text "${t.text}" in ${t.fontName}, laid ${t.path.below ? "below" : "along"} its ${path.type}${t.path.align === "fit" ? " and spread to fill it" : ""}`,
+      );
       continue;
     }
     const xs = pts.map((p) => p.x);
@@ -153,10 +311,10 @@ export async function placeTexts(step, notes) {
     });
     const bx = t.w / 2 - (ink.x0 + ink.x1) / 2;
     const by = t.h / 2 - (ink.y0 + ink.y1) / 2;
-    const length = [...t.text].reduce(
-      (a, ch) => a + glyphAdvance(ch, height, font),
-      0,
-    );
+    const chars = [...t.text];
+    const length =
+      chars.reduce((a, ch) => a + glyphAdvance(ch, height, font), 0) +
+      ((chars.length - 1) * spacing * averageCharWidth(height, font)) / 100;
     const a = at(bx, by);
     const b = at(bx + length, by);
     const line = {
@@ -167,7 +325,11 @@ export async function placeTexts(step, notes) {
       y2: b.y,
       dashed: true,
     };
-    const text = makePathTextShape({ text: t.text, height, font }, line, 0);
+    const text = makePathTextShape(
+      { text: t.text, height, font, spacing },
+      line,
+      0,
+    );
     const lineIdx = shapes.length;
     shapes.push(line, text);
     constraints.push(

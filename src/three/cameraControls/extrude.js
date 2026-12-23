@@ -183,7 +183,9 @@ export function createExtrudeHelpers(
         solidHits[0].point,
       );
       if (ok) {
-        applyFaceHighlight(solidHits[0], EXTRUDE_FACE_HIGHLIGHT);
+        applyFaceHighlight(solidHits[0], EXTRUDE_FACE_HIGHLIGHT, {
+          flat: true,
+        });
         renderer.domElement.style.cursor = "pointer";
       } else {
         clearFaceHighlight();

@@ -15,6 +15,7 @@ import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
 import { ops } from "../../occOps.js";
 import { buildEmbossStamp } from "../../embossGeometry.js";
+import { regionsWithShapes } from "../../sceneObjects/closedLoops.js";
 import { applyEulerXYZ, buildBrushTransform } from "../../csgUtils.js";
 import { budget } from "../../../testBudget.js";
 
@@ -571,6 +572,54 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
       source: c,
       stamp,
       allItems: [c],
+      printPrecision: 0.1,
+    });
+  }, 60000);
+
+  // The relief is built exactly from the stamp's wrapped recipe; a bridge
+  // that sewed the stamp's mesh instead draws hundreds more triangles.
+  it("conform emboss wrapped round a cylinder", async () => {
+    const cyl = { ...cube(9), type: "cylinder" };
+    const half = Math.PI / 2;
+    const end = (cx, a0) => ({
+      type: "arc",
+      cx,
+      cy: 0,
+      r: 0.15,
+      startAngle: a0,
+      endAngle: a0 + Math.PI,
+    });
+    const [g] = regionsWithShapes(
+      [
+        { type: "line", x1: -0.25, y1: -0.15, x2: 0.25, y2: -0.15 },
+        { type: "line", x1: 0.25, y1: 0.15, x2: -0.25, y2: 0.15 },
+        end(0.25, -half),
+        end(-0.25, half),
+      ],
+      32,
+      0.05,
+    );
+    const stamp = buildEmbossStamp(
+      [
+        {
+          polygon2D: g.polygon,
+          holes: [],
+          curves2D: g.curves,
+          position: O,
+          rotation: O,
+        },
+      ],
+      { cx: 1, cy: 0, cz: 0, nx: 1, ny: 0, nz: 0 },
+      { projection: "conform", distanceMm: 0.5, scale: 1 },
+      [],
+      null,
+      { cylinder: { ax: 0, ay: 1, az: 0, cx: 0, cy: 0, cz: 0, radius: 1 } },
+    );
+    expect(stamp?.wrapped).toBeTruthy();
+    await parity("embossItem", {
+      source: cyl,
+      stamp,
+      allItems: [cyl],
       printPrecision: 0.1,
     });
   }, 60000);
@@ -1257,6 +1306,90 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     });
   }, 60000);
 
+  // A sweep in place keeps its profile where its sketch has it, 1 beside a
+  // path up Z, in the op and when a later step rebuilds it from its recipe.
+  it("pipe in place, and rebuilt from its recipe", async () => {
+    const beside = { x: 1, y: 0, z: 0 };
+    const profileSketch = {
+      id: 24,
+      type: "sketch",
+      position: beside,
+      rotation: O,
+      shapes: [
+        { type: "line", x1: -0.3, y1: -0.3, x2: 0.3, y2: -0.3 },
+        { type: "line", x1: 0.3, y1: -0.3, x2: 0.3, y2: 0.3 },
+        { type: "line", x1: 0.3, y1: 0.3, x2: -0.3, y2: 0.3 },
+        { type: "line", x1: -0.3, y1: 0.3, x2: -0.3, y2: -0.3 },
+      ],
+    };
+    const pathSketch = {
+      id: 25,
+      type: "sketch",
+      position: O,
+      rotation: { x: Math.PI / 2, y: 0, z: 0 },
+      shapes: [{ type: "line", x1: 0, y1: 5, x2: 0, y2: 0 }],
+    };
+    const profileSource = {
+      type: "extrude",
+      depth: 0,
+      position: beside,
+      rotation: O,
+      profile: {
+        sketchId: 24,
+        profileCentroid: { x: 0, y: 0 },
+        polygon2D: [
+          { x: -0.3, y: -0.3 },
+          { x: 0.3, y: -0.3 },
+          { x: 0.3, y: 0.3 },
+          { x: -0.3, y: 0.3 },
+        ],
+        holes: [],
+        position: beside,
+        rotation: O,
+        normalWorld: { x: 0, y: 0, z: 1 },
+        curves2D: { outer: [], holes: [] },
+      },
+    };
+    const pathRef = { sketchId: 25, shapeIdx: 0 };
+    const allItems = [profileSketch, pathSketch];
+    const made = await parity("pipeItem", {
+      profileSource,
+      pathRef,
+      inPlace: true,
+      allItems,
+      printPrecision: 0.05,
+    });
+    // The mesh is float32.
+    expect(made.position.x).toBeCloseTo(1, 6);
+    const item = {
+      id: 26,
+      type: "csg",
+      position: made.position,
+      rotation: O,
+      scale: S,
+      geometryData: made.geometryData,
+      regenerator: {
+        kind: "pipe",
+        profileSource,
+        pathRef,
+        inPlace: true,
+        centerOffset: made.centerOffset,
+      },
+    };
+    const args = {
+      source: item,
+      allItems: [...allItems, item],
+      printPrecision: 0.05,
+    };
+    const a = await ops.tessellateItem(JSON.parse(JSON.stringify(args)));
+    const b = bridge.tessellateItem(JSON.parse(JSON.stringify(args)));
+    expect(summarize(b.geometryData)).toEqual(summarize(a.geometryData));
+    // Rebuilt centred on the body, as the op made it: x -0.3 to 0.3.
+    expect(summarize(a.geometryData).bbox).toEqual(
+      summarize(made.geometryData).bbox,
+    );
+  }, 60000);
+
   it("loft", async () => {
     const sk = (id, half, z) => ({
       id,
@@ -1294,6 +1427,25 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
       profileSource: src(31, 1, 0),
       secondProfileSource: src(32, 0.5, 4),
       allItems: [sk(31, 1, 0), sk(32, 0.5, 4)],
+      printPrecision: 0.05,
+    });
+    // Holed sections, with no sketch to re-derive them, so both
+    // implementations must pair the holes the same way.
+    const holed = (z, holes) => {
+      const s = src(33, 2, z);
+      s.profile.holes = holes;
+      return s;
+    };
+    const hole = (cx) => [
+      { x: cx - 0.5, y: -0.5 },
+      { x: cx + 0.5, y: -0.5 },
+      { x: cx + 0.5, y: 0.5 },
+      { x: cx - 0.5, y: 0.5 },
+    ];
+    await parity("loftItem", {
+      profileSource: holed(0, [hole(-1), hole(1)]),
+      secondProfileSource: holed(3, [hole(1), hole(-1)]),
+      allItems: [],
       printPrecision: 0.05,
     });
   }, 60000);

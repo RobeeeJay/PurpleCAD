@@ -11,6 +11,11 @@ import { executeFusionPlan } from "../execute.js";
 import { edgeChains, partialBevel } from "../bodyEdits.js";
 import { recalculateTimeline } from "../../regenerateOrchestrator.js";
 import { textRegions } from "../texts.js";
+import {
+  averageCharWidth,
+  glyphAdvance,
+  textToLoops,
+} from "../../sketchText.js";
 import { polyArea } from "../../sceneObjects/polygonUtil.js";
 import * as THREE from "three";
 import { buildBrushTransform } from "../../csgUtils.js";
@@ -26,6 +31,17 @@ const occAddon = createRequire(import.meta.url)(
 beforeAll(async () => {
   await ensureOcc();
 }, 60000);
+
+// A sample dump by file name, wherever in fusion-exports it is: the batch
+// probe files them by Fusion project, and a fixed path at the top silently
+// skipped these tests once they moved.
+function sampleDump(name) {
+  if (!fs.existsSync("fusion-exports")) return "";
+  const hit = fs
+    .readdirSync("fusion-exports", { recursive: true })
+    .find((f) => f.split("/").pop() === name);
+  return hit ? `fusion-exports/${hit}` : "";
+}
 
 // Signed volume and world bounding box of an item's mesh, in mm, in the
 // user's Z-up frame (internal x, -z, y); `then` moves each point after.
@@ -462,6 +478,185 @@ describe("executeFusionPlan", () => {
     );
   }, 60000);
 
+  // A Fusion SketchEllipse used to be left out, and a surfboard whose
+  // outline is one had no profile at all.  Turned 30 degrees and off the
+  // origin, its width and depth say whether the turn came across: an
+  // ellipse of radii a and b turned by t is 2 sqrt(a^2 cos^2 t + b^2
+  // sin^2 t) wide.
+  it("extrudes a turned ellipse", async () => {
+    useStore.getState().newDocument();
+    const t = Math.PI / 6;
+    const [a, b] = [1, 0.5];
+    const probe = plateProbe(
+      [
+        {
+          type: "adsk::fusion::SketchEllipse",
+          token: "oval",
+          construction: false,
+          center: { token: "pc", xyz: [0.3, 0.2, 0] },
+          majorRadius: a,
+          minorRadius: b,
+          majorAxis: [a * Math.cos(t), a * Math.sin(t), 0],
+        },
+      ],
+      Math.PI * a * b,
+      [0.3, 0.2, 0],
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const items = useStore.getState().items;
+    const plate = items.find((i) => i.name === "Plate" && i.type !== "sketch");
+    // Read at 1e-9: the adaptive volume reads an elliptic wall 2e-5 high at
+    // plateVolume's 1e-6 (a circle drawn as an ellipse too), 4e-7 here.
+    const volume = Math.abs(
+      occAddon.shapeVolume(
+        buildItemShapeLocal(plate, items, activePrecision()),
+        1e-9,
+      ),
+    );
+    expect(volume, `volume ${volume} cm3`).toBeCloseTo(
+      Math.PI * a * b * 0.5,
+      6,
+    );
+    const { lo, hi } = measureRebuilt(plate);
+    const half = [
+      Math.hypot(a * Math.cos(t), b * Math.sin(t)),
+      Math.hypot(a * Math.sin(t), b * Math.cos(t)),
+    ].map((v) => v * 10);
+    const got = [0, 1].map((k) => (hi[k] - lo[k]) / 2);
+    const mid = [0, 1].map((k) => (hi[k] + lo[k]) / 2);
+    expect(
+      Math.max(...got.map((g, k) => Math.abs(g - half[k]))),
+      `half-sizes ${got} mm, ${half} expected`,
+    ).toBeLessThan(0.02);
+    expect(
+      Math.hypot(mid[0] - 3, mid[1] - 2),
+      `centre ${mid} mm, (3, 2) expected`,
+    ).toBeLessThan(0.02);
+  }, 60000);
+
+  // A disc touching a band's outline at one point leaves the band one
+  // piece, pinched there -- Fusion's profile -- so the region has the disc
+  // as a hole that meets its outline, and OCC has to extrude that face.
+  it("extrudes a band with a disc touching its edge as a hole", async () => {
+    useStore.getState().newDocument();
+    const t = (36 * Math.PI) / 180;
+    const disc = { x: 1.1 * Math.cos(t), y: 1.1 * Math.sin(t), r: 0.1 };
+    const arc = (r) => ({
+      type: "adsk::fusion::SketchArc",
+      token: `a${r}`,
+      construction: false,
+      center: { token: "o", xyz: [0, 0, 0] },
+      start: { token: `p${r},0`, xyz: [r, 0, 0] },
+      end: { token: `p${-r},0`, xyz: [-r, 0, 0] },
+      radius: r,
+    });
+    const band = 0.4 * Math.PI;
+    const hole = Math.PI * disc.r ** 2;
+    const bandY = ((4 / (3 * Math.PI)) * (1.2 ** 3 - 0.8 ** 3)) / 0.8;
+    const area = band - hole;
+    const probe = plateProbe(
+      [
+        arc(0.8),
+        arc(1.2),
+        line("0.8,0", "1.2,0"),
+        line("-1.2,0", "-0.8,0"),
+        {
+          type: "adsk::fusion::SketchCircle",
+          token: "disc",
+          construction: false,
+          center: { token: "pd", xyz: [disc.x, disc.y, 0] },
+          radius: disc.r,
+        },
+      ],
+      area,
+      [-(hole * disc.x) / area, (band * bandY - hole * disc.y) / area, 0],
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const volume = plateVolume();
+    expect(volume, `volume ${volume} cm3, Fusion's ${area * 0.5}`).toBeCloseTo(
+      area * 0.5,
+      6,
+    );
+  }, 60000);
+
+  // Regions are matched off outlines sampled within 0.001 mm of the curves,
+  // and for a small profile that is no small error: a 0.01 mm2 hole is 17
+  // sides and 2.3% short of the circle, past the 2% allowed for Fusion's
+  // rounding, so a 3D scanner's five pin holes matched nothing.  The match
+  // allows what sampling can change as well.
+  it("matches a profile too small for its sampled outline to come within 2%", async () => {
+    useStore.getState().newDocument();
+    const r = Math.sqrt(1e-4 / Math.PI);
+    const area = Math.PI * r * r;
+    const probe = plateProbe(
+      [
+        {
+          type: "adsk::fusion::SketchCircle",
+          token: "pin",
+          construction: false,
+          center: { token: "pc", xyz: [0.3, 0.2, 0] },
+          radius: r,
+        },
+      ],
+      area,
+      [0.3, 0.2, 0],
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const volume = plateVolume();
+    expect(
+      Math.abs(volume / (area * 0.5) - 1),
+      `volume ${volume} cm3, Fusion's ${area * 0.5}`,
+    ).toBeLessThan(1e-6);
+  }, 60000);
+
+  // A circle that a line dips 62 nm into makes a lens Fusion offers as a
+  // profile.  Extruded with the square beside it, its prism is thinner than
+  // the union's fuzzy value, and the fuse came back with NOTHING: a filament
+  // clip's whole join of 28 profiles added 0.3 mm3 of its 72.
+  it("leaves out a profile too thin to build and keeps the rest", async () => {
+    useStore.getState().newDocument();
+    const r = 0.25;
+    const dip = 6.2e-6;
+    const half = Math.acos((r - dip) / r);
+    const lens = r * r * (half - Math.sin(half) * Math.cos(half));
+    const probe = plateProbe(
+      [
+        line("0,0", "1,0"),
+        line("1,0", "1,1"),
+        line("1,1", "0,1"),
+        line("0,1", "0,0"),
+        {
+          type: "adsk::fusion::SketchCircle",
+          token: "dipping",
+          construction: false,
+          center: { token: "pc", xyz: [1 + r - dip, 0.5, 0] },
+          radius: r,
+        },
+      ],
+      1 - lens,
+      [0.5, 0.5, 0],
+    );
+    probe.timeline[1].entity.profile.items.push({
+      type: "adsk::fusion::Profile",
+      sketch: "Plate",
+      area: lens,
+      centroid: [1 - dip / 2.5, 0.5, 0],
+    });
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.notes).toContainEqual(
+      "Extrude1: left out 1 of its 2 profiles, slivers thinner than 0.1 um that hold no volume",
+    );
+    const volume = plateVolume();
+    expect(volume, `volume ${volume} cm3, the square's 0.5`).toBeCloseTo(
+      0.5,
+      6,
+    );
+  }, 60000);
+
   // Fusion writes a closed spline in a periodic form whose knots, read as a
   // clamped curve's, ran off the end, and planning threw on seven of the
   // sample designs.  Its fit points don't repeat the start at the end either,
@@ -638,6 +833,333 @@ describe("executeFusionPlan", () => {
     expect(offset?.instruction.patches.regenerator.offset).toBe(true);
   }, 60000);
 
+  // Fusion extrudes a body's face picked with sketch profiles the profiles'
+  // way.  The plate's bottom, in the sketch's plane but facing down, goes 2
+  // mm down with the boss profile beside it: 2 x 1 x 0.5 cm, plus 2 x 1 x
+  // 0.2 under it and 1 x 1 x 0.2 beside, 1.6 cm3.  Run along its own normal
+  // by the profiles' -2 mm, the face would extrude up into the plate and
+  // join nothing (1.2 cm3).
+  it("extrudes a face picked with profiles the way the profiles go", async () => {
+    useStore.getState().newDocument();
+    const probe = plateProbe(
+      [
+        line("0,0", "2,0"),
+        line("2,0", "2,1"),
+        line("2,1", "0,1"),
+        line("0,1", "0,0"),
+        line("2,0", "3,0"),
+        line("3,0", "3,1"),
+        line("3,1", "2,1"),
+      ],
+      2,
+      [1, 0.5, 0],
+    );
+    probe.timeline.push({
+      name: "Extrude2",
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation: 0,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne: {
+          type: "adsk::fusion::DistanceExtentDefinition",
+          distance: { expression: "-2 mm", value: -0.2 },
+        },
+        taperAngleOne: { value: 0 },
+        startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+        profile: {
+          items: [
+            {
+              type: "adsk::fusion::Profile",
+              sketch: "Plate",
+              area: 1,
+              centroid: [2.5, 0.5, 0],
+            },
+            {
+              type: "adsk::fusion::BRepFace",
+              surface: "Plane",
+              area: 2,
+              point: [1, 0.5, 0],
+              normal: [0, 0, -1],
+            },
+          ],
+        },
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Plate" }] },
+        participantBodies: [{ type: "adsk::fusion::BRepBody", name: "Plate" }],
+      },
+    });
+    const plan = planFromProbe(probe);
+    const step = plan.steps.find((s) => s.name === "Extrude2");
+    expect(step?.faceSides, plan.report.join("\n")).toEqual([
+      { sign: -1, startOffset: 0 },
+    ]);
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const volume = plateVolume();
+    expect(volume, `volume ${volume} cm3`).toBeCloseTo(1.6, 6);
+  }, 60000);
+
+  // Fusion's Sweep carries its profile along the path from where it is
+  // drawn, square to the path: a 0.6 square 1 beside a 5-long path up Z
+  // stays 1 beside it (x 0.7 to 1.3), 1.8 cm3.  PurpleCAD's Pipe tool,
+  // which moves a profile onto the path's start, does the same in place.
+  describe("sweeps", () => {
+    // The path's sketch on Fusion's XZ plane: its y runs up world Z.
+    const xz = [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+    const sketchEntry = (name, transform, curves) => ({
+      name,
+      entityType: "adsk::fusion::Sketch",
+      entity: { name, transform, curves, constraints: [], dimensions: [] },
+    });
+    const sweepProbe = (pathCurves, over = {}) => ({
+      format: "purplecad-fusion-probe",
+      version: 5,
+      userParameters: [],
+      timeline: [
+        sketchEntry(
+          "Profile",
+          [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+          [
+            line("0.7,-0.3", "1.3,-0.3"),
+            line("1.3,-0.3", "1.3,0.3"),
+            line("1.3,0.3", "0.7,0.3"),
+            line("0.7,0.3", "0.7,-0.3"),
+          ],
+        ),
+        sketchEntry("Path", xz, pathCurves),
+        {
+          name: "Sweep1",
+          entityType: "adsk::fusion::SweepFeature",
+          entity: {
+            operation: 3,
+            orientation: 1,
+            isSolid: true,
+            taperAngle: { value: 0 },
+            twistAngle: { value: 0 },
+            profile: {
+              items: [
+                {
+                  type: "adsk::fusion::Profile",
+                  sketch: "Profile",
+                  area: 0.36,
+                  centroid: [1, 0, 0],
+                },
+              ],
+            },
+            bodies: {
+              items: [{ type: "adsk::fusion::BRepBody", name: "Bar" }],
+            },
+            ...over,
+          },
+          inputs: {
+            distanceOne: { value: 1 },
+            path: {
+              count: 1,
+              items: [{ entity: { entityToken: pathCurves[0].token } }],
+            },
+          },
+        },
+      ],
+      bodies: [{ name: "Bar", volume: 1.8 }],
+    });
+
+    it("plans a sweep along a sketch's curves as a pipe in place", () => {
+      const plan = planFromProbe(sweepProbe([line("0,0", "0,5")]));
+      const step = plan.steps.find((s) => s.name === "Sweep1");
+      expect(step, plan.report.join("\n")).toMatchObject({
+        kind: "sweep",
+        op: "new",
+        sketch: "Profile",
+        pathSketch: "Path",
+        pathIdx: 0,
+      });
+    });
+
+    // The Pipe tool follows every curve joined end to end with the one it
+    // is given, so a path Fusion stops short of its sketch's next curve
+    // can't be swept the same; nor can one that only crosses the profile's
+    // plane partway, or a sweep that keeps its profile parallel.
+    it("leaves out a sweep the Pipe tool can't make the same", () => {
+      const skipped = (probe) => {
+        const plan = planFromProbe(probe);
+        expect(plan.steps.find((s) => s.name === "Sweep1")).toBeUndefined();
+        return plan.report.find((r) => r.startsWith("Sweep1:"));
+      };
+      expect(
+        skipped(sweepProbe([line("0,0", "0,5"), line("0,5", "2,5")])),
+      ).toBe(
+        "Sweep1: not imported yet, because its path runs on into other curves of its sketch, which PurpleCAD's sweep would follow too",
+      );
+      expect(skipped(sweepProbe([line("0,1", "0,5")]))).toBe(
+        "Sweep1: not imported yet, because neither end of its path is on its profile's plane",
+      );
+      expect(
+        skipped(sweepProbe([line("0,0", "0,5")], { orientation: 0 })),
+      ).toBe(
+        "Sweep1: not imported yet, because it keeps its profile parallel rather than square to the path",
+      );
+    });
+
+    it("builds the sweep with its profile where it is drawn", async () => {
+      useStore.getState().newDocument();
+      const plan = planFromProbe(sweepProbe([line("0,0", "0,5")]));
+      const result = await executeFusionPlan(plan);
+      expect(result.failed, result.notes.join("\n")).toEqual([]);
+      const items = useStore.getState().items;
+      const bar = items.find((i) => i.name === "Bar");
+      expect(bar.regenerator).toMatchObject({ kind: "pipe", inPlace: true });
+      const volume = Math.abs(
+        occAddon.shapeVolume(
+          buildItemShapeLocal(bar, items, activePrecision()),
+          1e-6,
+        ),
+      );
+      expect(volume, `volume ${volume} cm3`).toBeCloseTo(1.8, 6);
+      const p = bar.geometryData.positions;
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let i = 0; i < p.length; i += 3) {
+        lo = Math.min(lo, p[i] + bar.position.x);
+        hi = Math.max(hi, p[i] + bar.position.x);
+      }
+      expect([lo, hi].map((v) => +v.toFixed(5))).toEqual([0.7, 1.3]);
+    }, 60000);
+  });
+
+  describe("pipes", () => {
+    // A quarter circle of radius 2 on Fusion's XZ plane, from (2, 0, 0) up
+    // to (0, 0, 2): pi long.
+    const quarter = {
+      type: "adsk::fusion::SketchArc",
+      token: "quarter",
+      construction: false,
+      center: { token: "o", xyz: [0, 0, 0] },
+      start: { token: "s", xyz: [2, 0, 0] },
+      end: { token: "e", xyz: [0, 2, 0] },
+      radius: 2,
+    };
+    const pipeProbe = (over = {}, inputs = {}) => ({
+      format: "purplecad-fusion-probe",
+      version: 5,
+      userParameters: [],
+      timeline: [
+        {
+          name: "Path",
+          entityType: "adsk::fusion::Sketch",
+          entity: {
+            name: "Path",
+            transform: [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1],
+            curves: [quarter],
+            constraints: [],
+            dimensions: [],
+          },
+        },
+        {
+          name: "Pipe1",
+          entityType: "adsk::fusion::PipeFeature",
+          entity: {
+            operation: 3,
+            sectionType: 0,
+            isHollow: false,
+            sectionSize: { value: 0.4 },
+            sectionThickness: { value: 0.1 },
+            bodies: {
+              items: [{ type: "adsk::fusion::BRepBody", name: "Tube" }],
+            },
+            ...over,
+          },
+          inputs: {
+            distanceOne: { value: 1 },
+            path: { count: 1, items: [{ entity: { entityToken: "quarter" } }] },
+            ...inputs,
+          },
+        },
+      ],
+      bodies: [{ name: "Tube", volume: 0.04 * Math.PI ** 2 }],
+    });
+
+    // Fusion makes no sketch for a pipe's section, and the Pipe tool needs
+    // a region to carry, so the plan draws one where Fusion's section is:
+    // at the path's start, square to it.
+    it("plans a pipe as its section drawn square to the path's start", () => {
+      const plan = planFromProbe(pipeProbe());
+      const section = plan.steps.find((s) => s.name === "Pipe1 section");
+      expect(section, plan.report.join("\n")).toMatchObject({
+        kind: "sketch",
+        shapes: [{ type: "circle", cx: 0, cy: 0, r: 0.2 }],
+      });
+      expect(plan.steps.find((s) => s.name === "Pipe1")).toMatchObject({
+        kind: "pipe",
+        sketch: "Pipe1 section",
+        pathSketch: "Path",
+        pathIdx: 0,
+      });
+      const { x, y, z } = section.rotation;
+      const normal = new THREE.Vector3(0, 0, 1).applyEuler(
+        new THREE.Euler(x, y, z),
+      );
+      // Scene Y is Fusion's Z, the way the arc leaves (2, 0, 0).
+      expect(
+        [section.position, normal].map((v) =>
+          [v.x, v.y, v.z].map((c) => +c.toFixed(9) + 0),
+        ),
+      ).toEqual([
+        [2, 0, 0],
+        [0, 1, 0],
+      ]);
+      const hollow = planFromProbe(pipeProbe({ isHollow: true }));
+      expect(
+        hollow.steps.find((s) => s.name === "Pipe1 section").shapes,
+      ).toMatchObject([{ r: 0.2 }, { r: 0.1 }]);
+    });
+
+    it("leaves out a pipe the Pipe tool can't make the same", () => {
+      const skipped = (probe) => {
+        const plan = planFromProbe(probe);
+        expect(plan.steps.find((s) => s.kind === "pipe")).toBeUndefined();
+        return plan.report.find((r) => r.startsWith("Pipe1:"));
+      };
+      expect(skipped(pipeProbe({ sectionType: 1 }))).toBe(
+        "Pipe1: not imported yet, because its section is not a circle, which turns with the path",
+      );
+      expect(skipped(pipeProbe({}, { distanceOne: { value: 0.5 } }))).toBe(
+        "Pipe1: not imported yet, because it runs only part of the way along its path",
+      );
+      expect(
+        skipped(
+          pipeProbe({ isHollow: true, sectionThickness: { value: 0.2 } }),
+        ),
+      ).toBe(
+        "Pipe1: not imported yet, because its wall is as thick as the pipe, or the dump doesn't say",
+      );
+    });
+
+    // Fusion's section size is the pipe's diameter: a cup's handle, piped
+    // 3 mm, is 3 mm thick across its path's plane.
+    it("builds a pipe of its section's diameter, solid or hollow", async () => {
+      for (const [over, area] of [
+        [{}, 0.04 * Math.PI],
+        [{ isHollow: true }, 0.03 * Math.PI],
+      ]) {
+        useStore.getState().newDocument();
+        const result = await executeFusionPlan(planFromProbe(pipeProbe(over)));
+        expect(result.failed, result.notes.join("\n")).toEqual([]);
+        const items = useStore.getState().items;
+        const tube = items.find((i) => i.name === "Tube");
+        expect(tube.regenerator.kind).toBe("pipe");
+        expect(tube.regenerator.inPlace).toBeUndefined();
+        const volume = Math.abs(
+          occAddon.shapeVolume(
+            buildItemShapeLocal(tube, items, activePrecision()),
+            1e-6,
+          ),
+        );
+        // The section times the path's length, pi.
+        expect(volume, `volume ${volume} cm3`).toBeCloseTo(area * Math.PI, 5);
+      }
+    }, 60000);
+  });
+
   // A step that fails used to stop the whole import, so a fillet OCC refused
   // on one body lost every later step on every other body.  Now only what
   // the failed step writes is tainted: a later step reading it is skipped
@@ -732,11 +1254,410 @@ describe("executeFusionPlan", () => {
     expect(Math.abs(volume - expected) / expected).toBeLessThan(0.01);
   }, 60000);
 
+  // Two blocks side by side from one sketch: Left 10 x 10 mm and Right
+  // 20 x 10 mm, 5 mm tall, then `more` steps.  `finished` is Fusion's
+  // volume of each at the end, in cm3.
+  const twoBlocksProbe = (more, finished) => {
+    const rect = (x0, x1) => [
+      line(`${x0},0`, `${x1},0`),
+      line(`${x1},0`, `${x1},1`),
+      line(`${x1},1`, `${x0},1`),
+      line(`${x0},1`, `${x0},0`),
+    ];
+    return {
+      format: "purplecad-fusion-probe",
+      version: 5,
+      userParameters: [],
+      timeline: [
+        {
+          name: "Blocks",
+          entityType: "adsk::fusion::Sketch",
+          entity: {
+            name: "Blocks",
+            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            curves: [...rect(0, 1), ...rect(2, 4)],
+            constraints: [],
+            dimensions: [],
+          },
+        },
+        {
+          name: "Extrude1",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          entity: blocksExtrude(3, 0.5, 0, ["Left", "Right"]),
+        },
+        ...more,
+      ],
+      bodies: [
+        { name: "Left", volume: finished[0], min: [0, 0, 0], max: [1, 1, 1] },
+        { name: "Right", volume: finished[1], min: [2, 0, 0], max: [4, 1, 1] },
+      ],
+    };
+  };
+  const blocksExtrude = (operation, cm, offset, bodies) => ({
+    operation,
+    hasTwoExtents: false,
+    isThinExtrude: false,
+    extentOne: {
+      type: "adsk::fusion::DistanceExtentDefinition",
+      distance: { expression: `${cm * 10} mm`, value: cm },
+    },
+    taperAngleOne: { value: 0 },
+    profile: {
+      items: [
+        [1, [0.5, 0.5, 0]],
+        [2, [3, 0.5, 0]],
+      ].map(([area, centroid]) => ({
+        type: "adsk::fusion::Profile",
+        sketch: "Blocks",
+        area,
+        centroid,
+      })),
+    },
+    bodies: {
+      items: bodies.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+    },
+    startExtent: {
+      type: "adsk::fusion::OffsetStartDefinition",
+      offset: { value: offset },
+    },
+  });
+  const blockVolumes = () => {
+    const items = useStore.getState().items;
+    const shown = items.filter(
+      (i) => i.type !== "sketch" && i.visible !== false,
+    );
+    return Object.fromEntries(
+      shown.map((i) => [
+        i.name,
+        Math.abs(
+          occAddon.shapeVolume(
+            buildItemShapeLocal(i, items, activePrecision()),
+            1e-9,
+          ),
+        ),
+      ]),
+    );
+  };
+
+  // A join Fusion says leaves its bodies apart joined each piece only to the
+  // body it touches.  Fused as one, every body but the first vanished into
+  // it: a jig's blade guard, and the second of each pair of mirrored parts.
+  it("joins each piece only to the body it touches when Fusion keeps the bodies apart", async () => {
+    useStore.getState().newDocument();
+    const join = {
+      name: "Extrude2",
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: blocksExtrude(0, 0.2, 0.5, ["Left", "Right"]),
+      inputs: {
+        participantBodies: ["Left", "Right"].map((name) => ({
+          type: "adsk::fusion::BRepBody",
+          name,
+        })),
+      },
+    };
+    const result = await executeFusionPlan(
+      planFromProbe(twoBlocksProbe([join], [0.7, 1.4])),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const v = blockVolumes();
+    expect(Object.keys(v).sort(), JSON.stringify(v)).toEqual(["Left", "Right"]);
+    expect(v.Left).toBeCloseTo(0.7, 9);
+    expect(v.Right).toBeCloseTo(1.4, 9);
+  }, 60000);
+
+  // Two equal prisms made as new bodies both have the volume of the one a
+  // later step leaves alone, and the first in Fusion's profile order took
+  // its name: a drum stick holder's two sticks swapped, so a later Offset
+  // Faces looked for its face on the other stick.  The unchanged body is
+  // where its prism is.
+  it("names the unchanged one of two equal new bodies by where it is", async () => {
+    useStore.getState().newDocument();
+    const square = (x0) => [
+      line(`${x0},0`, `${x0 + 1},0`),
+      line(`${x0 + 1},0`, `${x0 + 1},1`),
+      line(`${x0 + 1},1`, `${x0},1`),
+      line(`${x0},1`, `${x0},0`),
+    ];
+    const profile = (x) => ({
+      type: "adsk::fusion::Profile",
+      sketch: "Squares",
+      area: 1,
+      centroid: [x, 0.5, 0],
+    });
+    const extrude = (operation, cm, profiles, bodies) => ({
+      operation,
+      hasTwoExtents: false,
+      isThinExtrude: false,
+      extentOne: {
+        type: "adsk::fusion::DistanceExtentDefinition",
+        distance: { expression: `${cm * 10} mm`, value: cm },
+      },
+      taperAngleOne: { value: 0 },
+      profile: { items: profiles },
+      bodies: {
+        items: bodies.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+      },
+      startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+    });
+    const probe = {
+      format: "purplecad-fusion-probe",
+      version: 5,
+      userParameters: [],
+      timeline: [
+        {
+          name: "Squares",
+          entityType: "adsk::fusion::Sketch",
+          entity: {
+            name: "Squares",
+            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            curves: [...square(-2), ...square(1)],
+            constraints: [],
+            dimensions: [],
+          },
+        },
+        {
+          name: "Extrude1",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          // The right square first, and the body that changes first.
+          entity: extrude(
+            3,
+            0.5,
+            [profile(1.5), profile(-1.5)],
+            ["Changed", "Kept"],
+          ),
+        },
+        {
+          name: "Extrude2",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          entity: extrude(0, 1, [profile(1.5)], ["Changed"]),
+          inputs: {
+            participantBodies: [
+              { type: "adsk::fusion::BRepBody", name: "Changed" },
+            ],
+          },
+        },
+      ],
+      bodies: [
+        { name: "Changed", volume: 1, min: [1, 0, 0], max: [2, 1, 1] },
+        { name: "Kept", volume: 0.5, min: [-2, 0, 0], max: [-1, 1, 0.5] },
+      ],
+    };
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const v = blockVolumes();
+    expect(v.Kept, JSON.stringify(v)).toBeCloseTo(0.5, 9);
+    expect(v.Changed, JSON.stringify(v)).toBeCloseTo(1, 9);
+  }, 60000);
+
+  // An extrude can make fewer bodies than it has profiles: Fusion fuses the
+  // profiles that meet.  Skipped until now, it was the commonest extrude
+  // left out of the sample dumps (a Pi case's 15 profiles make 4 bodies).
+  describe("an extrude making fewer bodies than profiles", () => {
+    const rect = (x0, y0, x1, y1) => [
+      line(`${x0},${y0}`, `${x1},${y0}`),
+      line(`${x1},${y0}`, `${x1},${y1}`),
+      line(`${x1},${y1}`, `${x0},${y1}`),
+      line(`${x0},${y1}`, `${x0},${y0}`),
+    ];
+    const profile = (area, x, y) => ({
+      type: "adsk::fusion::Profile",
+      sketch: "Parts",
+      area,
+      centroid: [x, y, 0],
+    });
+    // Everything 5 mm tall, so a body's volume is half its area.
+    const probe = (curves, profiles, bodies) => ({
+      format: "purplecad-fusion-probe",
+      version: 5,
+      userParameters: [],
+      timeline: [
+        {
+          name: "Parts",
+          entityType: "adsk::fusion::Sketch",
+          entity: {
+            name: "Parts",
+            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            curves,
+            constraints: [],
+            dimensions: [],
+          },
+        },
+        {
+          name: "Extrude1",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          entity: {
+            operation: 3,
+            hasTwoExtents: false,
+            isThinExtrude: false,
+            extentOne: {
+              type: "adsk::fusion::DistanceExtentDefinition",
+              distance: { expression: "5 mm", value: 0.5 },
+            },
+            taperAngleOne: { value: 0 },
+            profile: { items: profiles },
+            bodies: {
+              items: bodies.map(({ name }) => ({
+                type: "adsk::fusion::BRepBody",
+                name,
+              })),
+            },
+            startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+          },
+        },
+      ],
+      bodies,
+    });
+
+    // Two squares sharing a side are one body; a third that only touches
+    // them at a corner is a body of its own when Fusion says it is.
+    it("fuses profiles that share an edge, and keeps apart one meeting them at a corner when Fusion did", async () => {
+      useStore.getState().newDocument();
+      const result = await executeFusionPlan(
+        planFromProbe(
+          probe(
+            [...rect(0, 0, 1, 1), ...rect(1, 0, 2, 1), ...rect(2, 1, 3, 2)],
+            [profile(1, 2.5, 1.5), profile(1, 0.5, 0.5), profile(1, 1.5, 0.5)],
+            [
+              { name: "Pair", volume: 1, min: [0, 0, 0], max: [2, 1, 0.5] },
+              { name: "Corner", volume: 0.5, min: [2, 1, 0], max: [3, 2, 0.5] },
+            ],
+          ),
+        ),
+      );
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      const v = blockVolumes();
+      expect(Object.keys(v).sort(), JSON.stringify(v)).toEqual([
+        "Corner",
+        "Pair",
+      ]);
+      expect(v.Pair, JSON.stringify(v)).toBeCloseTo(1, 9);
+      expect(v.Corner, JSON.stringify(v)).toBeCloseTo(0.5, 9);
+    }, 60000);
+
+    // Fusion fused a Pac-Man earring's eye pieces with its face, though
+    // they meet only at points.  Where its count of bodies says so, profiles
+    // touching at a corner are one body too.
+    it("fuses profiles that meet only at a corner when Fusion made them one body", async () => {
+      useStore.getState().newDocument();
+      const result = await executeFusionPlan(
+        planFromProbe(
+          probe(
+            [...rect(0, 0, 1, 1), ...rect(1, 1, 2, 2), ...rect(3, 0, 4, 1)],
+            [profile(1, 0.5, 0.5), profile(1, 1.5, 1.5), profile(1, 3.5, 0.5)],
+            [
+              { name: "Steps", volume: 1, min: [0, 0, 0], max: [2, 2, 0.5] },
+              { name: "Apart", volume: 0.5, min: [3, 0, 0], max: [4, 1, 0.5] },
+            ],
+          ),
+        ),
+      );
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      const v = blockVolumes();
+      expect(Object.keys(v).sort(), JSON.stringify(v)).toEqual([
+        "Apart",
+        "Steps",
+      ]);
+      expect(v.Steps, JSON.stringify(v)).toBeCloseTo(1, 9);
+      expect(v.Apart, JSON.stringify(v)).toBeCloseTo(0.5, 9);
+    }, 60000);
+
+    // A ring and the square in its hole share the hole's outline: one solid
+    // plate, with no hole left, beside a tab of its own.
+    it("fills a ring with the profile in its hole", async () => {
+      useStore.getState().newDocument();
+      const result = await executeFusionPlan(
+        planFromProbe(
+          probe(
+            [...rect(0, 0, 3, 3), ...rect(1, 1, 2, 2), ...rect(5, 0, 6, 1)],
+            [profile(8, 1.5, 1.5), profile(1, 5.5, 0.5), profile(1, 1.5, 1.5)],
+            [
+              { name: "Plate", volume: 4.5, min: [0, 0, 0], max: [3, 3, 0.5] },
+              { name: "Tab", volume: 0.5, min: [5, 0, 0], max: [6, 1, 0.5] },
+            ],
+          ),
+        ),
+      );
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      const v = blockVolumes();
+      expect(v.Plate, JSON.stringify(v)).toBeCloseTo(4.5, 9);
+      expect(v.Tab, JSON.stringify(v)).toBeCloseTo(0.5, 9);
+    }, 60000);
+
+    // When the profiles don't meet the way Fusion's bodies say, guessing
+    // which to fuse would build something Fusion didn't.
+    it("refuses when the profiles don't meet in as many groups as Fusion made bodies", async () => {
+      useStore.getState().newDocument();
+      const result = await executeFusionPlan(
+        planFromProbe(
+          probe(
+            [...rect(0, 0, 1, 1), ...rect(2, 0, 3, 1), ...rect(4, 0, 5, 1)],
+            [profile(1, 0.5, 0.5), profile(1, 2.5, 0.5), profile(1, 4.5, 0.5)],
+            [
+              { name: "A", volume: 1, min: [0, 0, 0], max: [3, 1, 0.5] },
+              { name: "B", volume: 0.5, min: [4, 0, 0], max: [5, 1, 0.5] },
+            ],
+          ),
+        ),
+      );
+      expect(result.ok).toBe(false);
+      expect(result.notes.join("\n")).toContain(
+        "Failed: Extrude1: its 3 profiles meet in 3 groups here (3 counting those that touch at a point), and Fusion made 2 bodies of them",
+      );
+    }, 60000);
+  });
+
+  // One Fusion fillet can round edges of several bodies.  Run on the first
+  // body alone, the second's edges weren't on it and stayed sharp.
+  it("fillets the edges of two bodies in one Fusion fillet, each on its own body", async () => {
+    useStore.getState().newDocument();
+    const edge = (x) => ({
+      type: "adsk::fusion::BRepEdge",
+      curve: "Line3D",
+      start: [x, 1, 0],
+      end: [x, 1, 0.5],
+    });
+    const fillet = {
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: {
+          items: ["Left", "Right"].map((name) => ({
+            type: "adsk::fusion::BRepBody",
+            name,
+          })),
+        },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+              radius: { expression: "2 mm", value: 0.2 },
+              edges: { items: [edge(1), edge(4)] },
+            },
+          ],
+        },
+      },
+    };
+    // A 2 mm round off a 5 mm edge takes (r^2 - pi r^2 / 4) * 5 mm.
+    const round = (0.04 - Math.PI * 0.01) * 0.5;
+    const result = await executeFusionPlan(
+      planFromProbe(twoBlocksProbe([fillet], [0.5 - round, 1 - round])),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const v = blockVolumes();
+    expect(v.Left, JSON.stringify(v)).toBeCloseTo(0.5 - round, 9);
+    expect(v.Right, JSON.stringify(v)).toBeCloseTo(1 - round, 9);
+  }, 60000);
+
   // Fusion text is a box: a corner, an angle and a size.  It comes across as
   // text laid on a dashed line, its ink centred in Fusion's box, and an
   // extrude of the text object takes every letter, counters left open.  The
   // medal's spindle lettering is two such texts, turned half a turn.
-  const textProbe = (fontName) => {
+  // `lines` writes the text as a dump of version 12 has it: Fusion gives no
+  // corner or angle, and the extrude's item names the four construction lines
+  // of its box instead, line 0 along the text, traced either way round.
+  const textProbe = (fontName, lines = null) => {
     const box = { w: 2.0, h: 0.7 };
     const position = [1.5, 1.0, 0];
     // Turned half a turn: the box runs back along -x and down -y.
@@ -744,16 +1665,60 @@ describe("executeFusionPlan", () => {
       minPoint: { array: [position[0] - box.w, position[1] - box.h, 0] },
       maxPoint: { array: [position[0], position[1], 0] },
     };
+    const unreadable = { error: "2 : InternalValidationError : fusionText" };
+    // Its corners in the box's frame (along the text, up it) and as drawn.
+    const corner = ([a, b]) => [
+      position[0] - a * box.w,
+      position[1] - b * box.h,
+    ];
+    const order = {
+      // Along the text from the corner, then up, back and down.
+      anticlockwise: [
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [0, 1],
+      ],
+      // Along the text's top, then down, back and up.
+      clockwise: [
+        [0, 1],
+        [1, 1],
+        [1, 0],
+        [0, 0],
+      ],
+    }[lines];
+    const boxCurves = (order ?? []).map((ab, k) => ({
+      type: "adsk::fusion::SketchLine",
+      token: `side${k}`,
+      construction: true,
+      start: { token: `corner${k}`, xyz: [...corner(ab), 0] },
+      end: {
+        token: `corner${(k + 1) % 4}`,
+        xyz: [...corner(order[(k + 1) % 4]), 0],
+      },
+    }));
     const text = {
       type: "adsk::fusion::SketchText",
+      entityToken: "words",
       text: "OK",
       fontName,
       height: 0.6,
-      angle: Math.PI,
-      position: { array: position },
       boundingBox: bbox,
       isHorizontalFlip: false,
       isVerticalFlip: false,
+      ...(lines
+        ? {
+            angle: unreadable,
+            position: unreadable,
+            definition: {
+              type: "adsk::fusion::MultiLineTextDefinition",
+              rectangleLines: boxCurves.map((c) => ({
+                type: "adsk::fusion::SketchLine",
+                entityToken: c.token,
+              })),
+            },
+          }
+        : { angle: Math.PI, position: { array: position } }),
     };
     return {
       box,
@@ -779,6 +1744,7 @@ describe("executeFusionPlan", () => {
                   center: { token: "c", xyz: [0.5, 0.65, 0] },
                   radius: 1.2,
                 },
+                ...boxCurves,
               ],
               constraints: [],
               dimensions: [],
@@ -848,63 +1814,353 @@ describe("executeFusionPlan", () => {
     };
   };
 
-  it("brings Fusion text across on a line, centred in its box, and extrudes it", async () => {
+  // A text Fusion gives a corner and an angle for (the medal's) is as tall as
+  // its em; one it gives a definition for (a box text) has its capital H
+  // that tall, and the two are 1.4 apart in Arial.
+  it.each([
+    ["its corner and angle", null],
+    ["its four lines traced anticlockwise", "anticlockwise"],
+    ["its four lines traced clockwise", "clockwise"],
+  ])(
+    "brings Fusion text across on a line, sized and centred in its box read from %s, and extrudes it",
+    async (_, lines) => {
+      useStore.getState().newDocument();
+      const { box, position, probe } = textProbe("Helvetiker", lines);
+      const result = await executeFusionPlan(planFromProbe(probe));
+      expect(result.ok, result.notes.join("\n")).toBe(true);
+      expect(result.built.map((b) => b.step)).toContain("Boss");
+      expect(result.built.map((b) => b.step)).toContain("Raised");
+      // The texts are in a sketch of their own, beside the one Fusion drew.
+      const sketch = useStore
+        .getState()
+        .items.find((i) => i.name === "Words text");
+      const textIdx = sketch.shapes.findIndex((s) => s.type === "text");
+      const text = sketch.shapes[textIdx];
+      expect(sketch.shapes[textIdx - 1].dashed, "its line").toBe(true);
+      expect(sketch.constraints).toContainEqual({
+        type: "textPath",
+        shapeIdx: textIdx,
+        pathIdx: textIdx - 1,
+      });
+      // Ink centred in Fusion's box: the box's middle is half its size back
+      // from the corner, along -x and -y.
+      const pts = text.contours.flat().map((p) => ({
+        x: p.x + text.x,
+        y: p.y + text.y,
+      }));
+      const mid = (vs) => (Math.min(...vs) + Math.max(...vs)) / 2;
+      expect(mid(pts.map((p) => p.x))).toBeCloseTo(position[0] - box.w / 2, 9);
+      expect(mid(pts.map((p) => p.y))).toBeCloseTo(position[1] - box.h / 2, 9);
+      if (lines) {
+        const h = textToLoops("H", text.height, text.font).flatMap((l) =>
+          l.pts.map((p) => p.y),
+        );
+        expect(
+          Math.max(...h) - Math.min(...h),
+          `an H at the text's height ${text.height}`,
+        ).toBeCloseTo(0.6, 9);
+      } else expect(text.height, "an em of 0.6").toBeCloseTo(0.6 * 0.72, 12);
+      // Upside down: the O comes first along the line, at the larger x.
+      expect(sketch.shapes[textIdx - 1].x2).toBeLessThan(
+        sketch.shapes[textIdx - 1].x1,
+      );
+      // Every letter extruded 2 mm, counters open.
+      const regions = textRegions(sketch, textIdx);
+      expect(regions).toHaveLength(2);
+      const area = regions.reduce(
+        (a, r) =>
+          a +
+          polyArea(r.polygon) -
+          r.holes.reduce((h, p) => h + polyArea(p), 0),
+        0,
+      );
+      const body = useStore
+        .getState()
+        .items.find((i) => i.name === "Letters" && i.visible !== false);
+      const expected = area * 100 * 2;
+      const { volume } = measure(body);
+      expect(
+        Math.abs(volume - expected) / expected,
+        `${volume} mm3, expected ${expected}`,
+      ).toBeLessThan(0.01);
+      expect(result.notes.join("\n")).toMatch(
+        /text "OK" in Helvetiker, centred in Fusion's 20\.00 x 7\.00 mm box/,
+      );
+    },
+    60000,
+  );
+
+  // Character Spacing adds the same gap between every pair of letters, a
+  // percentage of the font's average letter width (measured on a blind's card
+  // suits at 40%); the spaced text is centred in Fusion's box as a whole.
+  it("spaces a box text's letters as Fusion does, centred in its box", async () => {
     useStore.getState().newDocument();
-    const { box, position, probe } = textProbe("Helvetiker");
+    const { box, position, probe } = textProbe("Helvetiker", "anticlockwise");
+    // The sketch's copy of the text shares its definition.
+    probe.timeline[2].entity.profile.items[0].definition.characterSpacing = 40;
     const result = await executeFusionPlan(planFromProbe(probe));
     expect(result.ok, result.notes.join("\n")).toBe(true);
-    expect(result.built.map((b) => b.step)).toContain("Boss");
-    expect(result.built.map((b) => b.step)).toContain("Raised");
-    // The texts are in a sketch of their own, beside the one Fusion drew.
     const sketch = useStore
       .getState()
       .items.find((i) => i.name === "Words text");
     const textIdx = sketch.shapes.findIndex((s) => s.type === "text");
     const text = sketch.shapes[textIdx];
-    expect(sketch.shapes[textIdx - 1].dashed, "its line").toBe(true);
+    const line = sketch.shapes[textIdx - 1];
+    expect(text.path.spacing).toBe(40);
+    const gap = 0.4 * averageCharWidth(text.height, text.font);
+    const advances =
+      glyphAdvance("O", text.height, text.font) +
+      glyphAdvance("K", text.height, text.font);
+    expect(
+      Math.hypot(line.x2 - line.x1, line.y2 - line.y1),
+      "the line runs the spaced text's length",
+    ).toBeCloseTo(advances + gap, 9);
+    const pts = text.contours.flat().map((p) => ({
+      x: p.x + text.x,
+      y: p.y + text.y,
+    }));
+    const xs = pts.map((p) => p.x);
+    const plain = textToLoops("OK", text.height, text.font)
+      .flatMap((l) => l.pts)
+      .map((p) => p.x);
+    expect(
+      Math.max(...xs) - Math.min(...xs),
+      "one gap wider than the unspaced letters",
+    ).toBeCloseTo(Math.max(...plain) - Math.min(...plain) + gap, 9);
+    const mid = (vs) => (Math.min(...vs) + Math.max(...vs)) / 2;
+    expect(mid(xs)).toBeCloseTo(position[0] - box.w / 2, 9);
+    expect(mid(pts.map((p) => p.y))).toBeCloseTo(position[1] - box.h / 2, 9);
+  }, 60000);
+
+  // Fusion text along a sketch curve (probe version 14 names the curve).
+  // Measured against Fusion's own lettering in two medals' STEP exports and
+  // a bin latch's: above a circle the letters stand outside it, read
+  // clockwise from its leftmost point, and Fit on Path spreads them round the
+  // whole circle; above an arc they stand inside it, read from its start.
+  const pathTextProbe = (path, definition) => ({
+    format: "purplecad-fusion-probe",
+    version: 14,
+    userParameters: [],
+    timeline: [
+      {
+        name: "Rim",
+        entityType: "adsk::fusion::Sketch",
+        entity: {
+          name: "Rim",
+          transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+          curves: [{ token: "path", construction: true, ...path }],
+          constraints: [],
+          dimensions: [],
+          texts: [
+            {
+              type: "adsk::fusion::SketchText",
+              entityToken: "words",
+              text: "OK",
+              fontName: "Helvetiker",
+              height: 0.6,
+              isHorizontalFlip: false,
+              isVerticalFlip: false,
+              definition: { type: definition.type },
+              ...(definition.path && {
+                pathDefinition: {
+                  ...definition,
+                  path: { type: path.type, entityToken: "path" },
+                },
+              }),
+            },
+          ],
+        },
+      },
+    ],
+    bodies: [],
+  });
+  const rimText = async (path, definition) => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(pathTextProbe(path, definition)),
+    );
+    const sketch = useStore.getState().items.find((i) => i.name === "Rim text");
+    const textIdx = sketch?.shapes.findIndex((s) => s.type === "text");
+    const text = sketch?.shapes[textIdx];
+    const glyphs = (text?.contours ?? []).map((c) =>
+      c.map((p) => ({ x: p.x + text.x, y: p.y + text.y })),
+    );
+    return { result, sketch, textIdx, text, glyphs };
+  };
+  const centroid = (pts) => ({
+    x: pts.reduce((a, p) => a + p.x, 0) / pts.length,
+    y: pts.reduce((a, p) => a + p.y, 0) / pts.length,
+  });
+
+  it("lays a Fit on Path text round the outside of a circle, from its leftmost point clockwise", async () => {
+    const r = 3;
+    const { result, sketch, textIdx, text, glyphs } = await rimText(
+      {
+        type: "adsk::fusion::SketchCircle",
+        center: { token: "c", xyz: [0, 0, 0] },
+        radius: r,
+      },
+      {
+        type: "adsk::fusion::FitOnPathTextDefintion",
+        path: true,
+        isAbovePath: true,
+      },
+    );
+    expect(result.notes.join("\n")).toMatch(
+      /text "OK" in Helvetiker, laid along its circle and spread to fill it/,
+    );
+    expect(sketch.shapes[textIdx - 1]).toMatchObject({
+      type: "circle",
+      r,
+      dashed: true,
+    });
     expect(sketch.constraints).toContainEqual({
       type: "textPath",
       shapeIdx: textIdx,
       pathIdx: textIdx - 1,
     });
-    // Ink centred in Fusion's box: the box's middle is half its size back
-    // from the corner, along -x and -y.
-    const pts = text.contours.flat().map((p) => ({
-      x: p.x + text.x,
-      y: p.y + text.y,
-    }));
-    const mid = (vs) => (Math.min(...vs) + Math.max(...vs)) / 2;
-    expect(mid(pts.map((p) => p.x))).toBeCloseTo(position[0] - box.w / 2, 9);
-    expect(mid(pts.map((p) => p.y))).toBeCloseTo(position[1] - box.h / 2, 9);
-    // Upside down: the O comes first along the line, at the larger x.
-    expect(sketch.shapes[textIdx - 1].x2).toBeLessThan(
-      sketch.shapes[textIdx - 1].x1,
+    expect(text.path.align).toBe("fit");
+    // Every letter outside the circle.
+    for (const g of glyphs) {
+      const c = centroid(g);
+      expect(Math.hypot(c.x, c.y), "a letter's distance out").toBeGreaterThan(
+        r,
+      );
+    }
+    // The O (its outline is the first contour) just past the leftmost point
+    // going clockwise, over the top; the K half the circle on, at the right.
+    const angle = (g) => {
+      const c = centroid(g);
+      return (Math.atan2(c.y, c.x) * 180) / Math.PI;
+    };
+    const o = angle(glyphs[0]);
+    const k = angle(glyphs.at(-1));
+    expect(o, "the O's angle").toBeGreaterThan(90);
+    expect(o, "the O's angle").toBeLessThan(180);
+    expect(k, "the K's angle").toBeLessThan(0);
+    expect(k, "the K's angle").toBeGreaterThan(-90);
+    // Sized as Fusion's newer texts are: a capital H as tall as its height.
+    const h = textToLoops("H", text.height, text.font).flatMap((l) =>
+      l.pts.map((p) => p.y),
     );
-    // Every letter extruded 2 mm, counters open.
-    const regions = textRegions(sketch, textIdx);
-    expect(regions).toHaveLength(2);
-    const area = regions.reduce(
-      (a, r) =>
-        a + polyArea(r.polygon) - r.holes.reduce((h, p) => h + polyArea(p), 0),
+    expect(Math.max(...h) - Math.min(...h)).toBeCloseTo(0.6, 9);
+  }, 60000);
+
+  it("centres a text along an arc, its letters standing inside it", async () => {
+    // A smile under the centre: from -120 to -60 degrees.
+    const r = 3;
+    const at = (deg) => [
+      r * Math.cos((deg * Math.PI) / 180),
+      r * Math.sin((deg * Math.PI) / 180),
       0,
+    ];
+    const { result, glyphs } = await rimText(
+      {
+        type: "adsk::fusion::SketchArc",
+        center: { token: "c", xyz: [0, 0, 0] },
+        start: { token: "s", xyz: at(-120) },
+        end: { token: "e", xyz: at(-60) },
+        mid: at(-90),
+        radius: r,
+      },
+      {
+        type: "adsk::fusion::AlongPathTextDefinition",
+        path: true,
+        isAbovePath: true,
+        horizontalAlignment: 1,
+        characterSpacing: 0,
+      },
     );
-    const body = useStore
-      .getState()
-      .items.find((i) => i.name === "Letters" && i.visible !== false);
-    const expected = area * 100 * 2;
-    const { volume } = measure(body);
-    expect(
-      Math.abs(volume - expected) / expected,
-      `${volume} mm3, expected ${expected}`,
-    ).toBeLessThan(0.01);
     expect(result.notes.join("\n")).toMatch(
-      /text "OK" in Helvetiker, centred in Fusion's 20\.00 x 7\.00 mm box/,
+      /text "OK" in Helvetiker, laid along its arc$/m,
+    );
+    const pts = glyphs.flat();
+    for (const g of glyphs) {
+      const c = centroid(g);
+      expect(Math.hypot(c.x, c.y), "a letter's distance out").toBeLessThan(r);
+    }
+    // Read left to right, upright: the O to the left of the K.
+    expect(centroid(glyphs[0]).x).toBeLessThan(centroid(glyphs.at(-1)).x);
+    const xs = pts.map((p) => p.x);
+    const mid = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const width = Math.max(...xs) - Math.min(...xs);
+    expect(Math.abs(mid), `ink centred on x = 0 (width ${width})`).toBeLessThan(
+      0.1 * width,
     );
   }, 60000);
 
-  it("leaves out text in a font that isn't installed, and the extrude of it", async () => {
+  // No sample dump has a text below its curve; below is taken to hang the
+  // same letters from the curve's other side, reading the same way.
+  it("hangs a spaced text below an arc, outside it", async () => {
+    const r = 3;
+    const at = (deg) => [
+      r * Math.cos((deg * Math.PI) / 180),
+      r * Math.sin((deg * Math.PI) / 180),
+      0,
+    ];
+    const { result, text, glyphs } = await rimText(
+      {
+        type: "adsk::fusion::SketchArc",
+        center: { token: "c", xyz: [0, 0, 0] },
+        start: { token: "s", xyz: at(-120) },
+        end: { token: "e", xyz: at(-60) },
+        mid: at(-90),
+        radius: r,
+      },
+      {
+        type: "adsk::fusion::AlongPathTextDefinition",
+        path: true,
+        isAbovePath: false,
+        horizontalAlignment: 0,
+        characterSpacing: 30,
+      },
+    );
+    expect(result.notes.join("\n")).toMatch(
+      /text "OK" in Helvetiker, laid below its arc$/m,
+    );
+    expect(text.path).toMatchObject({ below: true, spacing: 30 });
+    for (const g of glyphs) {
+      const c = centroid(g);
+      expect(Math.hypot(c.x, c.y), "a letter's distance out").toBeGreaterThan(
+        r,
+      );
+    }
+    // Still read left to right along the arc: the O before the K.
+    expect(centroid(glyphs[0]).x).toBeLessThan(centroid(glyphs.at(-1)).x);
+  }, 60000);
+
+  it("leaves out a text along a curve the dump doesn't name", async () => {
+    const { result, sketch } = await rimText(
+      {
+        type: "adsk::fusion::SketchCircle",
+        center: { token: "c", xyz: [0, 0, 0] },
+        radius: 3,
+      },
+      { type: "adsk::fusion::FitOnPathTextDefintion" },
+    );
+    expect(sketch).toBeUndefined();
+    expect(result.notes.join("\n")).toMatch(
+      /text "OK" left out, because the dump doesn't say which curve it follows/,
+    );
+  }, 60000);
+
+  // A later step on the body the text would have made has nothing to work
+  // on, so it is left out too and says why, rather than throwing.
+  it("leaves out text in a font that isn't installed, the extrude of it, and steps on its body", async () => {
     useStore.getState().newDocument();
     const { probe } = textProbe("No Such Font");
+    const boss = probe.timeline[1].entity;
+    probe.timeline.push({
+      name: "Grow",
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        ...boss,
+        operation: 0,
+        bodies: {
+          items: [{ type: "adsk::fusion::BRepBody", name: "Letters" }],
+        },
+      },
+    });
     const result = await executeFusionPlan(planFromProbe(probe));
     expect(result.ok, result.notes.join("\n")).toBe(true);
     expect(result.notes).toContain(
@@ -913,7 +2169,34 @@ describe("executeFusionPlan", () => {
     expect(result.notes).toContain(
       "Raised: not built, because its text wasn't placed",
     );
+    expect(result.notes).toContain(
+      "Grow: not built, because Letters failed at Raised",
+    );
     expect(result.built.map((b) => b.step)).not.toContain("Raised");
+  }, 60000);
+
+  // A text that can't be placed costs the extrude its letters, not the body
+  // its other profiles make: here the disc.
+  it("builds an extrude of profiles and text without the text it couldn't place", async () => {
+    useStore.getState().newDocument();
+    const { probe } = textProbe("No Such Font");
+    const [, boss, raised] = probe.timeline;
+    raised.entity.profile.items.push(boss.entity.profile.items[0]);
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.notes).toContain(
+      "Raised: built without the text that couldn't be placed",
+    );
+    expect(result.built.map((b) => b.step)).toContain("Raised");
+    const letters = useStore
+      .getState()
+      .items.find((i) => i.name === "Letters" && i.visible !== false);
+    const { volume } = measureRebuilt(letters);
+    const disc = Math.PI * 12 * 12 * 2;
+    expect(
+      Math.abs(volume - disc) / disc,
+      `${volume} mm3, a 12 mm disc 2 mm thick is ${disc}`,
+    ).toBeLessThan(0.01);
   }, 60000);
 
   // A Fusion chamfer by a face bevels all of that face's edges by its one
@@ -2157,6 +3440,73 @@ describe("executeFusionPlan", () => {
     );
   }, 60000);
 
+  // The same fillet on a face 0.375 mm above the wall's top: the top of an
+  // emboss the import never built, as on a tape dispenser's halves.  It used
+  // to round the nearest face's rim, the wall top's, and say nothing.
+  it("fails a fillet on a face the import never built, and leaves the body alone", async () => {
+    useStore.getState().newDocument();
+    const probe = ringsProbe();
+    const sketch = probe.timeline[0].entity;
+    sketch.name = probe.timeline[0].name = "Outline";
+    sketch.curves = [0.7, 0.9].map((r) => ({
+      type: "adsk::fusion::SketchCircle",
+      token: `c${r}`,
+      construction: false,
+      center: { token: "p0,0", xyz: [0, 0, 0] },
+      radius: r,
+    }));
+    const extrude = probe.timeline[1].entity;
+    extrude.extentOne.distance = { expression: "10 mm", value: 1 };
+    extrude.profile.items = [
+      {
+        type: "adsk::fusion::Profile",
+        sketch: "Outline",
+        area: Math.PI * (0.81 - 0.49),
+        centroid: [0, 0, 0],
+      },
+    ];
+    extrude.bodies.items = [{ type: "adsk::fusion::BRepBody", name: "Wall" }];
+    probe.timeline[2] = {
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Wall" }] },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+              radius: { expression: "0.4 mm", value: 0.04 },
+              edges: {
+                items: [
+                  {
+                    type: "adsk::fusion::BRepFace",
+                    point: [0.8, 0, 1.0375],
+                    normal: [0, 0, 1],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    };
+    probe.bodies = [];
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.failed, result.notes.join("\n")).toEqual(["Fillet1"]);
+    const items = useStore.getState().items;
+    const wall = items.find((i) => i.name === "Wall" && i.visible !== false);
+    const mm3 =
+      occAddon.shapeVolume(
+        buildItemShapeLocal(wall, items, activePrecision()),
+      ) * 1000;
+    const want = Math.PI * (0.81 - 0.49) * 1000;
+    expect(Math.abs(mm3 - want), `${mm3} mm3 against ${want}`).toBeLessThan(
+      0.001,
+    );
+  }, 60000);
+
   // One extrude makes a disc and the ring round it as two bodies, and a later
   // join makes the disc taller -- the shape of the medal's spindle and ring.
   // Fusion doesn't say which prism is which body.  Both prisms are centred
@@ -2183,7 +3533,7 @@ describe("executeFusionPlan", () => {
   // The designs this was built for sit in fusion-exports/, which is ignored:
   // they are the owner's own models.  Where one is present, its rebuild is
   // checked against the volume and bounding box Fusion measured.
-  const stand = "fusion-exports/Box Set Vertical Stand v4-probe.json";
+  const stand = sampleDump("Box Set Vertical Stand v4-probe.json");
   it.skipIf(!fs.existsSync(stand))(
     "rebuilds the box set stand within 0.1% of Fusion's volume",
     async () => {
@@ -2221,7 +3571,7 @@ describe("executeFusionPlan", () => {
   // across every copy; before patterns were imported only the segment came
   // across.  Measured against what Fusion reported for its one
   // body, read from the dump.
-  const cookie = "fusion-exports/Cookie Cutter v4-probe.json";
+  const cookie = sampleDump("Cookie Cutter v4-probe.json");
   it.skipIf(!fs.existsSync(cookie))(
     "rebuilds the cookie cutter's pattern to Fusion's volume",
     async () => {
@@ -2267,7 +3617,7 @@ describe("executeFusionPlan", () => {
   // edge of a periodic face spanning more than a full turn; the fillet now
   // retries on a copy with its closed faces split.  Every step the importer
   // supports builds, to the end (the lettering needs a version 5 dump).
-  const medal = "fusion-exports/Batchelor Commodore Medal v5-probe.json";
+  const medal = sampleDump("Batchelor Commodore Medal v5-probe.json");
   it.skipIf(!fs.existsSync(medal))(
     "rebuilds the medal through all of its fillets",
     async () => {
@@ -2454,5 +3804,439 @@ describe("bevel chains", () => {
     const got = await partialBevel(step, subGeo, run);
     expect(got.picked.edges.map((e) => e.k)).toEqual([0, 4, 5]);
     expect(got.left).toEqual([1, 2, 3]);
+  });
+});
+
+// A body and a sketch of rectangles embossed onto one of its faces, in the
+// probe's shape.  `rects` are [x0, y0, x1, y1] in the sketch's own frame
+// (cm); `transform` places the sketch.
+function embossProbe({
+  body,
+  transform,
+  rects,
+  face,
+  faces = [face],
+  depth = 0.1,
+  moved,
+}) {
+  const rectLines = ([x0, y0, x1, y1]) => [
+    line(`${x0},${y0}`, `${x1},${y0}`),
+    line(`${x1},${y0}`, `${x1},${y1}`),
+    line(`${x1},${y1}`, `${x0},${y1}`),
+    line(`${x0},${y1}`, `${x0},${y0}`),
+  ];
+  const probe = body();
+  probe.version = 16;
+  probe.timeline.push(
+    {
+      name: "Marks",
+      entityType: "adsk::fusion::Sketch",
+      entity: {
+        name: "Marks",
+        transform,
+        curves: rects.flatMap(rectLines),
+        constraints: [],
+        dimensions: [],
+      },
+    },
+    {
+      name: "Emboss1",
+      entityType: "adsk::fusion::EmbossFeature",
+      entity: {
+        name: "Emboss1",
+        bodies: {
+          items: [{ type: "adsk::fusion::BRepBody", name: "Plate" }],
+        },
+        depth: { expression: `${depth * 10} mm`, value: depth },
+        horizontalDistance: { value: moved ?? 0 },
+        verticalDistance: { value: 0 },
+        rotationAngle: { value: 0 },
+        profiles: rects.map(([x0, y0, x1, y1]) => ({
+          type: "adsk::fusion::Profile",
+          sketch: "Marks",
+          area: (x1 - x0) * (y1 - y0),
+          centroid: [(x0 + x1) / 2, (y0 + y1) / 2, 0],
+          loops: 1,
+        })),
+      },
+      inputs: {
+        inputFaces: faces.map((f) => ({
+          type: "adsk::fusion::BRepFace",
+          ...f,
+        })),
+      },
+    },
+  );
+  return probe;
+}
+
+// The tops of the reliefs: every point of the body's mesh further out than
+// `out` says, in mm in the user's frame.
+function reliefTops(out) {
+  const plate = useStore
+    .getState()
+    .items.find(
+      (i) => i.name === "Plate" && i.type !== "sketch" && i.visible !== false,
+    );
+  const tops = [];
+  const { volume } = measure(plate, (p) => {
+    if (out(p)) tops.push(p);
+    return p;
+  });
+  return { volume, tops };
+}
+
+describe("a Fusion emboss", () => {
+  // A 20 x 20 x 5 mm plate, its top at z = 5 mm.
+  const square = () =>
+    plateProbe(
+      [
+        line("0,0", "2,0"),
+        line("2,0", "2,2"),
+        line("2,2", "0,2"),
+        line("0,2", "0,0"),
+      ],
+      4,
+      [1, 1, 0],
+    );
+
+  it("raises its profiles where they project onto a flat face, from a sketch facing into the body", async () => {
+    // The sketch lies on the plate's bottom facing down, its y axis turned
+    // over: drawn from below, a profile seen on the top is mirrored, and an
+    // emboss that took the sketch's frame as the face's would put the two
+    // rectangles in each other's places.
+    const plan = planFromProbe(
+      embossProbe({
+        body: square,
+        transform: [1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1],
+        rects: [
+          [0.2, -0.4, 0.6, -0.2],
+          [1.0, -1.6, 1.8, -1.2],
+        ],
+        face: { surface: "Plane", point: [1, 1, 0.5], normal: [0, 0, 1] },
+      }),
+    );
+    expect(plan.steps.map((s) => s.kind)).toEqual([
+      "sketch",
+      "extrude",
+      "sketch",
+      "emboss",
+    ]);
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const { volume, tops } = reliefTops((p) => p[2] > 5.5);
+    // 8 and 32 mm2 raised 1 mm.
+    expect(volume).toBeCloseTo(2040, 1);
+    const inRect = ([x0, y0, x1, y1]) =>
+      tops.filter(
+        (p) =>
+          p[0] > x0 - 1e-3 &&
+          p[0] < x1 + 1e-3 &&
+          p[1] > y0 - 1e-3 &&
+          p[1] < y1 + 1e-3,
+      );
+    const a = inRect([2, 2, 6, 4]);
+    const b = inRect([10, 12, 18, 16]);
+    expect(
+      a.length + b.length,
+      `relief tops outside the two rectangles: ${JSON.stringify(tops.filter((p) => !a.includes(p) && !b.includes(p)).slice(0, 4))}`,
+    ).toBe(tops.length);
+    const span = (pts, k) => [
+      Math.min(...pts.map((p) => p[k])),
+      Math.max(...pts.map((p) => p[k])),
+    ];
+    expect([...span(a, 0), ...span(a, 1)].map((v) => +v.toFixed(3))).toEqual([
+      2, 6, 2, 4,
+    ]);
+    expect([...span(b, 0), ...span(b, 1)].map((v) => +v.toFixed(3))).toEqual([
+      10, 18, 12, 16,
+    ]);
+  });
+
+  it("wraps its profiles round a cylinder, keeping their distance apart along it", async () => {
+    // A drum of radius 10 mm, 10 mm tall, and two 2 x 2 mm squares 6 mm
+    // apart on a plane 5 mm off its side.  Wrapped, their centres are
+    // 6 / 10 rad apart round the drum (34.38 degrees); projected straight
+    // across onto it they would be 36.87 degrees apart.
+    const drum = () => {
+      const probe = plateProbe(
+        [
+          {
+            type: "adsk::fusion::SketchCircle",
+            token: "c1",
+            construction: false,
+            center: { token: "p0", xyz: [0, 0, 0] },
+            radius: 1,
+          },
+        ],
+        Math.PI,
+        [0, 0, 0],
+      );
+      probe.timeline[1].entity.extentOne.distance = {
+        expression: "10 mm",
+        value: 1,
+      };
+      return probe;
+    };
+    const plan = planFromProbe(
+      embossProbe({
+        body: drum,
+        transform: [1, 0, 0, 0, 0, 0, -1, -1.5, 0, 1, 0, 0, 0, 0, 0, 1],
+        rects: [
+          [-0.1, 0.4, 0.1, 0.6],
+          [0.5, 0.4, 0.7, 0.6],
+        ],
+        face: { surface: "Cylinder", point: [0, -1, 0.5], normal: [0, -1, 0] },
+        depth: 0.05,
+      }),
+    );
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const { tops } = reliefTops((p) => Math.hypot(p[0], p[1]) > 10.25);
+    const deg = (p) => (Math.atan2(p[1], p[0]) * 180) / Math.PI;
+    const angles = tops.map(deg);
+    const mid = (lo, hi) => {
+      const a = angles.filter((x) => x > lo && x < hi);
+      return (Math.min(...a) + Math.max(...a)) / 2;
+    };
+    // Split either side of where the squares' middle projects: x = 3 mm.
+    const split = deg([3, -Math.sqrt(100 - 9)]);
+    const a = mid(-180, split);
+    const b = mid(split, 0);
+    expect(
+      b - a,
+      `centres at ${a.toFixed(2)} and ${b.toFixed(2)} degrees`,
+    ).toBeCloseTo(34.38, 0);
+    expect(a, "the first square's centre").toBeCloseTo(split - 17.19, 0);
+  });
+
+  it("wraps on past the faces it was given, round the wall beside them", async () => {
+    // A drum of radius 10 mm with flats 8 mm either side of its axis, and
+    // three 2 mm squares 10 mm apart facing the lower flat.  Fusion is given
+    // that flat and the curve to its right, and wraps the left square onto
+    // the curve on the left all the same: 4 mm round it from the flat's
+    // end, 0.4 rad (22.92 degrees).  Stopped at the faces it was given, the
+    // square was crushed flat onto the corner.  A boss on top makes the drum
+    // a combined body, whose wall has no one sketch outline to wrap round.
+    const arc = (a, b) => ({
+      type: "adsk::fusion::SketchArc",
+      token: `a${a}-${b}`,
+      construction: false,
+      center: { token: "o", xyz: [0, 0, 0] },
+      start: { token: `p${a}`, xyz: [...a.split(",").map(Number), 0] },
+      end: { token: `p${b}`, xyz: [...b.split(",").map(Number), 0] },
+      radius: 1,
+    });
+    const drum = () => {
+      const probe = plateProbe(
+        [
+          line("-0.6,-0.8", "0.6,-0.8"),
+          arc("0.6,-0.8", "0.6,0.8"),
+          line("0.6,0.8", "-0.6,0.8"),
+          arc("-0.6,0.8", "-0.6,-0.8"),
+        ],
+        Math.PI - 2 * (Math.acos(0.8) - 0.48),
+        [0, 0, 0],
+      );
+      const extrude = probe.timeline[1].entity;
+      extrude.extentOne.distance = { expression: "10 mm", value: 1 };
+      probe.timeline.push(
+        {
+          name: "Top",
+          entityType: "adsk::fusion::Sketch",
+          entity: {
+            name: "Top",
+            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1],
+            curves: [
+              line("-0.2,-0.2", "0.2,-0.2"),
+              line("0.2,-0.2", "0.2,0.2"),
+              line("0.2,0.2", "-0.2,0.2"),
+              line("-0.2,0.2", "-0.2,-0.2"),
+            ],
+            constraints: [],
+            dimensions: [],
+          },
+        },
+        {
+          name: "Boss",
+          entityType: "adsk::fusion::ExtrudeFeature",
+          entity: {
+            ...extrude,
+            operation: 0,
+            extentOne: {
+              ...extrude.extentOne,
+              distance: { expression: "2 mm", value: 0.2 },
+            },
+            profile: {
+              items: [
+                {
+                  type: "adsk::fusion::Profile",
+                  sketch: "Top",
+                  area: 0.16,
+                  centroid: [0, 0, 0],
+                },
+              ],
+            },
+          },
+        },
+      );
+      return probe;
+    };
+    const plan = planFromProbe(
+      embossProbe({
+        body: drum,
+        transform: [1, 0, 0, 0, 0, 0, -1, -1.5, 0, 1, 0, 0, 0, 0, 0, 1],
+        rects: [
+          [-1.1, 0.4, -0.9, 0.6],
+          [-0.1, 0.4, 0.1, 0.6],
+          [0.9, 0.4, 1.1, 0.6],
+        ],
+        faces: [
+          { surface: "Plane", point: [0, -0.8, 0.5], normal: [0, -1, 0] },
+          {
+            surface: "Cylinder",
+            point: [Math.sqrt(0.75), -0.5, 0.5],
+            normal: [Math.sqrt(0.75), -0.5, 0],
+          },
+        ],
+        depth: 0.05,
+      }),
+    );
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const { tops } = reliefTops(
+      (p) => Math.hypot(p[0], p[1]) > 10.25 || p[1] < -8.25,
+    );
+    const deg = (p) => (Math.atan2(p[1], p[0]) * 180) / Math.PI;
+    const centre = (pts) => {
+      const a = pts.map(deg);
+      return (Math.min(...a) + Math.max(...a)) / 2;
+    };
+    const left = tops.filter((p) => p[0] < -6);
+    const flat = tops.filter((p) => Math.abs(p[0]) < 6);
+    const right = tops.filter((p) => p[0] > 6);
+    expect(centre(left), "the left square's centre, in degrees").toBeCloseTo(
+      deg([-6, -8]) - 22.92,
+      1,
+    );
+    expect(centre(right), "the right square's centre").toBeCloseTo(
+      deg([6, -8]) + 22.92,
+      1,
+    );
+    // The middle one stands square on the flat, 0.5 mm proud of it.
+    const xs = flat.map((p) => p[0]);
+    expect(
+      [Math.min(...xs), Math.max(...xs), ...flat.map((p) => p[1])].map(
+        (v) => +v.toFixed(3),
+      ),
+    ).toEqual([-1, 1, ...flat.map(() => -8.5)]);
+  });
+
+  it("leaves out an emboss of a text it couldn't place, and goes on with the body", async () => {
+    // The emboss of a text whose font isn't here is left out, as an
+    // extrude of nothing but that text is.  Failing it stopped the body: a
+    // chamfer jig whose "120" has no font lost its eleven later steps.
+    const text = {
+      type: "adsk::fusion::SketchText",
+      entityToken: "words",
+      text: "OK",
+      fontName: "No Such Font",
+      height: 0.3,
+      angle: 0,
+      position: { array: [0.5, 0.8, 0] },
+      isHorizontalFlip: false,
+      isVerticalFlip: false,
+    };
+    const probe = square();
+    probe.version = 16;
+    const box = {
+      minPoint: { array: [0.5, 0.8, 0] },
+      maxPoint: { array: [1.3, 1.1, 0] },
+    };
+    probe.timeline.push(
+      {
+        name: "Words",
+        entityType: "adsk::fusion::Sketch",
+        entity: {
+          name: "Words",
+          transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.5, 0, 0, 0, 1],
+          curves: [],
+          constraints: [],
+          dimensions: [],
+          texts: [
+            { ...text, boundingBox: { type: "adsk::core::BoundingBox3D" } },
+          ],
+        },
+      },
+      {
+        name: "Emboss1",
+        entityType: "adsk::fusion::EmbossFeature",
+        entity: {
+          name: "Emboss1",
+          bodies: {
+            items: [{ type: "adsk::fusion::BRepBody", name: "Plate" }],
+          },
+          depth: { expression: "1 mm", value: 0.1 },
+          horizontalDistance: { value: 0 },
+          verticalDistance: { value: 0 },
+          rotationAngle: { value: 0 },
+          profiles: [{ ...text, boundingBox: box }],
+        },
+        inputs: {
+          inputFaces: [
+            {
+              type: "adsk::fusion::BRepFace",
+              surface: "Plane",
+              point: [1, 1, 0.5],
+              normal: [0, 0, 1],
+            },
+          ],
+        },
+      },
+      {
+        name: "Grow",
+        entityType: "adsk::fusion::ExtrudeFeature",
+        entity: { ...probe.timeline[1].entity, operation: 0 },
+      },
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.map((s) => s.kind)).toContain("emboss");
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(plan);
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    expect(result.notes).toContain(
+      "Emboss1: not built, because its text wasn't placed",
+    );
+    expect(result.built.map((b) => b.step)).toContain("Grow");
+  });
+
+  it("leaves out an emboss Fusion's manipulator moved, and one an older probe wrote", () => {
+    const moved = planFromProbe(
+      embossProbe({
+        body: square,
+        transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.6, 0, 0, 0, 1],
+        rects: [[0.2, 0.2, 0.6, 0.4]],
+        face: { surface: "Plane", point: [1, 1, 0.5], normal: [0, 0, 1] },
+        moved: 0.3,
+      }),
+    );
+    expect(moved.steps.map((s) => s.kind)).not.toContain("emboss");
+    expect(moved.report.join("\n")).toMatch(
+      /Emboss1: not imported yet, because it moves its profiles along the faces \(horizontalDistance\)/,
+    );
+    const probe = embossProbe({
+      body: square,
+      transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.6, 0, 0, 0, 1],
+      rects: [[0.2, 0.2, 0.6, 0.4]],
+      face: { surface: "Plane", point: [1, 1, 0.5], normal: [0, 0, 1] },
+    });
+    delete probe.timeline.at(-1).entity.profiles;
+    const old = planFromProbe(probe);
+    expect(old.report.join("\n")).toMatch(
+      /Emboss1: not imported yet, because the dump doesn't say which profiles it embosses/,
+    );
   });
 });

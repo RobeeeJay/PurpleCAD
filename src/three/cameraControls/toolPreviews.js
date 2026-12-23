@@ -525,7 +525,12 @@ export function createToolPreviews({
     controls.clearTextPreview();
     const ctx = activeSketchForProject();
     if (!ctx || !draft) return;
-    const shape = draftTextShape(draft, ctx.sketch?.shapes || []);
+    const shape = draftTextShape(
+      draft,
+      ctx.sketch?.shapes || [],
+      0,
+      ctx.sketch?.constraints || [],
+    );
     if (!shape) return;
     const { sketchMesh } = ctx;
     const toW = (lx, ly) =>

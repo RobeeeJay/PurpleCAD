@@ -448,8 +448,29 @@ export function extractDevelopableProfile(positions, normals) {
       adj[a].add(c);
     }
   }
-  // A clean single curve has max degree 2; branching → not a simple curve.
-  if (cols.some((_, i) => adj[i].size > 2)) return null;
+  // The wall's axial extent (min/max along A) — its centre is where the relief
+  // is centred vertically, so the text sits mid-face instead of at the click
+  // height (and stays centred when the wall is resized).
+  let aMin = Infinity,
+    aMax = -Infinity;
+  for (let i = 0; i < positions.length; i += 3) {
+    const a =
+      positions[i] * A.x + positions[i + 1] * A.y + positions[i + 2] * A.z;
+    if (a < aMin) aMin = a;
+    if (a > aMax) aMax = a;
+  }
+  const frame = {
+    axis: [A.x, A.y, A.z],
+    e1: [e1.x, e1.y, e1.z],
+    e2: [e2.x, e2.y, e2.z],
+    aMin,
+    aMax,
+  };
+  // A clean single curve has max degree 2.  A flat face's triangles join
+  // columns that aren't next to each other on the curve (a fan from one
+  // corner), so the columns branch: cut the set across instead.
+  if (cols.some((_, i) => adj[i].size > 2))
+    return slicedProfile(positions, normals, A, e1, e2, frame);
   let start = cols.findIndex((_, i) => adj[i].size === 1); // open-curve endpoint
   if (start < 0) start = 0; // closed
   const order = [start];
@@ -464,15 +485,10 @@ export function extractDevelopableProfile(positions, normals) {
     prev = cur;
     cur = next;
   }
-  if (order.length < cols.length * 0.8) return null; // couldn't trace one curve
+  if (order.length < cols.length * 0.8)
+    return slicedProfile(positions, normals, A, e1, e2, frame);
 
   const curve = order.map((id) => ({ u: cols[id].u, v: cols[id].v }));
-  const arc = [0];
-  for (let i = 1; i < curve.length; i++)
-    arc.push(
-      arc[i - 1] +
-        Math.hypot(curve[i].u - curve[i - 1].u, curve[i].v - curve[i - 1].v),
-    );
   // Outward normal per curve point = the LOCAL face normals at that column
   // (projected to u,v).  Using the local (not a global average) normal is what
   // makes an S-curve work: the outward direction rotates — even flips relative to
@@ -506,28 +522,190 @@ export function extractDevelopableProfile(positions, normals) {
     return { u: nu / l, v: nv / l };
   });
 
-  // The wall's axial extent (min/max along A) — its centre is where the relief
-  // is centred vertically, so the text sits mid-face instead of at the click
-  // height (and stays centred when the wall is resized).
-  let aMin = Infinity,
-    aMax = -Infinity;
-  for (let i = 0; i < positions.length; i += 3) {
-    const a =
-      positions[i] * A.x + positions[i + 1] * A.y + positions[i + 2] * A.z;
-    if (a < aMin) aMin = a;
-    if (a > aMax) aMax = a;
-  }
+  return { ...frame, ...splitCreases(curve, norms) };
+}
 
-  return {
-    axis: [A.x, A.y, A.z],
-    e1: [e1.x, e1.y, e1.z],
-    e2: [e2.x, e2.y, e2.z],
-    curve,
-    arc,
-    norms,
-    aMin,
-    aMax,
+// Where the curve turns sharply (a flat beside a curve), the point twice,
+// once with each side's normal, so a relief on a flat stands square to it
+// rather than leaning towards its corners.  Sharply is past 20 degrees: the
+// mesher turns a smooth wall by up to 0.3 rad between facets.  A curve that
+// ends where it starts is closed, and its ends are a crease like any other.
+// One that ends a step short of its start is closed too, as the wrap reads
+// it (embossGeometry.js), and where that seam is a crease it is given its
+// first point again to end on.  `smooth(i)` says a point lies inside one
+// curve, however coarsely sampled.
+export function splitCreases(curve, norms, smooth = () => false) {
+  const sharp = Math.cos((20 * Math.PI) / 180);
+  const side = (a, b, n) => {
+    let [u, v] = [-(b.v - a.v), b.u - a.u];
+    const l = Math.hypot(u, v);
+    if (l < 1e-12) return null;
+    [u, v] = [u / l, v / l];
+    return u * n.u + v * n.v < 0 ? { u: -u, v: -v } : { u, v };
   };
+  const dist = (a, b) => Math.hypot(a.u - b.u, a.v - b.v);
+  let L = curve.length - 1;
+  let length = 0;
+  for (let i = 1; i <= L; i++) length += dist(curve[i - 1], curve[i]);
+  let closed = L > 1 && dist(curve[0], curve[L]) < 1e-12;
+  if (!closed && L > 1 && dist(curve[0], curve[L]) < (3 * length) / L) {
+    const prev = side(curve[L], curve[0], norms[0]);
+    const next = side(curve[0], curve[1], norms[0]);
+    if (prev && next && prev.u * next.u + prev.v * next.v < sharp) {
+      [curve, norms] = [
+        [...curve, curve[0]],
+        [...norms, norms[0]],
+      ];
+      [L, closed] = [L + 1, true];
+    }
+  }
+  const outCurve = [];
+  const outNorms = [];
+  curve.forEach((q, i) => {
+    const n = norms[i];
+    const before = i > 0 ? curve[i - 1] : closed && curve[L - 1];
+    const after = i < L ? curve[i + 1] : closed && curve[1];
+    const prev = before && side(before, q, n);
+    const next = after && side(q, after, n);
+    const crease =
+      prev && next && !smooth(i) && prev.u * next.u + prev.v * next.v < sharp;
+    if (!crease) {
+      outCurve.push(q);
+      outNorms.push(n);
+    } else if (closed && (i === 0 || i === L)) {
+      outCurve.push(q);
+      outNorms.push(i === 0 ? next : prev);
+    } else {
+      outCurve.push(q, q);
+      outNorms.push(prev, next);
+    }
+  });
+  const arc = [0];
+  for (let i = 1; i < outCurve.length; i++)
+    arc.push(
+      arc[i - 1] +
+        Math.hypot(
+          outCurve[i].u - outCurve[i - 1].u,
+          outCurve[i].v - outCurve[i - 1].v,
+        ),
+    );
+  return { curve: outCurve, arc, norms: outNorms };
+}
+
+// The same curve by cutting the set across its axis: every triangle the cut
+// plane crosses gives a piece of the cross-section, with its normal, and the
+// pieces chain end to end into the curve.  Tried at mid-height first, and
+// at other heights where a face (a notch, a shorter panel) doesn't reach it.
+// Null unless the pieces make one curve, open or closed.  A closed curve
+// ends where it starts.
+function slicedProfile(positions, normals, A, e1, e2, frame) {
+  const span = frame.aMax - frame.aMin;
+  if (!(span > 1e-9)) return null;
+  const P = (i) =>
+    new THREE.Vector3(positions[i], positions[i + 1], positions[i + 2]);
+  const before = (p, q) =>
+    p.x !== q.x ? p.x < q.x : p.y !== q.y ? p.y < q.y : p.z < q.z;
+  const key = (q) => `${q.u.toFixed(6)},${q.v.toFixed(6)}`;
+  for (const f of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+    const m = frame.aMin + f * span;
+    const nodes = new Map();
+    for (let t = 0; t < normals.length; t++) {
+      const vs = [0, 1, 2].map((j) => P(9 * t + 3 * j));
+      const hs = vs.map((v) => v.dot(A) - m);
+      const cut = [];
+      for (const [i, j] of [
+        [0, 1],
+        [1, 2],
+        [2, 0],
+      ]) {
+        // Each edge's point worked out from its ends in one order, so the
+        // two triangles on it agree to the bit.
+        const [a, b, ha, hb] = before(vs[i], vs[j])
+          ? [vs[i], vs[j], hs[i], hs[j]]
+          : [vs[j], vs[i], hs[j], hs[i]];
+        if (ha === 0 && hb === 0) continue;
+        if (ha < 0 === hb < 0 && ha !== 0 && hb !== 0) continue;
+        const p = a.clone().lerp(b, ha / (ha - hb || 1));
+        const d = b.clone().sub(a);
+        // On the wall's own surface: a vertex, or a point of an edge up the
+        // wall.  An edge across a facet crosses on the facet's chord.
+        const exact =
+          ha === 0 ||
+          hb === 0 ||
+          Math.hypot(d.dot(e1), d.dot(e2)) < 1e-9 * (1 + d.length());
+        cut.push({ u: p.dot(e1), v: p.dot(e2), exact });
+      }
+      const ends = [...new Map(cut.map((q) => [key(q), q]))];
+      if (ends.length !== 2) continue;
+      const n = {
+        u: normals[t][0] * e1.x + normals[t][1] * e1.y + normals[t][2] * e1.z,
+        v: normals[t][0] * e2.x + normals[t][1] * e2.y + normals[t][2] * e2.z,
+      };
+      for (const [k, q] of ends) {
+        if (!nodes.has(k)) nodes.set(k, { ...q, links: new Map() });
+        else if (q.exact) nodes.get(k).exact = true;
+      }
+      nodes.get(ends[0][0]).links.set(ends[1][0], n);
+      nodes.get(ends[1][0]).links.set(ends[0][0], n);
+    }
+    if (nodes.size < 3 || [...nodes.values()].some((n) => n.links.size > 2))
+      continue;
+    const all = [...nodes.keys()];
+    const start = all.find((k) => nodes.get(k).links.size === 1) ?? all[0];
+    const order = [start];
+    const seen = new Set(order);
+    for (let cur = start; ;) {
+      const next = [...nodes.get(cur).links.keys()].find((k) => !seen.has(k));
+      if (next == null) break;
+      order.push(next);
+      seen.add(next);
+      cur = next;
+    }
+    if (order.length !== nodes.size) continue;
+    const exact = (k) => nodes.get(k).exact;
+    if (nodes.get(start).links.size === 2) {
+      const first = order.findIndex(exact);
+      if (first > 0) order.push(...order.splice(0, first));
+      order.push(order[0]);
+    }
+    const unit = ({ u, v }) => {
+      const l = Math.hypot(u, v) || 1;
+      return { u: u / l, v: v / l };
+    };
+    const curve = order.map((k) => ({ u: nodes.get(k).u, v: nodes.get(k).v }));
+    // A closed cut's first point is its last too, with both sides; given one
+    // each, they differed by a facet's turn and read as a crease.
+    const last = order.length - 1;
+    const round = last > 1 && order[0] === order[last];
+    const norms = order.map((k, i) => {
+      const { links } = nodes.get(k);
+      const ends = round && (i === 0 || i === last);
+      const sides = (
+        ends ? [order[last - 1], order[1]] : [order[i - 1], order[i + 1]]
+      )
+        .filter((o) => o != null)
+        .map((o) => unit(links.get(o)));
+      return unit({
+        u: sides.reduce((t, n) => t + n.u, 0),
+        v: sides.reduce((t, n) => t + n.v, 0),
+      });
+    });
+    // A cut across a curved wall's facets meets each facet's diagonal on its
+    // chord, between two points on the wall: drop those, and the samples lie
+    // on the wall's exact surface (embossWrap.js fits its arcs to them).  The
+    // polyline is the same; a flat keeps at least its two ends.
+    const keep = order.map((k) => exact(k));
+    if (keep.filter(Boolean).length >= 2 && keep.some((k) => !k))
+      return {
+        ...frame,
+        ...splitCreases(
+          curve.filter((_, i) => keep[i]),
+          norms.filter((_, i) => keep[i]),
+        ),
+      };
+    return { ...frame, ...splitCreases(curve, norms) };
+  }
+  return null;
 }
 
 // Solve a 4x4 linear system (Gaussian elimination with partial pivoting).

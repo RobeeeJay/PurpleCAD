@@ -6,12 +6,17 @@
 
 import { it, beforeAll } from "vitest";
 import fs from "fs";
+import os from "os";
+import path from "path";
 import { createRequire } from "module";
+import opentype from "opentype.js";
+import { setLocalFontSource } from "../../sketchText.js";
 import { ensureOcc } from "../../occ/init.js";
 import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
 import { buildItemShapeLocal } from "../../occOps.js";
+import { attachInputsAt } from "../../occClient.js";
 import { activePrecision } from "../../resolution.js";
 
 const dump = process.env.FUSION_DUMP;
@@ -23,6 +28,47 @@ const occAddon = createRequire(import.meta.url)(
 beforeAll(async () => {
   if (dump) await ensureOcc();
 }, 60000);
+
+// The app finds installed fonts through the browser, which hands back each
+// font file; this lists the same files from the OS's font folders (macOS's;
+// elsewhere none are found and texts are left out as before).  A collection
+// (.ttc) is left out: the app's font loader can't read one either.  Read only
+// when a design has text, about 0.6 s for this Mac's 266 fonts.
+setLocalFontSource(async () => {
+  const dirs = [
+    "/System/Library/Fonts",
+    "/System/Library/Fonts/Supplemental",
+    "/Library/Fonts",
+    path.join(os.homedir(), "Library/Fonts"),
+  ];
+  const fonts = [];
+  for (const dir of dirs.filter((d) => fs.existsSync(d)))
+    for (const name of fs.readdirSync(dir)) {
+      if (!/\.(ttf|otf)$/i.test(name)) continue;
+      const bytes = fs.readFileSync(path.join(dir, name));
+      const buffer = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.length,
+      );
+      try {
+        const font = opentype.parse(buffer, { lowMemory: true });
+        // getEnglishName misses a name kept only per platform (Kefa III's).
+        const name = (key) =>
+          ["windows", "macintosh", "unicode"]
+            .map((p) => font.names[p]?.[key]?.en)
+            .find(Boolean);
+        if (name("fontFamily"))
+          fonts.push({
+            family: name("fontFamily"),
+            style: name("fontSubfamily") ?? "",
+            blob: async () => new Blob([buffer]),
+          });
+      } catch {
+        // A font opentype.js can't read, which the app can't load either.
+      }
+    }
+  return fonts;
+});
 
 const kindOf = (t) =>
   String(t ?? "")
@@ -72,7 +118,15 @@ it.skipIf(!dump)(
     useStore.getState().newDocument();
     let result;
     try {
-      result = await executeFusionPlan(plan);
+      // The mesh files the probe wrote beside the dump, as the app is handed
+      // them when they're chosen with it.
+      const meshFiles = new Map();
+      for (const st of plan.steps)
+        if (st.file && !meshFiles.has(st.file)) {
+          const at = path.join(path.dirname(fs.realpathSync(dump)), st.file);
+          if (fs.existsSync(at)) meshFiles.set(st.file, fs.readFileSync(at));
+        }
+      result = await executeFusionPlan(plan, { meshFiles });
     } catch (err) {
       result = {
         ok: false,
@@ -97,9 +151,18 @@ it.skipIf(!dump)(
       let volume = null;
       let error;
       try {
+        // As every op in the app sees it: a union or cut's inputs as they
+        // were when it was built.  Read from the items as they are now, a
+        // combine measured its kept tool's later steps too -- a tape
+        // dispenser's Lower moved when a fillet on its Upper did.
+        const { item: placed } = attachInputsAt({
+          item,
+          allItems: items,
+          printPrecision: activePrecision(),
+        });
         volume = Math.abs(
           occAddon.shapeVolume(
-            buildItemShapeLocal(item, items, activePrecision()),
+            buildItemShapeLocal(placed, items, activePrecision()),
             1e-6,
           ),
         );

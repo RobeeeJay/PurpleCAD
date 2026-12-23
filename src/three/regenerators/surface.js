@@ -7,6 +7,7 @@
 import { withLivePolygons } from "../csgUtils.js";
 import { embossItem } from "../occClient.js";
 import { buildEmbossStamp } from "../embossGeometry.js";
+import { splitCreases } from "../embossFaceSet.js";
 import { MM_PER_UNIT } from "../sceneObjects.js";
 import { resolveChainedPosition } from "./shared.js";
 
@@ -32,8 +33,8 @@ export function reviveDevelopable(faceSet, liveSource /*, frozenSource */) {
   // in the developable's e1/e2 frame), so the relief follows the current size.
   // buildDevelopableConformMesh anchors the text at the curve point NEAREST the
   // face — not by index — so a freshly-sampled curve needs no alignment; the
-  // text just re-centres on the resized wall.  norms are the radial-normalised
-  // curve; arc is cumulative length (matching extractDevelopableProfile).
+  // text just re-centres on the resized wall.  arc is cumulative length
+  // (matching extractDevelopableProfile).
   const ext = wallExtrude(liveSource);
   const poly = ext?.profile?.polygon2D;
   if (!Array.isArray(poly) || poly.length < 3) return faceSet;
@@ -45,17 +46,49 @@ export function reviveDevelopable(faceSet, liveSource /*, frozenSource */) {
       y = p.y - pc.y;
     return { u: x * e1x + y * e1y, v: x * e2x + y * e2y };
   });
-  const norms = curve.map(({ u, v }) => {
-    const r = Math.hypot(u, v) || 1;
-    return { u: u / r, v: v / r };
+  // Outward normals off the outline itself.  Pointed away from its centre,
+  // as they were, they leaned on anything but a circle: a relief on a flat
+  // beside a curve came out wider at its top than its foot.
+  const n = curve.length;
+  let twiceArea = 0;
+  for (let i = 0; i < n; i++) {
+    const [a, b] = [curve[i], curve[(i + 1) % n]];
+    twiceArea += a.u * b.v - b.u * a.v;
+  }
+  const out = twiceArea < 0 ? -1 : 1;
+  const sides = curve.map((a, i) => {
+    const b = curve[(i + 1) % n];
+    const l = Math.hypot(b.u - a.u, b.v - a.v);
+    return l > 1e-12
+      ? { u: (out * (b.v - a.v)) / l, v: (-out * (b.u - a.u)) / l }
+      : null;
   });
-  const arc = [0];
-  for (let i = 1; i < curve.length; i++)
-    arc.push(
-      arc[i - 1] +
-        Math.hypot(curve[i].u - curve[i - 1].u, curve[i].v - curve[i - 1].v),
-    );
-  return { ...faceSet, developable: { ...dev, curve, arc, norms } };
+  const norms = curve.map((_, i) => {
+    const [p, q] = [sides[(i + n - 1) % n], sides[i]].filter(Boolean);
+    const u = (p?.u ?? 0) + (q?.u ?? 0);
+    const v = (p?.v ?? 0) + (q?.v ?? 0);
+    const l = Math.hypot(u, v) || 1;
+    return { u: u / l, v: v / l };
+  });
+  // Which curve of the sketch each edge samples (edge k runs from point k):
+  // a point between two edges of one curve is never a corner.
+  const owner = new Array(n).fill(-1);
+  (ext.profile.curves2D?.outer ?? []).forEach((r, ri) => {
+    for (let k = 0; k < r.count; k++) owner[(r.start + k) % n] = ri;
+  });
+  const smooth = (i) => {
+    const k = i % n;
+    return owner[k] >= 0 && owner[k] === owner[(k + n - 1) % n];
+  };
+  // The outline is closed: it ends where it starts, so the wrap runs round
+  // it whichever of its sides is longest.
+  return {
+    ...faceSet,
+    developable: {
+      ...dev,
+      ...splitCreases([...curve, curve[0]], [...norms, norms[0]], smooth),
+    },
+  };
 }
 
 // The emboss face/faceSet anchors are absolute coordinates in the frame the

@@ -65,7 +65,14 @@ measurement had recalc steps of 108-940 s that take seconds: the Mac was
 asleep, waking for 20 s every 15.5 minutes, and Node's clock counts the time
 asleep (the worst step read 937.5 s; the gaps were 935-936 s). Whether the
 `timeline-walk` outliers above were the same can't be checked -- the power log
-keeps about a week. Run long measurements under `caffeinate -i`.
+keeps about a week. Run long measurements under `caffeinate -i`, and know
+that it does NOT hold a closed lid on battery: `pmset` logs "Clamshell Sleep"
+and the Mac sleeps anyway. That happened mid-way through a Fusion survey under
+`caffeinate -i`: the two dumps still running were killed by the survey's
+15-minute limit and read as a regression from 3 s to 23 minutes, and three
+hours of profiling followed (single OCC ops of 908 s, each spanning one sleep
+to the second) before the power log was checked. A run that spans the lid
+closing measures nothing.
 
 A test that triggers a recalculation must wait until it has SEEN one start
 (subscribe to the store for a non-null `regenProgress`), never a fixed sleep
@@ -496,10 +503,13 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   `napi_binding.cc` (Node/Electron) and `jsc_binding.cc` (iPad) implement that
   interface and register `occjs::Ops()`. The core is split by topic:
   `occ_kernel.cc` (shape store, cancel, tessellation), `occ_select.cc` (edge /
-  face matching and persistent names), `occ_build.cc` (primitives, sweeps,
+  face matching), `occ_names.cc` (persistent face and edge names),
+  `occ_build.cc` (primitives, sweeps,
   transforms), `occ_modify.cc` (boolean, draft, shell, hole, thread),
   `occ_bevel.cc` (chamfer/fillet), `occ_round.cc` (full round),
-  `occ_pushpull.cc` (push/pull and Offset Faces), `occ_io.cc` (STEP, mesh
+  `occ_wrap.cc` (exact wrapped emboss reliefs),
+  `occ_pushpull.cc` (push/pull and Offset Faces), `occ_offset_prism.cc`
+  (where Offset Faces is the push/pull prism), `occ_io.cc` (STEP, mesh
   sewing, the op table), with
   `occ_core.h` declaring what they share. A new op is a function in the right
   topic file, a declaration in `occ_core.h` and a row in `Ops()` -- never an
@@ -669,6 +679,21 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   sphere took the exact path, measured. The lettering stays sewn triangles,
   so the outline skips shallow edges between sewn triangles
   (`SewnTrianglesMeetFlat`).
+- **A conform relief on a wall of lines and arcs is built EXACTLY**
+  (`makeWrappedRelief`, occ_wrap.cc, from `embossWrap.js`'s recipe): the
+  wall's cross-section fitted as lines and arcs (`wallPieces`, to 0.1 um), the
+  profile's loops carried with their exact curves into wall coordinates, the
+  top and bottom on the wall's offset cylinders or planes, the sides flat or
+  ruled. Sewn from the wrapped mesh, every relief face was a triangle, and a
+  Fusion push/pull of the pocket a relief leaves found nothing to move. The
+  mesh wrap stays the fallback (a spline wall, a profile across a corner).
+  Two traps on the way: the face-set slicer (`slicedProfile`) kept the points
+  where its cut crossed facet DIAGONALS, which lie on chords inside the
+  circle, so no arc fitted -- it keeps only vertices and edges up the wall
+  now; and a closed cut gave its first point (also its last) one side's
+  normal each, a facet's turn apart, which read as a crease. Check a relief's
+  volume with ADAPTIVE integration: by default OCC read a slot's ruled ends
+  0.19% off.
 - **Conform emboss: the stamp mesh MUST be consistently wound.**
   `prismFromLoops` (`embossTessellate.js`) can emit mixed-handedness triangles for
   holed glyphs (O/A/e); sewn, that's a watertight but inconsistently-oriented
@@ -713,6 +738,12 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   thickness was refused as "too large" -- 0.2 mm on a 10 mm lid. `MakeShell`
   now hollows each solid on its own (`shell.test.js`). Any new op that hands a
   body to an OCC algorithm expecting a solid should unwrap it the same way.
+  Offset Faces had the same trap with TWO solids: a cut that splits a body
+  leaves both lumps in it when nothing names them apart (a Fusion tape
+  dispenser's sliver), and BRepOffset refuses shells that aren't connected
+  (`BRepOffset_NotConnectedShell`, reported as "could not be offset
+  together"). Each solid holding a picked face is offset on its own
+  (`OffsetSolid`) and the rest kept as they are.
 - **Offset Faces on a body with a hole through it came back a SHELL.**
   `BRepOffset_MakeOffset` (skin) returns a closed shell and no solid for such
   a body, and `PushPullFaces` stored whatever it got: it drew and measured
@@ -784,6 +815,10 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   (`ChamferAroundCircle`) is filled back to its corner, swept and cut again
   (`OffsetColumn`). The circle can be several arcs, wherever the faces'
   seams fall: a bore turned over met its cone in two.
+  A peg standing in a hole of the face, its foot chamfered, goes the same
+  way with the cone on the OUTSIDE (`RoundChamfer::above`): Fusion keeps the
+  chamfer whole and shortens the plain peg above it (a tape dispenser's
+  hinge peg), where BRepOffset broke two faces elsewhere on the body.
   **The unifier rewrites the shape it is given.** The offset's unify was
   refused as invalid and the raw result kept -- which the failed unify had
   already broken: invalid, meshing 0.02 cm3 too big. Every unify try now
@@ -793,6 +828,16 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   checks the turn itself and otherwise keeps cylinder and cone seams.
   `UnifyWithinATurn` re-unifies a body its first pass has rewritten, and on
   that bore returned a broken solid; it is not used there.
+  **A pocket's floor on a curved wall is thickened, not offset.** An exact
+  emboss (occ_wrap.cc) leaves pockets whose floor is a cylinder and whose
+  round ends are RULED B-splines; BRepOffset has to extend those itself, and
+  on the Pac-Man tape dispenser refused them ("could not be offset
+  together"). When every neighbour of every moved face is square to it and
+  runs straight on along its normals (a plane, a cylinder or extrusion along
+  it, a ruled B-spline whose rulings do), `FaceSweeps` thickens each face by
+  the distance (`MakeThickSolidBySimple`; it can come back inside out, so
+  reverse a negative volume before classifying) and cuts or fuses them all
+  in one boolean, kept only when the volume moved is the sweeps' own.
 - **`MakeChamfer` / `MakeFillet` can say `IsDone()` and hand back a broken
   solid.** A bevel wider than the material it runs along -- 1 mm off both
   sides of a cog's 1.4 mm tooth tips, 0.6 mm off both rims of a 1.0 mm wall --
@@ -854,7 +899,14 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   endpoint match's "points on the curve" fallback took any edge within 0.5 mm
   of both ends of a picked segment, which on a mesh body picks up seams
   between coplanar triangles (unbevellable) and hole-wall seams; it is 1e-3
-  now (`holeRimChamfer.test.js`). Still unsolved there: the upper half of each
+  now (`holeRimChamfer.test.js`). **That 1e-3 was the END-POINT match only.**
+  The on-curve fallback (`EdgeMatchesEndpoints`, points within 0.05 of the
+  edge's curve) stayed at 0.05, and a Fusion edge comes across as its START
+  and MIDDLE, so no end matches and the fallback decides: on a tape
+  dispenser's relief, 0.375 mm tall, the fillet took the top edge AND the
+  foot edge below it. Where some edge's curve passes within 1e-3 of both
+  points (`CurveGap`), only those are taken now (`filletPicks.test.js`).
+  Still unsolved there: the upper half of each
   boss-hole rim, whose "flat" top faces are 1-7 um out of plane -- a loose
   merge lets the chamfer run but leaves faces the mesher can't close (79 open
   edges), so it was not kept. Nor was FLATTENING the mesh before sewing
@@ -903,11 +955,44 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   corner or cuts it away at an outside one. Each edge's piece runs its whole
   length, so rounds meeting at a sharp corner come out mitred, as Fusion's
   do (`bevelThroughFace.test.js` checks the corner's volume to 1e-6).
-  Straight edges between flat faces only, and a fillet's taken face must end
-  square to the edge; anything else is still refused. A chamfer at an angle
-  goes the same way, `d` on its distance face and the corner triangle's third
-  side on the other: a TV signal generator's surround takes its 1.5 mm
-  underside whole at 30 degrees.
+  Straight edges between flat faces, where a fillet's taken face must end
+  square to the edge, and ARCS between a flat face square to their axis and
+  the cylinder round it (`ArcPiece`: the section turned through the arc, ends
+  square to it -- a wire guide chamfers a 1 mm groove's mouth by 1 mm);
+  anything else is still refused. Tell an arc's inside corner from an outside
+  one by a point INSIDE the piece: a ring's centre of mass is on its axis,
+  outside the ring, so the first try cut away a piece it should have fused
+  (it added 0). A chamfer at an angle goes the same way on straight edges,
+  `d` on its distance face and the corner triangle's third side on the
+  other: a TV signal generator's surround takes its 1.5 mm underside whole at
+  30 degrees.
+- **A round WIDER than the face beside its edge is tall runs over that face
+  and is cut off by the face beyond.** Fusion does that (a tape dispenser
+  rounds 0.375 mm reliefs by 0.4 mm; its STEP has the torus running past the
+  relief's foot, trimmed by the wall); OCC refuses it. `FilletOverflow`
+  (occ_overflow.cc, after `BevelThroughFace`) finds the base -- a plane or
+  cylinder closer than r to an edge of a face beside the picked one --
+  cuts a slab of thickness reach + r off the base under the relief
+  (`MakeThickSolidBySimple` of the base faces), fillets what is left, and
+  fuses back the part of the body beyond the base. Two traps: the lowered
+  body has to be UNIFIED (on a copy, kept only when valid) before the
+  fillet -- left as the side and the wall below it, a band round a cylinder
+  came back from MakeFillet with half the body gone and `IsDone()` true --
+  so the picked edges are re-found by geometry, not carried by history; and
+  the final unify of the result opened 70 edges on the dispenser's bottom
+  half, so it too is kept only when valid. A volume check refuses a result
+  that takes more than the plain round could (`bevelThroughFace.test.js`,
+  a rib on a plane and a band round a cylinder, against worked-out areas).
+  Measured on the dispenser against Fusion's STEP: the slot region matches
+  to 0.003 mm3 of 1.7 (the residual is not yet explained).
+- **`ComputeFaceNormal` (occ_select.cc) reads a CURVED face's normal at its
+  SURFACE's middle, not the face's.** It uses an unrestricted
+  `BRepAdaptor_Surface`, so every cylinder face gives the normal at u = pi
+  whatever part of the cylinder it covers. Edge picks' stored `n1`/`n2` for
+  curved faces therefore say nothing about the faces; they are only
+  consistent with themselves.
+  Not changed: saved documents carry normals computed this way, and a fix
+  must keep matching them.
 - **A pick is rebuilt field by field before a bevel matches it**
   (`EnrichSubGeo`, occ_modify.cc), so a new field on an edge or face pick has
   to be copied there too, or it reaches `SelectSubGeoEdges` missing and
@@ -917,6 +1002,16 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   distance face -- the one whose boundary runs along it, as Fusion's does
   (`fusionImport/README.md`) -- and the face-rim retry, which bevels a rim
   equally, is skipped for an angle.
+- **A bevel's face pick takes the NEAREST face, however far, unless it is
+  marked `onFace`.** A click's point needn't lie on the face, so
+  `SelectSubGeoEdges` measures every face and keeps the closest, with no
+  normal check. For a Fusion pick that is wrong without a word: a fillet on
+  an emboss the import never built rounded the wall beside it and reported
+  success, and on a tape dispenser the same import filleted once and failed
+  once in two runs. The import marks its bevel face picks `onFace`
+  (`FaceUnderPick`, occ_select.cc: within 1 um, the pick's normal to a
+  degree, else the whole selection is refused), as it already did push/pull's.
+  A new caller with picks that lie ON their faces should mark them too.
 - **A chamfer step's flag has to reach the addon on every path that builds
   it.** `fusionAngle` (Fusion's distance-and-angle rule: the angle where it
   fits, d and d tan(a) where it doesn't, `fusionImport/README.md`) is read in
@@ -1699,7 +1794,11 @@ sources are picked) that reuses the creation UI.
   eye and Solo: the eye is a `hidden` flag on the folder, applied by
   `finalizeVisibility` (`hiddenByComponents`, `soloShows`), never written into
   the timeline's `hiddenIds` -- which also hold bodies a boolean consumed, so
-  showing a component that way would bring those back. Collision detection
+  showing a component that way would bring those back. A component is
+  SELECTED apart from objects (`selectedFolderIds`, beside `selectedIds`):
+  the tools and the viewport read `selectedIds` as item ids, and a folder id
+  there would reach every one of them. The Objects header's Delete reads
+  both (`deleteSelection`). Collision detection
   (`componentCollision.js`, three-mesh-bvh) counts only surfaces that CROSS:
   coplanar faces and faces meeting along a shared edge are contact, and pairs
   already crossing at rest (a pin in its hole) are ignored for that run. The
@@ -1712,6 +1811,18 @@ sources are picked) that reuses the creation UI.
   exactly 30 degrees. The dimension's residual now carries a hinge on each line's
   length (`MIN_ANGLED_LINE`). Check the geometry, not just `ok`, when a test
   expects a refusal.
+- **A bezier's solver variables are its two ends, named `p0.x`, `p0.y`,
+  `p3.x`, `p3.y`.** It used to have none. In a sketch of beziers alone the
+  solver then had nothing to solve and handed a drag back unchanged, so a
+  dragged curve came away from the one joined to it; with a line in the
+  sketch, a drag that needed a bezier to follow failed its solve and froze.
+  Each handle rides with its end, as dragging the end moves it. `varFields`
+  now names nested fields, so read one with `fieldValue`, never `shape[f]`
+  (that silently reads `undefined`). A bezier no constraint names gets no
+  variables: an imported spline is dozens of unjoined pieces, and 300 of them
+  as variables took one drag solve to 97 s. A joined chain still costs what
+  the same chain of lines does (4 s a move at 100; the dense solve is the
+  sketch's whole size).
 - **Selection highlights are scene objects, not part of the sketch group, and
   each kind has to be moved by name.** A click draws a single highlight; a
   shift-click then starts a multi-selection and clears the selected ELEMENT, and
@@ -1737,11 +1848,17 @@ sources are picked) that reuses the creation UI.
   An outline must have no zero-length segment: OCC's wire builder rejects the
   whole profile (the cog's first cut had a duplicated base-circle point).
   Text can also follow a path (`textOnPath.js`): the shape is still `text`,
-  with `path: { offset, align, flip }`, and a `textPath` constraint names the
-  path by `pathIdx`. Its contours are re-laid by `applyDerivedShapes`
+  with `path: { offset, align, flip, spacing, below }`, and a `textPath`
+  constraint names the picked shape by `pathIdx`. The path runs on through
+  every line, arc and bezier joined end to end with it by coincidents
+  (`pathChain`), so hand `makePathTextShape` the chain, not
+  `shapes[pathIdx]`. Its contours are re-laid by `applyDerivedShapes`
   (`sketchDerived.js`), the one chain that also re-derives mirror and pattern
   copies -- a store path that moves sketch shapes without it leaves the text
-  behind. A text shape's `contours` are therefore NOT always straight text
+  behind -- and, since a join can lengthen or cut the path, by
+  `applyTextPathConstraints` wherever constraints are added or deleted
+  (`addSketchShape(s)`, `addSketchConstraints`, `deleteSketchConstraint`).
+  A text shape's `contours` are therefore NOT always straight text
   at its anchor: rebuild one through `makePathTextShape` when it has `path`,
   never `makeTextShape` (`ensureTextContours` does this).
 - **Sketch region finding enumerates EVERY simple cycle -- and that explodes
@@ -1765,7 +1882,16 @@ sources are picked) that reuses the creation UI.
   searches of 100 ms in 13 steps) re-finding one sketch's regions. Results
   are now cached by CONTENT (`loopCache.js`: the shapes' JSON, so an
   in-place edit is searched again; copies handed out, so a caller can't
-  change the next answer). Past the limit, a region that is SEVERAL faces together
+  change the next answer). The faces count each plain loop ONCE: tracing
+  gives a letter's outline both as a face and as the outline round it, and
+  both used to be returned, so a counter came out as two holes of the letter
+  and Fusion's profile of it matched nothing. And past `MAX_PIECES` (10,000
+  pieces after division) the finder returns no regions at all. That limit was
+  2500, for a node merge that scanned every node per end point; a Fusion
+  sketch of lettering at 3088 pieces then had nothing to extrude. The merge is
+  a grid lookup and the hole grouping skips parents by bounding box now (all
+  585 sketches of the Fusion dumps came out identical, 3x faster); the
+  limit's comment has the times measured near it. Past the limit, a region that is SEVERAL faces together
   is no region at all; a profile that needs one (a Fusion loft section of
   five profiles in a 31-shape sketch) records the shapes bounding its faces
   (`withinShapes`) and `extrudeWithLivePolygon` re-finds it among those alone
@@ -1783,12 +1909,26 @@ sources are picked) that reuses the creation UI.
   match then extruded the hole as a disc instead. A BEZIER ending on a
   line, circle or arc divides it too (`bezierEndsOn`): a Fusion spline
   imports as beziers, and the label cog's end on circles' rims, so its lobes
-  had no region. A bezier is never divided itself -- a curve ending or
-  crossing partway along one still makes no region. And a loop inside
-  another is its HOLE only when strictly inside: the parts either side of
-  such a line touch the outline they tile, and as holes they left the outer
-  loop a region of no area that OCC built into a broken prism -- fused with
-  the parts, it lost the strip from the extrude. Splitting at T-junctions also
+  had no region. A bezier is divided too, where anything crosses it or ends
+  partway along it, into exact cubics (`bezierLineContacts`,
+  `bezierRoundContacts`, `bezierBezierContacts`, `bezierPieces`). It wasn't
+  at first, and a Fusion spline crossing a line made a loop that ran the
+  whole spline and crossed itself: its area came out as the DIFFERENCE of
+  the regions either side, which no profile matched. Two beziers drawn ALONG
+  each other (a spline drawn twice) divide only where one ends on the other:
+  halving them took every piece's end for a crossing, each copy came out as
+  288 pieces, and a Fusion bookmark went past the 2500-segment limit
+  (`searchLoops`) and lost every region. And a loop inside
+  another is its HOLE only when strictly inside, or when it meets the outline
+  at ONE place and shares no edge with it (a disc sitting on an arc leaves
+  the rest one piece, pinched there, which is Fusion's profile): the parts
+  either side of such a line touch the outline they tile, and as holes they
+  left the outer loop a region of no area that OCC built into a broken prism
+  -- fused with the parts, it lost the strip from the extrude. A loop's
+  parent has to hold a point INSIDE the loop, not its vertex centroid, which
+  for a house outline with a door notch lies in the doorway: a keyring's
+  inner house was refused by the house round it and became a second hole in
+  the plate (`interiorPoint`, polygonUtil.js). Splitting at T-junctions also
   makes a construction leg laid ALONG a side (the project box's screw-hole
   legs) duplicate the piece of side it covers; duplicate straight pieces
   between the same two nodes are dropped, keeping the earlier shape's, or the
@@ -1799,7 +1939,31 @@ sources are picked) that reuses the creation UI.
   and push/pull could no longer offset the lid's faces together. A probe that
   compared regions by area and shapes called them identical; count the
   vertices. Crossing splits are NOT merged -- saved `side{k}` face names count
-  those vertices (`loopFaces.test.js`).
+  those vertices (`loopFaces.test.js`). Two lines overlapping ALONG one line
+  divide each other where each ends (`lineEndsOnLine`'s `along`; they used to
+  be skipped as parallel, so an LCR meter's side drawn as two overlapping
+  lines dangled and its strip was no region). The shared piece is one edge
+  drawn twice, which the node graph drops, and the outline joins through an
+  overlap's end only where nothing else divides there (`alongNodes`): a curve
+  crossing at that end keeps its vertex, and overlap ends never count as
+  T-junctions for the same-line merge, or a long line that won the shared
+  piece would merge straight through the crossing. Sketches with such
+  overlaps can change vertex counts (24 of the 585 dump sketches changed, 9
+  of them in vertex counts: slivers and doubled regions gone, same-line
+  merges at T-junctions). A circle drawn twice is one loop, and a line within
+  1e-9 of a circle touches it once. Divided, a curve drawn twice is one edge
+  too: arc and bezier pieces between the same two nodes through the same
+  middle are dropped like straight ones. Only straight ones used to be, and
+  a fan's two rings drawn twice doubled every cycle through them until the
+  sketch passed the enumeration limit and came back as one region of ten.
+  An ellipse is divided where a line crosses it or ends on it, into
+  `ellipseArc` pieces whose curve run is the whole ellipse (the addon builds
+  the stretch between the run's ends, the way round its middle vertex lies).
+  Circles, arcs, beziers and other ellipses divide one where they cross it
+  (`ellipseCurveContacts`, found by stepping round it: a bookmark's two
+  ellipses overlap in a lens 0.03 mm wide; `bezierEllipseContacts`). In a loft
+  or sweep (`BuildWorldCurveWire`) such a piece stays sampled segments: that
+  path only knows a WHOLE ellipse.
 - **The 3D ground ruler is centred on the RAW camera target — never add a
   screen-space shift to it.** The compact axis indicator shifts right by
   `camRight * halfPanelWidth` to clear the left panel, but `camRight` rotates

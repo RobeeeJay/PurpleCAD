@@ -273,3 +273,68 @@ describe("an angle chamfer's distance face", () => {
     expect(against, `against: ${against}`).toBeCloseTo(slab(long, d), 8);
   });
 });
+
+describe("face picks a Fusion import makes", () => {
+  // A 2 x 2 x 2 block; the picks are on its top face, or the depth of a
+  // Fusion emboss (0.0375 units) above it, where the import built no relief.
+  const block = () => occ.makeBox(-1, -1, -1, 1, 1, 1);
+  const top = (z, onFace) => ({
+    edges: [],
+    faces: [{ nx: 0, ny: 0, nz: 1, cx: 0.3, cy: 0.2, cz: z, onFace }],
+  });
+  const r = 0.1;
+
+  it("rounds the rim of the face a pick lies on", () => {
+    const body = block();
+    const out = occ.filletShape(body, top(1, true), r);
+    const cut = removed(body, out);
+    // Four 2-unit edges, less a little where they meet at the corners.
+    expect(
+      Math.abs(cut / (perLength(r) * 8) - 1),
+      `removed ${cut}`,
+    ).toBeLessThan(0.05);
+  });
+
+  // A pick no face lies under used to take the nearest face however far, and
+  // a Fusion fillet on an emboss the import never built rounded the rims of
+  // the wall beside it without a word.
+  it("refuses a pick that lies on no face, for a fillet and a chamfer", () => {
+    expect(occ.filletShape(block(), top(1.0375, true), r)).toBe(0);
+    expect(occ.chamferShape(block(), top(1.0375, true), r, null)).toBe(0);
+  });
+
+  // A click in the app is a hit point, and still takes the nearest face.
+  it("still takes the nearest face for a pick not marked onFace", () => {
+    const body = block();
+    const out = occ.filletShape(body, top(1.0375, false), r);
+    expect(out, "the fillet was refused").not.toBe(0);
+    expect(removed(body, out)).toBeGreaterThan(perLength(r) * 4);
+  });
+});
+
+// Fusion names an edge by its start and its middle, not its two ends, so the
+// pick is matched by both points lying on the edge.  That test is loose (0.05
+// units) for points read off a mesh, and on a tape dispenser it took the
+// edge at the foot of a 0.0375-unit emboss along with the top edge the pick
+// was on: the fillet rounded the top and filled the foot.
+describe("an edge picked by its start and middle", () => {
+  const h = 0.0375;
+  const ribbed = () =>
+    occ.booleanOp(
+      [occ.makeBox(0, 0, 0, 4, 1, 2), occ.makeBox(0, 1, 0.5, 4, 1 + h, 1.5)],
+      "union",
+    );
+  it("takes the edge the points lie on, not one beside it", () => {
+    const body = ribbed();
+    const r = 0.01;
+    const edge = { ax: 0, ay: 1 + h, az: 1.5, bx: 2, by: 1 + h, bz: 1.5 };
+    const out = occ.filletShape(body, { edges: [edge], faces: [] }, r);
+    const cut = occ.shapeVolume(body, 1e-7) - occ.shapeVolume(out, 1e-7);
+    // The top edge alone: 4 long, a square less a quarter disc across.
+    const want = 4 * r * r * (1 - Math.PI / 4);
+    expect(
+      Math.abs(cut - want),
+      `removed ${cut}, the top edge alone ${want}`,
+    ).toBeLessThan(1e-9);
+  });
+});

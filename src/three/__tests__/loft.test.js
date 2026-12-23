@@ -117,3 +117,63 @@ describe("loftItem", () => {
     ).rejects.toThrow();
   });
 });
+
+const meshVolume = ({ positions: p, indices: idx }) => {
+  let v = 0;
+  for (let t = 0; t < idx.length; t += 3) {
+    const [a, b, c] = [idx[t] * 3, idx[t + 1] * 3, idx[t + 2] * 3];
+    v +=
+      (p[a] * (p[b + 1] * p[c + 2] - p[b + 2] * p[c + 1]) -
+        p[a + 1] * (p[b] * p[c + 2] - p[b + 2] * p[c]) +
+        p[a + 2] * (p[b] * p[c + 1] - p[b + 1] * p[c])) /
+      6;
+  }
+  return Math.abs(v);
+};
+
+const square = (cx, cy, half) => [
+  { x: cx - half, y: cy - half },
+  { x: cx + half, y: cy - half },
+  { x: cx + half, y: cy + half },
+  { x: cx - half, y: cy + half },
+];
+
+// A stored section with no sketch to re-derive it from, so its holes stay in
+// the order given.
+const holedSource = (z, holes) => {
+  const src = sourceFor(98, 2, z);
+  src.profile.polygon2D = square(0, 0, 2);
+  src.profile.holes = holes;
+  return src;
+};
+
+describe("a loft between holed sections", () => {
+  // A duct or a sleeve is a loft of rings: lofting only the outlines filled
+  // the bore, and a Fusion loft of a ring imported as a solid block.
+  it("keeps each hole, paired by where it sits rather than by its order", async () => {
+    const left = square(-1, 0, 0.5);
+    const right = square(1, 0, 0.5);
+    const result = await loftItem({
+      profileSource: holedSource(0, [left, right]),
+      // Listed the other way round: paired by order, the two bores would
+      // cross each other through the middle of the duct.
+      secondProfileSource: holedSource(3, [right, left]),
+      allItems: [],
+      printPrecision: 0.05,
+    });
+    const volume = meshVolume(result.geometryData);
+    // A 4 x 4 block 3 tall less two straight 1 x 1 bores.
+    expect(volume, `loft volume ${volume}`).toBeCloseTo((16 - 2) * 3, 3);
+  });
+
+  it("lofts only the outlines when the sections have different numbers of holes", async () => {
+    const result = await loftItem({
+      profileSource: holedSource(0, [square(0, 0, 0.5)]),
+      secondProfileSource: holedSource(3, []),
+      allItems: [],
+      printPrecision: 0.05,
+    });
+    const volume = meshVolume(result.geometryData);
+    expect(volume, `loft volume ${volume}`).toBeCloseTo(16 * 3, 3);
+  });
+});

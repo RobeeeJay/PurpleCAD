@@ -15,6 +15,7 @@ import {
   regionsWithShapes,
   windLoopForOcc,
 } from "../../sceneObjects/closedLoops.js";
+import { polyArea, polyAreaCentroid } from "../../sceneObjects/polygonUtil.js";
 
 const bridge = createRequire(import.meta.url)(
   "../../../../electron/occ-bridge.cjs",
@@ -271,6 +272,44 @@ describe("an extrude built from its exact curves", () => {
       );
       // Two flat sides, two ends, top and bottom.
       expect(c, JSON.stringify(c)).toEqual({ faces: 6, cylinders: 2 });
+    }
+  }, 30000);
+
+  // A line across an ellipse divides it, and each half is a region whose
+  // curved side is part of the ellipse, not facets.
+  it("half an ellipse closed by a line has one elliptic wall", async () => {
+    const shapes = [
+      line(-1.2, 0, 1.2, 0),
+      { type: "ellipse", cx: 0, cy: 0, rx: 1.2, ry: 0.6, rotation: 0 },
+    ];
+    const halves = regionsWithShapes(shapes, 32, 0.05).filter(
+      (r) => polyArea(r.polygon) < 0.6 * Math.PI * 1.2 * 0.6,
+    );
+    expect(halves.length, "regions smaller than the ellipse").toBe(2);
+    const g = halves.find((r) => polyAreaCentroid(r.polygon).y > 0);
+    const item = {
+      id: 5,
+      type: "extrude",
+      position: O,
+      rotation: O,
+      scale: S,
+      depth: 1,
+      profile: {
+        sketchId: 4,
+        polygon2D: g.polygon,
+        holes: [],
+        loopShapes: g.loopShapes,
+        curves2D: g.curves,
+      },
+    };
+    const sk = { id: 4, type: "sketch", shapes, position: O, rotation: O };
+    const args = { items: [item], allItems: [sk, item], precision: 0.05 };
+    for (const impl of [ops, bridge]) {
+      const step = await impl.exportSTEP(JSON.parse(JSON.stringify(args)));
+      const c = faceCounts(step);
+      // The flat side, the elliptic wall, top and bottom.
+      expect(c.faces, JSON.stringify(c)).toBe(4);
+      expect((step.match(/= ELLIPSE\(/g) || []).length).toBeGreaterThan(0);
     }
   }, 30000);
 
@@ -583,6 +622,45 @@ describe("revolve, sweep and loft built from exact curves", () => {
         `${name}: ${foot.length} foot vertices, worst ${off}`,
       ).toBeLessThan(1e-5);
     }
+  }, 30000);
+
+  // A loft of rings rebuilt from its recipe: its bore is lofted from the
+  // holes' exact circles, not filled, and not faceted.
+  it("a loft between two rings is two walls and two caps", async () => {
+    const ring = (id, r, hole, at) =>
+      circleSketch(
+        id,
+        0,
+        0,
+        r,
+        [{ type: "circle", cx: 0, cy: 0, r: hole }],
+        at,
+      );
+    const ringSource = (sk) => {
+      const g = regionsWithShapes(sk.shapes, 32, 0.05).find(
+        (r) => r.holes.length,
+      );
+      const src = sourceOf(sk, true);
+      return {
+        ...src,
+        profile: {
+          ...src.profile,
+          polygon2D: g.polygon,
+          holes: g.holes,
+          loopShapes: g.loopShapes,
+          curves2D: g.curves,
+        },
+      };
+    };
+    const a = ring(49, 1, 0.4, O);
+    const b = ring(50, 0.5, 0.2, { x: 0, y: 0, z: 4 });
+    const item = recipeItem({
+      kind: "loft",
+      profileSource: ringSource(a),
+      secondProfileSource: ringSource(b),
+    });
+    for (const c of await countBoth(item, [a, b]))
+      expect(c.faces, JSON.stringify(c)).toBe(4);
   }, 30000);
 
   it("a loft between two circles is one wall and two caps", async () => {

@@ -372,7 +372,7 @@ function pipePathWorld(pathRef, allItems, precision) {
 
 // The renderer pre-bakes the live profile polygon into source.profile.polygon2D
 // (like revolve); the path is resolved from the live sketch in allItems.
-function pipeArgs(profileSource, pathRef, allItems, precision) {
+function pipeArgs(profileSource, pathRef, allItems, precision, inPlace) {
   const poly =
     profileSource && profileSource.profile && profileSource.profile.polygon2D;
   if (!poly || poly.length < 3) return null;
@@ -388,7 +388,20 @@ function pipeArgs(profileSource, pathRef, allItems, precision) {
     cx: c.x, cy: c.y, pathFlat,
     // The path's curves too, for a sweep made since exact curves.
     pathCurves: profileSource.profile.curves2D ? pathWorld.curves : null,
+    placement: inPlace ? profilePlacement(profileSource.profile, c) : null,
   };
+}
+
+// The frame a profile's loops are drawn in, about its centre c (mirrors
+// occOps.js).
+function profilePlacement(profile, c) {
+  const r = profile.rotation || { x: 0, y: 0, z: 0 };
+  const axis = (x, y, z) => {
+    const v = applyEulerXYZ(x, y, z, r.x || 0, r.y || 0, r.z || 0);
+    return [v.x, v.y, v.z];
+  };
+  const o = polyToWorld([c], profile.position, profile.rotation)[0];
+  return new Float64Array([o.x, o.y, o.z, ...axis(1, 0, 0), ...axis(0, 1, 0), ...axis(0, 0, 1)]);
 }
 
 // ── Loft helpers (mirror occOps.js) ──────────────────────────────────────
@@ -403,24 +416,72 @@ function polyToWorld(poly, position, rotation) {
 }
 
 // The renderer pre-bakes both live profile polygons into profile.polygon2D.
+// Holes are lofted only when both sections have as many (mirrors occOps.js).
 function loftArgs(profileSource, secondSource) {
-  const a = loftLoop(profileSource && profileSource.profile);
-  const b = loftLoop(secondSource && secondSource.profile);
+  const pa = profileSource && profileSource.profile;
+  const pb = secondSource && secondSource.profile;
+  const a = pa && loftLoop(pa, pa.polygon2D, "outer");
+  const b = pb && loftLoop(pb, pb.polygon2D, "outer");
   if (!a || !b) return null;
-  return { aFlat: a.flat, bFlat: b.flat, aCurves: a.curves, bCurves: b.curves };
+  return {
+    aFlat: a.flat, bFlat: b.flat, aCurves: a.curves, bCurves: b.curves,
+    holes: loftHolePairs(pa, pb, a, b),
+  };
 }
 
 // One loft section, wound CCW on its world plane, with its exact curves when
 // it was made with them (mirrors occOps.js loftLoop).
-function loftLoop(profile) {
-  const poly = profile && profile.polygon2D;
+function loftLoop(profile, poly, runs) {
   if (!poly || poly.length < 3) return null;
-  const { pts, runs } = windLoop(poly, profile.curves2D?.outer, true);
+  const curves = runs === "outer" ? profile.curves2D?.outer : profile.curves2D?.holes?.[runs];
+  const wound = windLoop(poly, curves, true);
   const toWorld = (p) => polyToWorld([p], profile.position, profile.rotation)[0];
   return {
-    flat: new Float64Array(pts.map(toWorld).flatMap((p) => [p.x, p.y, p.z])),
-    curves: runs ? packWorldCurveRuns(runs, toWorld) : null,
+    flat: new Float64Array(wound.pts.map(toWorld).flatMap((p) => [p.x, p.y, p.z])),
+    curves: wound.runs ? packWorldCurveRuns(wound.runs, toWorld) : null,
+    centroid: toWorld(polyAreaCentroid(poly)),
   };
+}
+
+// Two sections' holes paired by their offsets from their outlines' centroids
+// (mirrors occOps.js loftHolePairs).
+function loftHolePairs(profileA, profileB, a, b) {
+  const loops = (profile) => (profile.holes || []).map((h, i) => loftLoop(profile, h, i));
+  const ha = loops(profileA);
+  const hb = loops(profileB);
+  if (!ha.length || ha.length !== hb.length || [...ha, ...hb].some((h) => !h)) return [];
+  const offset = (h, outer) => ({
+    x: h.centroid.x - outer.centroid.x,
+    y: h.centroid.y - outer.centroid.y,
+    z: h.centroid.z - outer.centroid.z,
+  });
+  const free = hb.map((h) => ({ h, o: offset(h, b) }));
+  return ha.map((h) => {
+    const o = offset(h, a);
+    const d2 = (f) => (f.o.x - o.x) ** 2 + (f.o.y - o.y) ** 2 + (f.o.z - o.z) ** 2;
+    let best = 0;
+    for (let k = 1; k < free.length; k++) if (d2(free[k]) < d2(free[best])) best = k;
+    const [pick] = free.splice(best, 1);
+    return { aFlat: h.flat, bFlat: pick.h.flat, aCurves: h.curves, bCurves: pick.h.curves };
+  });
+}
+
+// The loft of the outlines with each pair of holes lofted and cut out of it
+// (mirrors occOps.js makeLoftWithHoles).
+function makeLoftWithHoles(args) {
+  const body = occ.makeLoft(args.aFlat, args.bFlat, args.aCurves, args.bCurves);
+  if (!body || !args.holes.length) return body;
+  const ids = [body];
+  try {
+    for (const h of args.holes) {
+      const id = occ.makeLoft(h.aFlat, h.bFlat, h.aCurves, h.bCurves);
+      if (!id) return 0;
+      ids.push(id);
+    }
+    return occ.booleanOp(ids, "difference");
+  } finally {
+    for (const id of ids) occ.releaseShape(id);
+  }
 }
 
 // Resolve depth from legacy number (scene units) or simple string formula
@@ -1041,11 +1102,12 @@ function buildItemShapeLocal(item, allItems, precision) {
     }
 
     if (regen.kind === "pipe") {
-      const args = pipeArgs(regen.profileSource, regen.pathRef, allItems, precision);
+      const args = pipeArgs(regen.profileSource, regen.pathRef, allItems, precision, regen.inPlace);
       if (!args) return null;
       const resultId = occ.makePipe(
         args.outerFlat, args.holesFlat, args.cx, args.cy, args.pathFlat,
         regen.twistTurns ?? 0, !!regen.autoRotate, args.outerCurves, args.holeCurves, args.pathCurves,
+        args.placement,
       );
       if (!resultId) return null;
       const off = resultCenterOffset(regen, item);
@@ -1060,7 +1122,7 @@ function buildItemShapeLocal(item, allItems, precision) {
     if (regen.kind === "loft") {
       const args = loftArgs(regen.profileSource, regen.secondProfileSource);
       if (!args) return null;
-      const resultId = occ.makeLoft(args.aFlat, args.bFlat, args.aCurves, args.bCurves);
+      const resultId = makeLoftWithHoles(args);
       if (!resultId) return null;
       const off = resultCenterOffset(regen, item);
       if (off) {
@@ -1496,10 +1558,36 @@ function holeItem({ source, sourceShapeId, retainResult, hole, allItems, printPr
   return finishSolidResult(resultId, printPrecision, retainResult);
 }
 
+// An emboss relief built exactly on its wall (embossWrap.js's recipe), or 0
+// when the addon can't, and the mesh wrap takes over.  Mirrors occOps.js.
+function wrappedReliefShape(w) {
+  try {
+    return (
+      occ.makeWrappedRelief(
+        new Float64Array(w.frame),
+        new Float64Array(w.pieces),
+        w.profiles.map((p) => ({
+          outer: new Float64Array(p.outer),
+          outerCurves: p.outerCurves ? new Float64Array(p.outerCurves) : null,
+          holes: p.holes.map((h) => new Float64Array(h)),
+          holeCurves: p.holeCurves.map((c) => (c ? new Float64Array(c) : null)),
+        })),
+        w.lo,
+        w.hi,
+        w.period,
+      ) || 0
+    );
+  } catch {
+    return 0;
+  }
+}
+
 // Build the emboss/deboss stamp tool from a baked recipe (see occOps.js).
 function buildEmbossStampShape(stamp) {
   if (!stamp) return 0;
   if (stamp.mode === "conform") {
+    const exact = stamp.wrapped ? wrappedReliefShape(stamp.wrapped) : 0;
+    if (exact) return exact;
     const m = stamp.mesh;
     if (!m || !m.positions || m.positions.length < 9) return 0;
     const positions = new Float64Array(m.positions);
@@ -1905,8 +1993,8 @@ function revolveItem({ source, axis, angleRad, prismSides, offsetPerRotation, al
 }
 
 // Sweep a sketch profile along a path polyline (mirrors occOps.js#pipeItem).
-function pipeItem({ profileSource, pathRef, twistTurns, autoRotate, allItems, printPrecision }) {
-  const args = pipeArgs(profileSource, pathRef, allItems, printPrecision);
+function pipeItem({ profileSource, pathRef, twistTurns, autoRotate, inPlace, allItems, printPrecision }) {
+  const args = pipeArgs(profileSource, pathRef, allItems, printPrecision, inPlace);
   if (!args) {
     throw new Error(
       "Pipe needs a closed profile loop and a path line on another sketch.",
@@ -1915,6 +2003,7 @@ function pipeItem({ profileSource, pathRef, twistTurns, autoRotate, allItems, pr
   const resultId = occ.makePipe(
     args.outerFlat, args.holesFlat, args.cx, args.cy, args.pathFlat,
     twistTurns ?? 0, !!autoRotate, args.outerCurves, args.holeCurves, args.pathCurves,
+    args.placement,
   );
   if (!resultId) throw new Error("Pipe produced no geometry.");
 
@@ -1945,7 +2034,7 @@ function pipeItem({ profileSource, pathRef, twistTurns, autoRotate, allItems, pr
 function loftItem({ profileSource, secondProfileSource, printPrecision }) {
   const args = loftArgs(profileSource, secondProfileSource);
   if (!args) throw new Error("Loft needs two closed profile loops.");
-  const resultId = occ.makeLoft(args.aFlat, args.bFlat, args.aCurves, args.bCurves);
+  const resultId = makeLoftWithHoles(args);
   if (!resultId) throw new Error("Loft produced no geometry.");
 
   let tess;

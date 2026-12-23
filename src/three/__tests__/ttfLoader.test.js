@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import opentype from "opentype.js";
 import { FontLoader } from "three/examples/jsm/loaders/FontLoader.js";
 import { TTFLoader } from "../vendor/TTFLoader.js";
+import {
+  enumerateSystemFonts,
+  ensureFontLoaded,
+  setLocalFontSource,
+  textToLoops,
+} from "../sketchText.js";
 
 // A system font reaches the sketch Text tool only through the vendored
 // TTFLoader and opentype.js (sketchText.js#ensureFontLoaded), whose failure is
@@ -58,5 +64,29 @@ describe("a font file through the vendored TTFLoader", () => {
     ];
     const want = [100, 0, 700, 700].map((v) => Math.round(v * k));
     expect(box, JSON.stringify(pts)).toEqual(want);
+  });
+
+  // Node has no browser font list, so the Fusion survey hands sketchText the
+  // OS's font files itself, in the shape queryLocalFonts gives them: without
+  // that, every text in a dump read as a font that isn't installed.
+  it("lists and draws a font handed over by a local font source", async () => {
+    expect(await enumerateSystemFonts(), "no source in node").toEqual([]);
+    setLocalFontSource(async () => [
+      {
+        family: "Square",
+        style: "Regular",
+        blob: async () => new Blob([squareFont()]),
+      },
+    ]);
+    try {
+      expect(await enumerateSystemFonts()).toEqual([
+        { id: "sys:Square", label: "Square" },
+      ]);
+      expect(await ensureFontLoaded("sys:Square")).toBe(true);
+      const loops = textToLoops("A", 1, "sys:Square");
+      expect(loops.length, "the square's outline").toBe(1);
+    } finally {
+      setLocalFontSource(null);
+    }
   });
 });

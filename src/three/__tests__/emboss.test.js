@@ -661,6 +661,136 @@ describe("emboss op", () => {
     }
   });
 
+  it("wraps a developable wall from the point it was given, not the nearest sample of its curve", () => {
+    // A quarter circle of radius 2 in 12 samples, 7.5 degrees apart, and a
+    // face point halfway between two of them.  Snapped to a sample, the
+    // relief sat 3.75 degrees from it; the wall's curve is its live polygon,
+    // so where it sat also changed with the Resolution.
+    const N = 12,
+      R = 2,
+      H = 3;
+    const positions = [],
+      normals = [];
+    for (let k = 0; k < N; k++) {
+      const a0 = (k / N) * (Math.PI / 2),
+        a1 = ((k + 1) / N) * (Math.PI / 2);
+      const [x0, z0, x1, z1] = [a0, a0, a1, a1].map((a, i) =>
+        i % 2 ? R * Math.sin(a) : R * Math.cos(a),
+      );
+      positions.push(x0, 0, z0, x1, 0, z1, x1, H, z1);
+      positions.push(x0, 0, z0, x1, H, z1, x0, H, z0);
+      const am = (a0 + a1) / 2;
+      normals.push([Math.cos(am), 0, Math.sin(am)]);
+      normals.push([Math.cos(am), 0, Math.sin(am)]);
+    }
+    const dev = extractDevelopableProfile(positions, normals);
+    const am = (5.5 / N) * (Math.PI / 2);
+    const face = {
+      nx: Math.cos(am),
+      ny: 0,
+      nz: Math.sin(am),
+      cx: R * Math.cos(am),
+      cy: H / 2,
+      cz: R * Math.sin(am),
+    };
+    const stamp = buildEmbossStamp(
+      [
+        {
+          polygon2D: square(0.2),
+          holes: [],
+          position: O,
+          rotation: O,
+          normalWorld: { x: 0, y: 0, z: 1 },
+        },
+      ],
+      face,
+      params({ projection: "conform", distanceMm: 3 }),
+      [],
+      null,
+      { developable: dev },
+      1,
+    );
+    const p = stamp.mesh.positions;
+    const angles = [];
+    for (let i = 0; i < p.length; i += 3)
+      angles.push(Math.atan2(p[i + 2], p[i]));
+    const mid = (Math.min(...angles) + Math.max(...angles)) / 2;
+    expect(
+      (mid * 180) / Math.PI,
+      "the relief's centre, in degrees round the wall",
+    ).toBeCloseTo((am * 180) / Math.PI, 1);
+  });
+
+  it("unrolls a wall of a flat and a curve whose flat is a fan of triangles", () => {
+    // A flat 12 mm wide at z = -8 and the arc of radius 10 round to its
+    // other end, 3 tall along y.  OCC meshes a flat as a fan, whose
+    // triangles join points of the cross-section that aren't neighbours on
+    // it, so the wall was refused as "not one curve" and a cylinder fitted
+    // instead, standing the flat's relief off it.  Cut across, the wall is
+    // one curve, and along the flat its normal is the flat's own.
+    const H = 3;
+    const positions = [];
+    const normals = [];
+    const tri = (a, b, c, n) => {
+      positions.push(...a, ...b, ...c);
+      normals.push(n);
+    };
+    const [tl, tr] = [
+      [-6, H, -8],
+      [6, H, -8],
+    ];
+    const bottom = [-6, -2, 2, 6].map((x) => [x, 0, -8]);
+    const down = [0, 0, -1];
+    tri(tl, bottom[0], bottom[1], down);
+    tri(tl, bottom[1], bottom[2], down);
+    tri(tl, bottom[2], tr, down);
+    tri(tr, bottom[2], bottom[3], down);
+    const a0 = Math.atan2(-8, 6);
+    const N = 12;
+    for (let k = 0; k < N; k++) {
+      const [p, q] = [k, k + 1].map((j) => a0 + (j / N) * -2 * a0);
+      const [x0, z0, x1, z1] = [
+        10 * Math.cos(p),
+        10 * Math.sin(p),
+        10 * Math.cos(q),
+        10 * Math.sin(q),
+      ];
+      const m = (p + q) / 2;
+      const n = [Math.cos(m), 0, Math.sin(m)];
+      tri([x0, 0, z0], [x1, 0, z1], [x1, H, z1], n);
+      tri([x0, 0, z0], [x1, H, z1], [x0, H, z0], n);
+    }
+    const dev = extractDevelopableProfile(positions, normals);
+    expect(dev, "a developable wall").toBeTruthy();
+    const chord = 2 * 10 * Math.sin(-a0 / N) * N;
+    expect(dev.arc.at(-1)).toBeCloseTo(12 + chord, 6);
+    const world = (c) =>
+      [0, 1, 2].map((k) => c.u * dev.e1[k] + c.v * dev.e2[k]);
+    const onFlat = dev.curve
+      .map((c, i) => ({ p: world(c), n: world(dev.norms[i]) }))
+      .filter(({ p }) => Math.abs(p[2] + 8) < 1e-9);
+    // Cut halfway up, the fan's edges cross the flat at x = -4, -2 and 4
+    // too, and this used to keep them.  But a cut across a facet's diagonal
+    // lies on the facet's chord, off a curved wall (embossWrap.js fits arcs
+    // to the points), so only vertices and edges up the wall are kept: on
+    // the flat, its end and the corner's two sides.
+    expect(
+      onFlat.map(({ p }) => +p[0].toFixed(6)).sort((a, b) => a - b),
+    ).toEqual([-6, 6, 6]);
+    const round = (n) => n.map((v) => +v.toFixed(9) + 0);
+    for (const { p, n } of onFlat.filter(({ p }) => p[0] < 6))
+      expect(round(n), `the normal at x = ${p[0]}`).toEqual(down);
+    // It turns 36.87 degrees at the corner, which has a point for each side:
+    // the flat's normal and the first facet's of the arc.
+    const facet = a0 - a0 / N;
+    expect(
+      onFlat
+        .filter(({ p }) => p[0] > 5.9)
+        .map(({ n }) => round(n))
+        .sort((a, b) => a[0] - b[0]),
+    ).toEqual([down, round([Math.cos(facet), 0, Math.sin(facet)])]);
+  });
+
   it("validateFaceSetConnectivity gates multi-face selections at 45 degrees", () => {
     // A single coplanar quad (2 tris sharing an edge) — connected.
     const quad = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0];

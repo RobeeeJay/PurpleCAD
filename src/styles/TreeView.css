@@ -69,6 +69,42 @@
   color: rgb(var(--accent-rgb));
 }
 
+.tree-delete-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+.tree-delete-confirm-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.tree-delete-confirm-btn {
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 3px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.tree-delete-confirm-btn.danger {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+.tree-delete-confirm-btn:hover {
+  background: rgba(var(--white-rgb), 0.1);
+}
+
 .tree-view-content {
   flex: 1;
   overflow-y: auto;
@@ -221,9 +257,6 @@
   color: var(--text-primary);
 }
 
-.delete-btn:hover {
-  color: var(--color-danger);
-}
 
 .tree-children {
   background-color: rgba(var(--black-rgb), 0.2);

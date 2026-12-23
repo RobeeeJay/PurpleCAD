@@ -190,3 +190,72 @@ describe("building a Fusion loft", () => {
     expect(volume(), "after a full recalculation, mm3").toBeCloseTo(4000, 3);
   }, 300000);
 });
+
+// In cm.  Each section is a 3 x 3 square round a 2 x 2 one, tied together
+// by two short lines from the inner square's bottom corners, as the
+// Enclosure's square duct top is: Fusion's profiles are the strip between
+// the ties and the frame round the rest, and the loft takes both, the ring
+// between the squares.  Among every shape bounding those two, the ties keep
+// the inner square from being the ring's hole, and no region is the ring.
+function ringLoftProbe() {
+  const ring = [
+    line(0, 0, 3, 0),
+    line(3, 0, 3, 3),
+    line(3, 3, 0, 3),
+    line(0, 3, 0, 0),
+    line(0.5, 0.5, 2.5, 0.5),
+    line(2.5, 0.5, 2.5, 2.5),
+    line(2.5, 2.5, 0.5, 2.5),
+    line(0.5, 2.5, 0.5, 0.5),
+    line(0.5, 0.5, 0.5, 0),
+    line(2.5, 0.5, 2.5, 0),
+  ];
+  const section = (name) => ({
+    type: "adsk::fusion::LoftSection",
+    endCondition: { type: "adsk::fusion::LoftFreeEndCondition" },
+    entity: {
+      items: [profile(name, 1, 1.5, 0.25), profile(name, 4, 1.5, 1.8125)],
+    },
+  });
+  return {
+    format: "purplecad-fusion-probe",
+    version: 5,
+    upPreference: "Z",
+    userParameters: [],
+    timeline: [
+      sketch("Bottom", 0, ring),
+      sketch("Top", 1, ring),
+      {
+        name: "Loft1",
+        entityType: "adsk::fusion::LoftFeature",
+        entity: {
+          operation: 3,
+          isSolid: true,
+          isClosed: false,
+          centerLineOrRails: { count: 0, items: [] },
+          loftSections: { items: [section("Bottom"), section("Top")] },
+          bodies: { items: [body("Duct")] },
+        },
+      },
+    ],
+  };
+}
+
+describe("building a loft through a ring tied across", () => {
+  it("takes the ring, its inner square a hole, and keeps it on a rebuild", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(planFromProbe(ringLoftProbe()));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const volume = () => {
+      const items = useStore.getState().items;
+      const duct = items.filter((i) => i.name === "Duct").at(-1);
+      return (
+        occ.shapeVolume(buildItemShapeLocal(duct, items, null), 1e-7) * 1000
+      );
+    };
+    // 5 cm2 of ring, 1 cm tall.
+    expect(volume(), "duct, mm3").toBeCloseTo(5000, 3);
+    await recalculateTimeline(true);
+    expect(volume(), "after a full recalculation, mm3").toBeCloseTo(5000, 3);
+  }, 300000);
+});

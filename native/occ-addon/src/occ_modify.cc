@@ -87,6 +87,25 @@ Val BooleanOp(Js& js) {
   };
 
   TopoDS_Shape result = FetchShape(js.int32(js.at(ids, 0)));
+  // A difference takes all its tools in ONE cut: A - B - C is A - (B + C).
+  // Cut one tool at a time, every pass re-intersected the whole of A, which
+  // is most of a cut's cost on a curved body: a flag cut by the 26 regions of
+  // a traced graphic spent 11-12 s on each, 310 s in all, against 19 s for one
+  // pass with the same volume.  An intersection stays a chain, since a cut's
+  // or common's tools count as one group (A & (B + C) is not A & B & C).
+  if (op == "difference" && js.length(ids) > 2) {
+    TopTools_ListOfShape args, tools;
+    appendSolids(result, args);
+    for (uint32_t i = 1; i < js.length(ids); i++)
+      appendSolids(FetchShape(js.int32(js.at(ids, i))), tools);
+    BRepAlgoAPI_Cut cut;
+    cut.SetArguments(args);
+    cut.SetTools(tools);
+    cut.Build(CancelRange());
+    result = cut.Shape();
+    if (result.IsNull()) return js.makeNumber(0);
+    return js.makeNumber(StoreShape(result));
+  }
   for (uint32_t i = 1; i < js.length(ids); i++) {
     TopoDS_Shape tool = FetchShape(js.int32(js.at(ids, i)));
     TopTools_ListOfShape args, tools;

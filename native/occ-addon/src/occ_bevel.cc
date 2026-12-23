@@ -10,6 +10,8 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <Geom_TrimmedCurve.hxx>
@@ -133,8 +135,118 @@ static void RequireAllPicked(const std::vector<SelectedEdge>& selected,
 // other, the third side of the corner's triangle whose angle at d's end is
 // `angle` -- AddDA's chamfer; either face may be the one it takes.  One of
 // two distances is `d` on the reference face and `other` across the other.
-// Straight edges between flat faces only; null for anything else, and the
-// caller reports the original refusal.
+// Straight edges between flat faces, and arcs between a flat face square to
+// their axis and the cylinder round it -- the wire guide chamfers the mouth of
+// a 1 mm groove round a 20 mm cylinder by 1 mm.  An arc's piece is the same
+// section turned about the axis through the arc, so its ends are square to
+// the arc, not shaped to the face's ends.  An arc takes an equal distance
+// only.  Null for anything else, and the caller reports the original refusal.
+// The piece BevelThroughFace adds or cuts along an arc: the corner's section
+// -- a triangle, or a square less a quarter disc -- at the arc's start, turned
+// about its axis through the arc.  One face must be flat and square to the
+// axis, the other the cylinder round it at the arc's radius, and the one the
+// bevel takes must lie within `d` of the arc (every vertex on its circle or
+// `d` from it).  Null otherwise.  `inside` is a point inside the piece, to
+// tell an inside corner from an outside one: a ring's centre of mass is on
+// its axis, outside the ring, and inside the body for a ring round a disc.
+static TopoDS_Shape ArcPiece(const BRepAdaptor_Curve& c,
+                             const std::vector<TopoDS_Face>& faces, double d,
+                             bool round, double tol, gp_Pnt& inside) {
+  const gp_Circ circ = c.Circle();
+  const gp_Pnt o = circ.Location();
+  const gp_Dir ax = circ.Axis().Direction();
+  const double radius = circ.Radius();
+  int flat = -1;
+  for (int i = 0; i < 2; i++) {
+    BRepAdaptor_Surface s(faces[i]);
+    if (s.GetType() == GeomAbs_Plane) {
+      if (!s.Plane().Axis().Direction().IsParallel(ax, 1e-9)) return {};
+      if (flat >= 0) return {};
+      flat = i;
+    } else if (s.GetType() == GeomAbs_Cylinder) {
+      const gp_Cylinder cyl = s.Cylinder();
+      if (!cyl.Axis().Direction().IsParallel(ax, 1e-9) ||
+          gp_Lin(cyl.Axis()).Distance(o) > tol ||
+          std::abs(cyl.Radius() - radius) > tol)
+        return {};
+    } else
+      return {};
+  }
+  if (flat < 0) return {};
+  // How far a point is from the arc's circle, in its half-plane.
+  auto offArc = [&](const gp_Pnt& p) {
+    const gp_Vec v(o, p);
+    const double z = v.Dot(gp_Vec(ax));
+    const double r = (v - gp_Vec(ax) * z).Magnitude();
+    return std::hypot(r - radius, z);
+  };
+  int taken = -1;
+  for (int i = 0; i < 2 && taken < 0; i++) {
+    bool far = false, onlyNearOrFar = true;
+    for (TopExp_Explorer v(faces[i], TopAbs_VERTEX); v.More(); v.Next()) {
+      const double r = offArc(BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
+      if (std::abs(r - d) <= tol) far = true;
+      else if (r > tol) onlyNearOrFar = false;
+    }
+    if (far && onlyNearOrFar) taken = i;
+  }
+  if (taken < 0) return {};
+  // Square to the arc, each face runs along the radius (the flat face) or the
+  // axis (the cylinder); which way is read off the face at the arc's middle.
+  const double u0 = c.FirstParameter(), u1 = c.LastParameter();
+  const gp_Pnt start = c.Value(u0), mid = c.Value(0.5 * (u0 + u1));
+  auto outward = [&](const gp_Pnt& p) {
+    gp_Vec v(o, p);
+    v -= gp_Vec(ax) * v.Dot(gp_Vec(ax));
+    return v.Normalized();
+  };
+  gp_Vec across[2];
+  for (int i = 0; i < 2; i++) {
+    const gp_Vec atMid = i == flat ? outward(mid) : gp_Vec(ax);
+    const gp_Vec atStart = i == flat ? outward(start) : gp_Vec(ax);
+    auto inFace = [&](const gp_Vec& w, double s) {
+      BRepClass_FaceClassifier fc(faces[i], mid.Translated(w * s), tol);
+      return fc.State() != TopAbs_OUT;
+    };
+    const double sign = inFace(atMid, 0.01 * d) ? 1.0 : -1.0;
+    // The face has to reach that far, or the piece would leave it.
+    if (!inFace(atMid * sign, 0.01 * d) || !inFace(atMid * sign, d * (1 - 1e-3)))
+      return {};
+    across[i] = atStart * sign;
+  }
+  const gp_Pnt onTaken = start.Translated(across[taken] * d);
+  const gp_Pnt onOther = start.Translated(across[1 - taken] * d);
+  TopoDS_Face section;
+  if (!round) {
+    section = BRepBuilderAPI_MakeFace(
+                  BRepBuilderAPI_MakePolygon(start, onTaken, onOther,
+                                             Standard_True)
+                      .Wire(),
+                  Standard_True)
+                  .Face();
+  } else {
+    const gp_Pnt centre = onTaken.Translated(across[1 - taken] * d);
+    const gp_Pnt arcMid =
+        centre.Translated(gp_Vec(centre, start).Normalized() * d);
+    Handle(Geom_TrimmedCurve) arc =
+        GC_MakeArcOfCircle(onOther, arcMid, onTaken).Value();
+    BRepBuilderAPI_MakeWire wire;
+    wire.Add(BRepBuilderAPI_MakeEdge(start, onOther).Edge());
+    wire.Add(BRepBuilderAPI_MakeEdge(arc).Edge());
+    wire.Add(BRepBuilderAPI_MakeEdge(onTaken, start).Edge());
+    if (!wire.IsDone()) return {};
+    BRepBuilderAPI_MakeFace f(wire.Wire(), Standard_True);
+    if (!f.IsDone()) return {};
+    section = f.Face();
+  }
+  BRepPrimAPI_MakeRevol revol(section, circ.Axis(), u1 - u0);
+  if (!revol.IsDone()) return {};
+  GProp_GProps g;
+  BRepGProp::SurfaceProperties(section, g);
+  inside = g.CentreOfMass().Rotated(circ.Axis(), 0.5 * (u1 - u0));
+  return revol.Shape();
+}
+
 static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
                                      const std::vector<SelectedEdge>& picked,
                                      double d, bool round, double angle = 0,
@@ -146,16 +258,26 @@ static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
   TopTools_ListOfShape added, removed;
   for (const auto& se : picked) {
     BRepAdaptor_Curve c(se.edge);
-    if (c.GetType() != GeomAbs_Line) return TopoDS_Shape();
+    const bool isArc = c.GetType() == GeomAbs_Circle;
+    if (c.GetType() != GeomAbs_Line && !isArc) return TopoDS_Shape();
+    const int k = edgeFaces.FindIndex(se.edge);
+    if (k == 0 || edgeFaces(k).Extent() != 2) return TopoDS_Shape();
+    std::vector<TopoDS_Face> faces;
+    for (const TopoDS_Shape& f : edgeFaces(k)) faces.push_back(TopoDS::Face(f));
+    if (isArc) {
+      if (angle > 0 || other > 0) return TopoDS_Shape();
+      gp_Pnt inside;
+      TopoDS_Shape piece = ArcPiece(c, faces, d, round, tol, inside);
+      if (piece.IsNull()) return piece;
+      BRepClass3d_SolidClassifier inBody(body, inside, tol);
+      (inBody.State() == TopAbs_IN ? removed : added).Append(piece);
+      continue;
+    }
     const gp_Pnt a = c.Value(c.FirstParameter());
     const gp_Pnt b = c.Value(c.LastParameter());
     if (a.Distance(b) <= tol) return TopoDS_Shape();
     const gp_Vec t(a, b);
     const gp_Lin line(a, gp_Dir(t));
-    const int k = edgeFaces.FindIndex(se.edge);
-    if (k == 0 || edgeFaces(k).Extent() != 2) return TopoDS_Shape();
-    std::vector<TopoDS_Face> faces;
-    for (const TopoDS_Shape& f : edgeFaces(k)) faces.push_back(TopoDS::Face(f));
     for (const auto& f : faces)
       if (BRepAdaptor_Surface(f).GetType() != GeomAbs_Plane)
         return TopoDS_Shape();
@@ -599,6 +721,14 @@ Val FilletShape(Js& js) {
       through = BevelThroughFace(shape, picked, radius, true);
     } catch (const std::exception&) { /* report the original refusal */ }
     if (!through.IsNull()) return js.makeNumber(StoreShape(through));
+    TopoDS_Shape over;
+    try {
+      over = FilletOverflow(shape, pickedEdges, radius);
+      if (!over.IsNull()) over = RequireValidBevel(over, "fillet", shape, true);
+    } catch (const std::exception&) {
+      over.Nullify();
+    }
+    if (!over.IsNull()) return js.makeNumber(StoreShape(over));
     throw std::runtime_error(
         "Fillet failed — try a smaller radius, fewer edges, or the whole "
         "face.");

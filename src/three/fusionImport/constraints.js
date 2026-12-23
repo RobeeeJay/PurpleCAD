@@ -715,13 +715,17 @@ export function shapeEnd(s, key) {
 
 function largestMove(before, after) {
   let worst = 0;
-  before.forEach((s, i) => {
-    for (const key of Object.keys(s)) {
-      const a = s[key];
-      const b = after[i]?.[key];
-      if (typeof a === "number" && typeof b === "number")
-        worst = Math.max(worst, Math.abs(a - b));
+  const compare = (a, b) => {
+    if (typeof a === "number" && typeof b === "number")
+      worst = Math.max(worst, Math.abs(a - b));
+    // A bezier's points, which the solver moves too.
+    else if (a?.x !== undefined && b?.x !== undefined) {
+      compare(a.x, b.x);
+      compare(a.y, b.y);
     }
+  };
+  before.forEach((s, i) => {
+    for (const key of Object.keys(s)) compare(s[key], after[i]?.[key]);
   });
   return worst;
 }

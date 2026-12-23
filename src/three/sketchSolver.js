@@ -36,9 +36,37 @@ export function varFields(s) {
     case "point":
     case "cog": // its centre; the outline follows it
       return ["x", "y"];
+    case "bezier": // its ends; each handle rides with its end (withField)
+      return ["p0.x", "p0.y", "p3.x", "p3.y"];
     default:
-      return []; // bezier & unknowns: treated as fixed
+      return []; // unknowns: treated as fixed
   }
+}
+
+// A solver field's value.  A bezier's are its end points' coordinates.
+export function fieldValue(s, f) {
+  const dot = f.indexOf(".");
+  return dot < 0 ? s?.[f] : s?.[f.slice(0, dot)]?.[f.slice(dot + 1)];
+}
+
+// `s` with field `f` set to `v`, in place for a plain field.  A bezier's end
+// moves its handle with it, as dragging the end does (moveShapePoint), so a
+// curve pulled along by a joined shape keeps its tangent.
+function withField(s, f, v) {
+  const dot = f.indexOf(".");
+  if (dot < 0) {
+    s[f] = v;
+    return s;
+  }
+  const end = f.slice(0, dot);
+  const axis = f.slice(dot + 1);
+  const handle = end === "p0" ? "p1" : "p2";
+  const d = v - s[end][axis];
+  return {
+    ...s,
+    [end]: { ...s[end], [axis]: v },
+    [handle]: { ...s[handle], [axis]: s[handle][axis] + d },
+  };
 }
 
 // The variable fields backing a point key — used to pin (anchor) that point.
@@ -61,6 +89,8 @@ export function fieldsForPoint(shape, key) {
     return key === "center" ? ["cx", "cy"] : [];
   if (shape.type === "point") return ["x", "y"];
   if (shape.type === "cog") return key === "center" ? ["x", "y"] : [];
+  if (shape.type === "bezier")
+    return key === "p0" || key === "p3" ? [`${key}.x`, `${key}.y`] : [];
   return [];
 }
 
@@ -519,9 +549,30 @@ export function solveConstraints(inputShapes, constraints, options = {}) {
   return {
     shapes: rederiveAllCorners(finalArr),
     ok: res.ok,
+    exact: res.exact,
     maxResidual: res.maxResidual,
   };
 }
+
+// The shapes any constraint names.  A bezier no constraint names has nothing
+// to move it, and an imported spline is a chain of dozens with none between
+// its pieces: given no variables, they cost the dense solve nothing.  A name
+// missed here only holds that bezier still, as every bezier once was.
+function beziersNamed(constraints) {
+  const named = new Set();
+  for (const c of constraints || [])
+    for (const [k, v] of Object.entries(c)) {
+      if (Number.isInteger(v) && /Idx$/.test(k)) named.add(v);
+      else if (Array.isArray(v) && /Idxs$|^shapes[AB]$/.test(k))
+        for (const i of v) if (Number.isInteger(i)) named.add(i);
+    }
+  return named;
+}
+
+// How near solved a sketch is left when it can be: far inside the region
+// finder's 1e-4, and above where a converged solve already sits (about 1e-9),
+// so the polish below costs nothing then.
+const POLISH_TOL = 1e-7;
 
 // Core Levenberg–Marquardt solve of the raw constraint system (no corner
 // handling — see solveConstraints).  options:
@@ -529,8 +580,10 @@ export function solveConstraints(inputShapes, constraints, options = {}) {
 //   fixed      - Set of "shapeIdx:field" coordinates to hold (e.g. a dragged point)
 //   reg        - weak regularization weight toward the start positions
 //   maxIter, successTol
-// Returns { shapes, ok, maxResidual }.  ok is false if it couldn't get every
-// constraint within successTol — the caller rejects the change in that case.
+// Returns { shapes, ok, exact, maxResidual }.  ok is false if it couldn't get
+// every constraint within successTol — the caller rejects the change in that
+// case.  exact says it got them within POLISH_TOL: a try that pins most of
+// the sketch is ok while the pins hold a constraint just short of true.
 function solveCore(inputShapes, constraints, options = {}) {
   const {
     variables = null,
@@ -544,15 +597,17 @@ function solveCore(inputShapes, constraints, options = {}) {
   const base = inputShapes.map((s) => ({ ...s }));
   // Variable layout.
   const specs = [];
+  const named = beziersNamed(constraints);
   base.forEach((s, i) => {
+    if (s?.type === "bezier" && !named.has(i)) return;
     for (const f of varFields(s)) specs.push({ i, f });
   });
   const N = specs.length;
   const cs = (constraints || []).filter((c) => c.type !== undefined);
   if (N === 0 || cs.length === 0)
-    return { shapes: base, ok: true, maxResidual: 0 };
+    return { shapes: base, ok: true, exact: true, maxResidual: 0 };
 
-  let x = specs.map(({ i, f }) => base[i][f]);
+  let x = specs.map(({ i, f }) => fieldValue(base[i], f));
   const x0 = x.slice();
   const regW = Math.sqrt(reg);
   const fixedW = 1e4;
@@ -590,7 +645,7 @@ function solveCore(inputShapes, constraints, options = {}) {
   const shapesAt = (xv) => {
     const out = base.map((s) => ({ ...s }));
     specs.forEach(({ i, f }, j) => {
-      out[i][f] = xv[j];
+      out[i] = withField(out[i], f, xv[j]);
     });
     return out;
   };
@@ -606,9 +661,9 @@ function solveCore(inputShapes, constraints, options = {}) {
   let r = fullRes(x);
   let c = cost(r);
   const h = 1e-6;
-  const iterate = (iters) => {
+  const iterate = (iters, done = () => false) => {
     for (let iter = 0; iter < iters; iter++) {
-      if (c < 1e-18) break;
+      if (c < 1e-18 || done()) break;
       const M = r.length;
       // Numerical Jacobian J (M×N).
       const J = Array.from({ length: M }, () => new Array(N).fill(0));
@@ -665,21 +720,30 @@ function solveCore(inputShapes, constraints, options = {}) {
     for (const v of rr) m = Math.max(m, Math.abs(v));
     return m;
   };
-  // The weak gauge-fixing reg can floor a larger system's convergence a little
-  // above successTol (the virtual-corner sharp polygon is the usual culprit).
-  // The reg pass has already chosen the LOCAL solution — its purpose is served
-  // — so a short polish from here with the reg scaled down tightens the actual
-  // constraint satisfaction without disturbing that locality.
-  if (realResidual(x) > successTol) {
+  // The weak gauge-fixing reg can floor a larger system's convergence above
+  // successTol (the virtual-corner sharp polygon is the usual culprit), and a
+  // drag's stiffened far points floor it below: a drag that made a stepped
+  // outline translate left its corners 2e-4 apart, which passed as solved,
+  // drew as closed, and had no region to extrude, since the region finder
+  // joins points within 1e-4 (closedLoops.js).  The reg pass has already
+  // chosen the LOCAL solution -- its purpose is served -- so a short polish
+  // from here with the reg scaled down tightens the actual constraint
+  // satisfaction without disturbing that locality.
+  if (realResidual(x) > POLISH_TOL) {
     regWeight = regWeight.map((w, j) => (isFixed[j] ? w : w * 1e-3));
     r = fullRes(x);
     c = cost(r);
     lambda = 1e-3;
-    iterate(40);
+    iterate(40, () => realResidual(x) <= POLISH_TOL);
   }
   const finalShapes = shapesAt(x);
   const maxResidual = realResidual(x);
-  return { shapes: finalShapes, ok: maxResidual < successTol, maxResidual };
+  return {
+    shapes: finalShapes,
+    ok: maxResidual < successTol,
+    exact: maxResidual <= POLISH_TOL,
+    maxResidual,
+  };
 }
 
 // Join two points with a coincident constraint by SOLVING the whole sketch.
@@ -734,7 +798,11 @@ export function solveJoinPoints(shapes, constraints, a, b, options = {}) {
   const changed = new Map();
   res.shapes.forEach((shape, i) => {
     const before = shapes[i];
-    if (varFields(shape).some((f) => shape[f] !== before[f]))
+    if (
+      varFields(shape).some(
+        (f) => fieldValue(shape, f) !== fieldValue(before, f),
+      )
+    )
       changed.set(i, shape);
   });
   return changed;

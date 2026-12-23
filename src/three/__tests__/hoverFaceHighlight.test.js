@@ -9,9 +9,11 @@ import { describe, it, expect, vi } from "vitest";
 import * as THREE from "three";
 import { createHighlightHelpers } from "../cameraControls/highlights.js";
 
+// Mutable so a test can turn chain selection on, as the app has it by default.
+const storeState = { variables: [] };
 vi.mock("../../store", () => {
   const useStore = () => null;
-  useStore.getState = () => ({ variables: [] });
+  useStore.getState = () => storeState;
   return { useStore };
 });
 
@@ -210,6 +212,89 @@ describe("hover face highlight (Alt-hover) does not include the opposite face", 
     // Every overlay vertex MUST come from the left plateau (x in [0, 1]).
     for (let i = 0; i < posAttr.count; i++) {
       expect(posAttr.getX(i)).toBeLessThanOrEqual(1.0001);
+    }
+  });
+});
+
+// A face an extrude (or a sketch) can take is flat, and the hover has to show
+// that face.  With chain selection on it grew across every edge bending less
+// than the curve-detection angle, and a fillet meets its flat faces
+// tangentially, so hovering the top of a filleted box lit the whole body but
+// its bottom (106 of 108 triangles, measured on OCC's mesh).
+describe("a flat-face pick highlights only the flat face", () => {
+  // A 4 x 3 top at y = 1, a quarter-round of radius 0.5 down its +x edge in
+  // eight facets, and a side wall below that: one smooth run.
+  const filleted = () => {
+    const p = [];
+    const quad = (a, b, c, d) => p.push(...a, ...b, ...c, ...a, ...c, ...d);
+    quad([0, 1, 0], [0, 1, 3], [3.5, 1, 3], [3.5, 1, 0]);
+    let prev = [3.5, 1];
+    for (let k = 1; k <= 8; k++) {
+      const t = (k / 8) * (Math.PI / 2);
+      const next = [3.5 + 0.5 * Math.sin(t), 0.5 + 0.5 * Math.cos(t)];
+      quad(
+        [prev[0], prev[1], 0],
+        [prev[0], prev[1], 3],
+        [next[0], next[1], 3],
+        [next[0], next[1], 0],
+      );
+      prev = next;
+    }
+    quad([4, 0.5, 0], [4, 0.5, 3], [4, -2, 3], [4, -2, 0]);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute(
+      "position",
+      new THREE.BufferAttribute(new Float32Array(p), 3),
+    );
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial());
+    mesh.userData.itemId = 1;
+    mesh.updateMatrixWorld(true);
+    return mesh;
+  };
+  const litTriangles = (opts) => {
+    const refs = {
+      faceHighlightRef: makeFakeRef(),
+      edgeHighlightRef: makeFakeRef(),
+      pointHighlightRef: makeFakeRef(),
+    };
+    const helpers = createHighlightHelpers({
+      scene: new THREE.Scene(),
+      ...refs,
+      itemsRef: { current: [{ id: 1, type: "csg" }] },
+    });
+    helpers.applyFaceHighlight(
+      {
+        object: filleted(),
+        face: { normal: new THREE.Vector3(0, 1, 0) },
+        faceIndex: 0,
+      },
+      0x88ccff,
+      opts,
+    );
+    return (
+      refs.faceHighlightRef.current.geometry.getAttribute("position").count / 3
+    );
+  };
+
+  it("stops at the fillet with chain selection on", () => {
+    Object.assign(storeState, {
+      selChain: true,
+      curveDetectionAngleDeg: 30,
+      selectionOverride: ["face"],
+    });
+    try {
+      // The chained hover still runs on round the fillet: that is what a
+      // chamfer's face pick wants.
+      expect(litTriangles()).toBeGreaterThan(2);
+      const lit = litTriangles({ flat: true });
+      expect(lit, `lit ${lit} triangles, the top is 2`).toBe(2);
+    } finally {
+      for (const k of [
+        "selChain",
+        "curveDetectionAngleDeg",
+        "selectionOverride",
+      ])
+        delete storeState[k];
     }
   });
 });

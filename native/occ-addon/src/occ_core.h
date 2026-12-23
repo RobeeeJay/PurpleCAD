@@ -260,6 +260,14 @@ std::map<std::string, TopoDS_Shape> NameEdgesByFacePairs(
     const std::map<std::string, TopoDS_Shape>& faceNames);
 int StoreNamedSolid(const TopoDS_Shape& s,
                     std::map<std::string, TopoDS_Shape> faces);
+TopoDS_Face ResolveNamedFace(
+    const TopoDS_Shape& shape,
+    const std::map<std::string, TopoDS_Shape>* named,
+    const std::string& name);
+TopoDS_Edge ResolveNamedEdge(
+    const TopoDS_Shape& shape,
+    const std::map<std::string, TopoDS_Shape>* named,
+    const std::string& name);
 TopoDS_Face MostCommonAdjacentFace(const TopoDS_Shape& shape,
                                    const std::vector<SelectedEdge>& edges);
 std::vector<SelectedEdge> SelectSubGeoEdges(
@@ -290,6 +298,35 @@ struct InvalidBevel : std::runtime_error {
 // first tries a fixed copy.
 TopoDS_Shape RequireValidBevel(const TopoDS_Shape& result, const char* what,
                                const TopoDS_Shape& source, bool repair = false);
+
+// A round wider than a face beside its edge is tall, run over that face and
+// cut off where it meets the face beyond (occ_overflow.cc); null if not so.
+TopoDS_Shape FilletOverflow(const TopoDS_Shape& body,
+                            const std::vector<TopoDS_Edge>& edges, double r);
+
+// A closed loop in the XY plane from its polygon and packed curve runs
+// (occ_build.cc): exact edges where a run gives them, straight ones between.
+TopoDS_Wire PlanarLoopWire(const double* pts, size_t n, const double* runs,
+                           size_t runsLen);
+
+// Offset Faces where the push/pull prism is the offset (occ_offset_prism.cc).
+// A column the prisms need beside them: `edge` swept along `a`, then `b`.
+struct EdgeColumn {
+  TopoDS_Edge edge;
+  gp_Vec a, b;
+};
+// The outward normal of `face` at fraction `t` along `edge`.
+bool NormalAlongEdge(const TopoDS_Face& face, const TopoDS_Edge& edge,
+                     double t, gp_Dir& out);
+// Whether offsetting `faces` by `distance` is the same solid as sweeping each
+// into a prism, plus the `columns` it needs.
+bool PrismMatchesOffset(const TopoDS_Shape& shape,
+                        const std::vector<TopoDS_Face>& faces, double distance,
+                        std::vector<EdgeColumn>* columns);
+// What offsetting `face` by `vec` adds or takes away, its chamfers carried.
+TopoDS_Shape OffsetColumn(
+    const TopoDS_Face& face, const gp_Vec& vec, const gp_Dir& out,
+    const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces);
 
 // ── Exported functions (registered in occ_io.cc) ────────────────────────
 
@@ -322,6 +359,8 @@ Val MakeThread(Js& js);
 Val EnrichSubGeo(Js& js);
 // occ_pushpull.cc
 Val PushPullFaces(Js& js);
+// occ_wrap.cc
+Val MakeWrappedRelief(Js& js);
 // occ_io.cc
 Val TessellateShape(Js& js);
 Val FaceNames(Js& js);

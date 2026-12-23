@@ -1,13 +1,17 @@
-// Text laid along a sketch path: a line, arc, circle, ellipse or bezier.  Each
-// glyph is placed whole, standing on the path at its middle and turned to the
-// path's direction there, so on a straight line the text reads exactly as the
-// ordinary Text tool's would, only turned to the line.  The text shape keeps
-// its own text, height and font, plus `path: { offset, align, flip }`; a
-// `textPath` constraint names the path, so the glyphs follow it whenever the
-// sketch changes (applyTextPathConstraints, run with the mirror and pattern
-// copies) and the constraint goes with the path if the path is deleted.
+// Text laid along a sketch path: a line, arc, circle, ellipse or bezier, and
+// on through the lines, arcs and beziers joined end to end with it
+// (pathChain).  Each glyph is placed whole, standing on the path at its middle
+// and turned to the path's direction there, so on a straight line the text
+// reads exactly as the ordinary Text tool's would, only turned to the line.
+// The text shape keeps its own text, height and font, plus
+// `path: { offset, align, flip, spacing, below }`; a `textPath` constraint
+// names the picked shape, so the glyphs follow the path whenever the sketch
+// changes (applyTextPathConstraints, run with the mirror and pattern copies),
+// joins included, and the constraint goes with that shape if it is deleted.
 
 import {
+  averageCharWidth,
+  capTop,
   glyphAdvance,
   isFontAvailable,
   makeTextShape,
@@ -21,11 +25,133 @@ export const TEXT_PATH_TYPES = ["line", "arc", "circle", "ellipse", "bezier"];
 
 const TAU = Math.PI * 2;
 
+// The ends a shape joins others by, its start first.
+const PATH_ENDS = {
+  line: ["start", "end"],
+  arc: ["start", "end"],
+  bezier: ["p0", "p3"],
+};
+
+// The path a text on `shapes[idx]` follows: that shape carried on through
+// every line, arc and bezier joined end to end with it by coincident
+// constraints, run the picked shape's way.  It stops where the path branches
+// (three ends joined at one point) and is closed when it comes back round to
+// the picked shape's start.  The picked shape alone when nothing joins it;
+// otherwise `{ type: "chain", pieces: [{ shape, reversed }], closed }`, which
+// pathFrame lays out as one path.
+export function pathChain(shapes, constraints, idx) {
+  const picked = shapes[idx];
+  if (!picked || !PATH_ENDS[picked.type]) return picked;
+  // Which ends are joined, through any number of coincidents.
+  const id = (i, k) => `${i}:${k}`;
+  const parent = new Map();
+  const find = (a) => {
+    let r = a;
+    while (parent.has(r)) r = parent.get(r);
+    if (r !== a) parent.set(a, r);
+    return r;
+  };
+  const points = new Map();
+  for (const c of constraints || []) {
+    if (c.type !== "coincident") continue;
+    const a = { i: c.shapeAIdx, k: c.pointA };
+    const b = { i: c.shapeBIdx, k: c.pointB };
+    points.set(id(a.i, a.k), a);
+    points.set(id(b.i, b.k), b);
+    const ra = find(id(a.i, a.k));
+    const rb = find(id(b.i, b.k));
+    if (ra !== rb) parent.set(ra, rb);
+  }
+  if (!points.size) return picked;
+  const joined = new Map();
+  for (const [key, m] of points) {
+    const r = find(key);
+    if (!joined.has(r)) joined.set(r, []);
+    joined.get(r).push(m);
+  }
+  // The one path end joined to end `k` of shape `i`, or null where none is or
+  // the path branches.
+  const across = (i, k) => {
+    const others = (joined.get(find(id(i, k))) ?? []).filter(
+      (m) =>
+        !(m.i === i && m.k === k) &&
+        PATH_ENDS[shapes[m.i]?.type]?.includes(m.k),
+    );
+    return others.length === 1 ? others[0] : null;
+  };
+  const [startKey, endKey] = PATH_ENDS[picked.type];
+  const pieces = [{ shape: picked, reversed: false }];
+  const used = new Set([idx]);
+  let closed = false;
+  // On from the picked shape's end, each next shape entered by the end
+  // joined to the last one's.
+  for (let i = idx, k = endKey; ;) {
+    const m = across(i, k);
+    if (!m) break;
+    if (m.i === idx && m.k === startKey) {
+      closed = true;
+      break;
+    }
+    if (used.has(m.i)) break;
+    const [s0, s1] = PATH_ENDS[shapes[m.i].type];
+    pieces.push({ shape: shapes[m.i], reversed: m.k === s1 });
+    used.add(m.i);
+    i = m.i;
+    k = m.k === s1 ? s0 : s1;
+  }
+  // Back from its start, each shape before left by the end joined on.
+  if (!closed)
+    for (let i = idx, k = startKey; ;) {
+      const m = across(i, k);
+      if (!m || used.has(m.i)) break;
+      const [s0, s1] = PATH_ENDS[shapes[m.i].type];
+      pieces.unshift({ shape: shapes[m.i], reversed: m.k === s0 });
+      used.add(m.i);
+      i = m.i;
+      k = m.k === s0 ? s1 : s0;
+    }
+  return pieces.length === 1 && !closed
+    ? picked
+    : { type: "chain", pieces, closed };
+}
+
 // Where a point at distance `s` along the path sits, and which way the path
 // runs there: { x, y, tx, ty } with (tx, ty) a unit vector.  Beyond either end
 // the path is carried on straight along its end direction.
 export function pathFrame(shape) {
   if (!shape) return null;
+  if (shape.type === "chain") {
+    // A piece of no length (two joined points) is passed over.
+    const frames = shape.pieces
+      .map(({ shape: piece, reversed }) => {
+        const f = pathFrame(piece);
+        if (!f || !reversed) return f;
+        return {
+          length: f.length,
+          at: (t) => {
+            const p = f.at(f.length - t);
+            return { ...p, tx: -p.tx, ty: -p.ty };
+          },
+        };
+      })
+      .filter(Boolean);
+    if (!frames.length) return null;
+    const starts = [];
+    let length = 0;
+    for (const f of frames) {
+      starts.push(length);
+      length += f.length;
+    }
+    return {
+      length,
+      closed: shape.closed,
+      at: (s) => {
+        let k = 0;
+        while (k < frames.length - 1 && s > starts[k] + frames[k].length) k++;
+        return frames[k].at(s - starts[k]);
+      },
+    };
+  }
   if (shape.type === "line") {
     const dx = shape.x2 - shape.x1;
     const dy = shape.y2 - shape.y1;
@@ -50,6 +176,7 @@ export function pathFrame(shape) {
     const length = r * sweep;
     return {
       length,
+      closed: shape.type === "circle",
       at: (s) => {
         const clamped = Math.min(Math.max(s, 0), length);
         const a = a0 + clamped / r;
@@ -66,7 +193,8 @@ export function pathFrame(shape) {
     };
   }
   const samples = samplePath(shape);
-  return samples ? polylineFrame(samples) : null;
+  const frame = samples && polylineFrame(samples);
+  return frame && { ...frame, closed: shape.type === "ellipse" };
 }
 
 const CURVE_SAMPLES = 256;
@@ -135,10 +263,27 @@ function polylineFrame(pts) {
 // in sketch coordinates.  `offset` moves the text along the path from where
 // `align` puts it: "start" begins it `offset` from the path's start, "center"
 // centres it on the path's middle, "end" ends it `offset` before the path's
-// end.  `flip` runs the text the other way along the path, on the other side.
+// end, "fit" begins it `offset` from the start and spreads the letters by one
+// even extra gap after each (before each but the first on an open path) so
+// they fill the path -- as Fusion's Fit on Path does, measured on two of its
+// medals' rims against Fusion's own lettering.  `spacing` puts that much more
+// between letters, as a percentage of the font's average character width
+// (Fusion's measure, from a blind's suits at 40%); fit ignores it.  `below`
+// hangs the letters under the path, the top of a capital at it, reading the
+// same way.  `flip` runs the text the other way along the path, on its other
+// side.
 // Null when the path can't carry text; [] when the font has no outlines yet.
 export function pathTextLoops(
-  { text, height, font, offset = 0, align = "start", flip = false },
+  {
+    text,
+    height,
+    font,
+    offset = 0,
+    align = "start",
+    flip = false,
+    spacing = 0,
+    below = false,
+  },
   pathShape,
   tolerance = 0,
 ) {
@@ -147,12 +292,21 @@ export function pathTextLoops(
   const chars = [...String(text).replace(/\n/g, " ")];
   const advances = chars.map((ch) => glyphAdvance(ch, height, font));
   const width = advances.reduce((a, b) => a + b, 0);
+  const gaps = frame.closed ? chars.length : chars.length - 1;
+  const gap =
+    align === "fit"
+      ? gaps > 0
+        ? (frame.length - width) / gaps
+        : 0
+      : (spacing / 100) * averageCharWidth(height, font);
+  const span = width + Math.max(chars.length - 1, 0) * gap;
   const start =
     align === "center"
-      ? (frame.length - width) / 2 + offset
+      ? (frame.length - span) / 2 + offset
       : align === "end"
-        ? frame.length - width - offset
+        ? frame.length - span - offset
         : offset;
+  const lift = below ? -capTop(height, font) : 0;
   const at = flip
     ? (s) => {
         const f = frame.at(frame.length - s);
@@ -163,11 +317,16 @@ export function pathTextLoops(
   let pen = start;
   chars.forEach((ch, i) => {
     const half = advances[i] / 2;
-    const { x, y, tx, ty } = at(pen + half);
+    // Round a closed path the text carries on past its start, not off it.
+    const s = pen + half;
+    const { x, y, tx, ty } = at(
+      frame.closed ? ((s % frame.length) + frame.length) % frame.length : s,
+    );
     // The glyph's baseline middle goes onto the path, turned to its direction.
     const place = (p) => {
       const u = p.x - half;
-      return { x: x + u * tx - p.y * ty, y: y + u * ty + p.y * tx };
+      const v = p.y + lift;
+      return { x: x + u * tx - v * ty, y: y + u * ty + v * tx };
     };
     for (const loop of textToLoops(ch, height, font, tolerance))
       out.push({
@@ -180,7 +339,7 @@ export function pathTextLoops(
           p3: place(r.p3),
         })),
       });
-    pen += advances[i];
+    pen += advances[i] + gap;
   });
   return out;
 }
@@ -190,12 +349,21 @@ export function pathTextLoops(
 // reads text outlines -- region finding, drawing, exploding -- reads these the
 // same way.  Null when the path can't carry text.
 export function makePathTextShape(
-  { text, height, font, offset = 0, align = "start", flip = false },
+  {
+    text,
+    height,
+    font,
+    offset = 0,
+    align = "start",
+    flip = false,
+    spacing = 0,
+    below = false,
+  },
   pathShape,
   tolerance = 0,
 ) {
   const loops = pathTextLoops(
-    { text, height, font, offset, align, flip },
+    { text, height, font, offset, align, flip, spacing, below },
     pathShape,
     tolerance,
   );
@@ -223,7 +391,7 @@ export function makePathTextShape(
       })),
     ),
     contourTol: tolerance,
-    path: { offset, align, flip },
+    path: { offset, align, flip, spacing, below },
   };
 }
 
@@ -235,7 +403,7 @@ export function applyTextPathConstraints(shapes, constraints) {
   for (const c of constraints) {
     if (c.type !== "textPath") continue;
     const t = out[c.shapeIdx];
-    const path = out[c.pathIdx];
+    const path = pathChain(out, constraints, c.pathIdx);
     if (t?.type !== "text" || !t.path || !path || !isFontAvailable(t.font))
       continue;
     const next = makePathTextShape(
@@ -259,9 +427,10 @@ function sameOutline(a, b) {
 }
 
 // The text shape a Text dialog draft describes: laid on its path when the
-// draft has one (`pathIdx` into `shapes`), else plain text at its anchor.  The
+// draft has one (`pathIdx` into `shapes`, carried on through what
+// `constraints` join to it), else plain text at its anchor.  The
 // preview and Confirm both build through this, so they can't disagree.
-export function draftTextShape(draft, shapes, tolerance = 0) {
+export function draftTextShape(draft, shapes, tolerance = 0, constraints = []) {
   const height = (draft.heightMm || 0) / MM_PER_UNIT;
   if (draft.pathIdx != null)
     return makePathTextShape(
@@ -272,8 +441,10 @@ export function draftTextShape(draft, shapes, tolerance = 0) {
         offset: (draft.offsetMm || 0) / MM_PER_UNIT,
         align: draft.align || "start",
         flip: !!draft.flip,
+        spacing: draft.spacing || 0,
+        below: !!draft.below,
       },
-      shapes[draft.pathIdx],
+      pathChain(shapes, constraints, draft.pathIdx),
       tolerance,
     );
   return makeTextShape({

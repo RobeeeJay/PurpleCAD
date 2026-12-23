@@ -111,7 +111,7 @@ export default function SweepOverlay() {
     }
     setSweepParams({ twistTurns: twistVal });
     cc?.updateSweepPreview?.();
-  }, [pipeReady, twistValid, twistVal, params.autoRotate]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pipeReady, twistValid, twistVal, params.autoRotate, params.inPlace]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Esc cancels the whole tool from any phase.
   useEffect(() => {
@@ -167,6 +167,7 @@ export default function SweepOverlay() {
             aria-label="Turns the profile makes as it travels along the path. 0 sweeps it flat; 1 twists it through a full turn."
             variables={variables}
             autoFocus
+            disabled={!!params.inPlace}
             value={twist}
             onChange={(e) => setTwist(e.target.value)}
             onKeyDown={(e) => {
@@ -193,9 +194,28 @@ export default function SweepOverlay() {
             <input
               type="checkbox"
               checked={!!params.autoRotate}
+              disabled={!!params.inPlace}
               onChange={(e) => setSweepParams({ autoRotate: e.target.checked })}
             />
             Auto-rotate
+          </label>
+          <label
+            style={{
+              fontSize: 11,
+              color: "#ccc",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              marginRight: 8,
+            }}
+            data-tooltip="Sweep the profile from where it is drawn, instead of moving it to the start of the path"
+          >
+            <input
+              type="checkbox"
+              checked={!!params.inPlace}
+              onChange={(e) => setSweepParams({ inPlace: e.target.checked })}
+            />
+            In place
           </label>
           <button
             type="button"

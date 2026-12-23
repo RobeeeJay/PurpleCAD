@@ -547,6 +547,53 @@ describe("an Offset Faces result is a solid later steps can build on", () => {
     expect(Math.abs(v - want), `volume ${v}, want ${want}`).toBeLessThan(1e-9);
   });
 
+  // A cut can leave a body in two lumps, which Fusion keeps as one body when
+  // it names neither apart (a tape dispenser's sliver).  BRepOffset refuses
+  // shells that aren't connected, so the lump holding the face is offset on
+  // its own and the other kept as it was.
+  it("offsets a face of one solid of a body made of two", () => {
+    // A cone's side, whose caps aren't square to it, so BRepOffset moves it.
+    const cone = () => addon.makeCone(0, 1, 0.5, 1);
+    const body = addon.booleanOp(
+      [cone(), addon.makeBox(10, 0, 0, 11, 1, 1)],
+      "union",
+    );
+    const n = Math.hypot(1, 0.5);
+    const side = {
+      faces: [
+        {
+          nx: 1 / n,
+          ny: 0.5 / n,
+          nz: 0,
+          cx: 0.75,
+          cy: 0.5,
+          cz: 0,
+          onFace: true,
+        },
+      ],
+    };
+    for (const d of [0.1, -0.05]) {
+      const moved = addon.pushPullFaces(body, side, d, true);
+      // The cone offset alone, and the box as it was.
+      const want =
+        addon.shapeVolume(addon.pushPullFaces(cone(), side, d, true)) + 1;
+      const v = addon.shapeVolume(moved);
+      expect(
+        Math.abs(v - want),
+        `by ${d}: volume ${v}, want ${want}`,
+      ).toBeLessThan(1e-9);
+      const box = addon.booleanOp(
+        [moved, addon.makeBox(5, -5, -5, 15, 5, 5)],
+        "intersection",
+      );
+      const bv = addon.shapeVolume(box);
+      expect(Math.abs(bv - 1), `by ${d}: the box's volume ${bv}`).toBeLessThan(
+        1e-9,
+      );
+      expect(takesBoolean(moved), `by ${d}: a boolean takes it`).toBe(true);
+    }
+  });
+
   // Pocket ceilings offset down flush with the bottom.  BRepOffset left this
   // plate's bottom in five faces, and on a Fusion import's base gave an
   // invalid solid.  Each ceiling's neighbours are square to it, so the offset
@@ -775,6 +822,38 @@ describe("an Offset Faces result is a solid later steps can build on", () => {
     }
   });
 
+  // A peg standing on the face, its foot chamfered: the face's loop round
+  // the foot is the cone's wide circle, and the cone runs up out of the face
+  // to the peg.  Fusion carries the chamfer whole with the face, as it does a
+  // countersink's, and the plain peg above it gets shorter (a tape
+  // dispenser's hinge peg); BRepOffset left two faces elsewhere on that body
+  // unorientable.
+  it("carries a peg's chamfered foot along with the face it stands on", () => {
+    const part = (top) =>
+      addon.booleanOp(
+        [
+          addon.booleanOp(
+            [
+              addon.makeBox(-2, 0, -2, 2, top, 2),
+              addon.makeCylinder(top, 0.15, 2 - top),
+            ],
+            "union",
+          ),
+          addon.makeCone(top, 0.3, 0.15, 0.15),
+        ],
+        "union",
+      );
+    const face = {
+      faces: [{ nx: 0, ny: 1, nz: 0, cx: 1.5, cy: 1, cz: 1.5, onFace: true }],
+    };
+    for (const d of [0.1, -0.05]) {
+      const moved = addon.pushPullFaces(part(1), face, d, true);
+      const gap = apart(moved, part(1 + d));
+      expect(gap, `by ${d}: volume apart ${gap}`).toBeLessThan(1e-9);
+      expect(takesBoolean(moved), `by ${d}: a boolean takes it`).toBe(true);
+    }
+  });
+
   // BRepOffset rebuilds every face of the body, and where it meets two
   // spline sides again it can leave a vertex a micron or so further from the
   // new edge than the tolerance it gave it.  BRepCheck then calls the solid
@@ -955,5 +1034,75 @@ describe("an Offset Faces result is a solid later steps can build on", () => {
     );
     const gap = apart(grown, addon.makeBox(0, 0, 0, 1.2, 1, 1.2));
     expect(gap, `volume apart ${gap}`).toBeLessThan(1e-9);
+  });
+
+  // Fusion makes room round an emboss by offsetting the floor of the pocket
+  // it leaves.  On a tape dispenser that floor is a cylinder and the pocket's
+  // round ends are ruled, and BRepOffset couldn't offset them together.  Each
+  // side runs on along the floor's normals, so the floor thickened along
+  // them is the offset.
+  it("offsets a slot's floor in a cylinder, its ruled ends running on", async () => {
+    const { buildEmbossStamp } = await import("../embossGeometry.js");
+    const { buildEmbossStampShape } = await import("../occOps.js");
+    const { regionsWithShapes } =
+      await import("../sceneObjects/closedLoops.js");
+    const end = (cx, a0) => ({
+      type: "arc",
+      cx,
+      cy: 0,
+      r: 0.15,
+      startAngle: a0,
+      endAngle: a0 + Math.PI,
+    });
+    const [g] = regionsWithShapes(
+      [
+        { type: "line", x1: -0.25, y1: -0.15, x2: 0.25, y2: -0.15 },
+        { type: "line", x1: 0.25, y1: 0.15, x2: -0.25, y2: 0.15 },
+        end(0.25, -Math.PI / 2),
+        end(-0.25, Math.PI / 2),
+      ],
+      32,
+      0.05,
+    );
+    const O = { x: 0, y: 0, z: 0 };
+    // Sunk 0.05 into a cylinder of radius 1 along Y, where it faces +X.
+    const stamp = buildEmbossStamp(
+      [
+        {
+          polygon2D: g.polygon,
+          holes: [],
+          curves2D: g.curves,
+          position: O,
+          rotation: O,
+        },
+      ],
+      { cx: 1, cy: 0, cz: 0, nx: 1, ny: 0, nz: 0 },
+      { projection: "conform", distanceMm: 0.5, scale: 1, deboss: true },
+      [],
+      null,
+      { cylinder: { ax: 0, ay: 1, az: 0, cx: 0, cy: 0, cz: 0, radius: 1 } },
+    );
+    const body = addon.booleanOp(
+      [addon.makeCylinder(-1, 1, 2), buildEmbossStampShape(stamp)],
+      "difference",
+    );
+    const floor = {
+      faces: [{ nx: 1, ny: 0, nz: 0, cx: 0.95, cy: 0, cz: 0, onFace: true }],
+    };
+    // The slot's area on the wall, which shrinks with the radius as r / 1.
+    const area = 0.5 * 0.3 + Math.PI * 0.15 ** 2;
+    for (const d of [-0.02, 0.01]) {
+      const moved = addon.pushPullFaces(body, floor, d, true);
+      expect(moved, `offset by ${d}`).toBeGreaterThan(0);
+      const r = 0.95 + d;
+      const want =
+        addon.shapeVolume(body, 1e-7) + (area * (r * r - 0.95 * 0.95)) / 2;
+      const v = addon.shapeVolume(moved, 1e-7);
+      expect(
+        Math.abs(v - want),
+        `by ${d}: volume ${v}, want ${want}`,
+      ).toBeLessThan(1e-7);
+      expect(takesBoolean(moved), `by ${d}: a boolean takes it`).toBe(true);
+    }
   });
 });

@@ -54,16 +54,66 @@ geometry is in its component's own frame, and Fusion places the component by
 its occurrence's transform, so the importer needs the component to build the
 feature where Fusion shows it.  The component itself is still never walked
 (parentComponent is in SKIP); only its name is read.
+
+Version 13 writes the point half way along each sketch arc and elliptical
+arc, in sketch space.
+Start, end and centre don't say which way round the arc goes, and the
+importer took them anticlockwise, which held until a Raspberry Pi case's
+copied logo had ten arcs that run clockwise: one is 9 degrees in Fusion and
+351 the other way round.  The middle settles it without assuming anything about
+which end Fusion's own geometry starts from.
+
+Version 14 writes the curve a text along a path follows, by token, and how it
+sits on it (above or below, its alignment and spacing).  The sketch's texts
+were reflected one level too shallow to show more than the definition's type,
+so the importer had no curve to lay them on: a medal's rim lettering was
+left out, and the medal came out 10.6% heavy without the cut of it.
+
+Version 15 writes where Fusion's own parametrisation of that curve starts and
+which way it runs, and every text's letters as Fusion draws them (the end
+points of the curves SketchText.asCurves gives).  A circle's centre and
+radius don't say where Fusion starts it, and laid from its leftmost point a
+blind's rim suits came in 3 degrees from Fusion's while a medal's matched;
+the letters themselves settle that, and which way text runs along a line.
+
+Version 16 writes an Emboss feature's profiles.  "profiles" is skipped
+everywhere else (a sketch's are written by sketch()), and that skipped
+Emboss's too, so a dump said which faces an emboss raised and by how much
+but not what shape: a tape dispenser's two halves each lost an emboss, and
+the Offset Faces after it found no pocket to offset.
+
+Version 17 writes the body a box, cylinder, sphere or torus primitive made,
+face by face with each face's exact surface (a plane's origin and normal, a
+cylinder's axis and radius, a sphere's centre and radius), and its bounding
+box and volume.  Fusion's API gives a primitive's sizes as parameters but
+nothing about where it is, so 34 primitives in the sample dumps had nothing
+to place them by.  It also writes the start and end faces of an extrude
+that starts from or runs up to a face, a plane or a vertex: a dump couldn't
+say what the entity was for some (a chess board's, a light diffuser's), and
+the faces the extrude made say where it ended up.
+
+Version 18 writes mesh bodies.  A mesh is a list of thousands of points and
+triangles, and the reflection kept the first 25 of each, so no dump held a
+whole mesh: 26 sample designs insert one and convert, repair or reduce it.
+Each mesh body is now written once as a binary STL file beside the dump (in
+cm, in its component's frame, quads and polygons split into triangles), and
+the dump names the file wherever the body turns up: the bodies a mesh
+feature such as Convert Mesh takes, every mesh body after each Base Mesh
+Feature and mesh feature (an inserted mesh is listed by no property of the
+feature that inserted it), and every mesh body at the end, in "meshBodies".
+The same mesh read twice is written once.
 """
 import base64
+import hashlib
 import json
 import os
+import struct
 import traceback
 
 import adsk.core
 import adsk.fusion
 
-VERSION = 12
+VERSION = 18
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -94,6 +144,13 @@ SKIP = {
 # other two load the same source.  The importer reads none of them.
 SKIP_BY_KIND = {
     "DeriveFeature": {"excludedEntities", "sourceDesign", "sourceEntities"},
+}
+
+# Properties SKIP leaves out that one kind of object needs.  An emboss's
+# profiles are its shape, and only readable rolled back to it, so they reach
+# the dump as the feature's inputs.
+KEEP_BY_KIND = {
+    "EmbossFeature": {"profiles"},
 }
 
 # Objects written as a name, never walked.
@@ -318,6 +375,8 @@ def value(v, depth):
     if kind == "BRepBody":
         # Bodies are summarised once in the top-level "bodies" list.
         return ref(v)
+    if kind == "MeshBody":
+        return mesh_body(v)
     if is_collection(v):
         n = v.count
         limit = list_limit(v.item(0)) if n else MAX_ITEMS
@@ -336,7 +395,8 @@ def value(v, depth):
 def reflect(obj, depth):
     out = ref(obj)
     cls = type(obj)
-    skip = SKIP | SKIP_BY_KIND.get(kind_of(obj), set())
+    kind = kind_of(obj)
+    skip = (SKIP - KEEP_BY_KIND.get(kind, set())) | SKIP_BY_KIND.get(kind, set())
     for name in sorted(dir(cls)):
         if name.startswith("_") or name in skip:
             continue
@@ -392,6 +452,10 @@ def sketch_curve(c):
             out["start"] = sketch_point(c.startSketchPoint)
             out["end"] = sketch_point(c.endSketchPoint)
             out["radius"] = c.radius
+            ev = c.geometry.evaluator
+            ok, a, b = ev.getParameterExtents()
+            ok, p = ev.getPointAtParameter((a + b) / 2)
+            out["mid"] = arr(p)
         elif kind in ("SketchEllipse", "SketchEllipticalArc"):
             out["center"] = sketch_point(c.centerSketchPoint)
             out["majorRadius"] = c.majorAxisRadius
@@ -400,6 +464,10 @@ def sketch_curve(c):
             if kind == "SketchEllipticalArc":
                 out["start"] = sketch_point(c.startSketchPoint)
                 out["end"] = sketch_point(c.endSketchPoint)
+                ev = c.geometry.evaluator
+                ok, a, b = ev.getParameterExtents()
+                ok, p = ev.getPointAtParameter((a + b) / 2)
+                out["mid"] = arr(p)
         elif kind == "SketchFittedSpline":
             pts = c.fitPoints
             out["fitPoints"] = [sketch_point(p) for p in each(pts)]
@@ -414,6 +482,50 @@ def sketch_curve(c):
             out["note"] = "geometry not dumped for this curve type"
     except Exception as e:
         out["error"] = short_error(e)
+    return out
+
+
+def sketch_text(t):
+    out = reflect(t, MAX_DEPTH)
+    # The text's list reflects its definition too shallow to show anything
+    # but its type, so a text along a curve is written by hand: the curve,
+    # by token, and how the text sits on it.
+    try:
+        d = downcast(t.definition)
+        if "Path" in kind_of(d):
+            path = {"type": d.objectType}
+            attempt(path, "path", lambda: ref(downcast(d.path)))
+            for key in ("isAbovePath", "horizontalAlignment", "characterSpacing"):
+                attempt(path, key, lambda key=key: getattr(d, key))
+            attempt(path, "start", lambda: curve_start(downcast(d.path)))
+            out["pathDefinition"] = path
+    except Exception as e:
+        out["pathDefinitionError"] = short_error(e)
+    attempt(out, "outline", lambda: text_outline(t))
+    return out
+
+
+def curve_start(c):
+    # Where the curve's parameter starts, and which way it runs from there.
+    ev = c.geometry.evaluator
+    ok, a, b = ev.getParameterExtents()
+    ok, p = ev.getPointAtParameter(a)
+    ok, v = ev.getFirstDerivative(a)
+    return {"point": arr(p), "tangent": arr(v)}
+
+
+MAX_OUTLINE = 5000
+
+
+def text_outline(t):
+    # Each curve of the letters as [kind, x0, y0, x1, y1]: enough to see where
+    # every letter stands, without the size of the curves themselves.
+    out = []
+    for c in t.asCurves():
+        if len(out) == MAX_OUTLINE:
+            break
+        ok, a, b = c.evaluator.getEndPoints()
+        out.append([kind_of(c)] + [round(x, 6) for x in arr(a)[:2] + arr(b)[:2]])
     return out
 
 
@@ -434,7 +546,7 @@ def sketch(sk):
     out["dimensions"] = [
         reflect(downcast(d), MAX_DEPTH) for d in each(sk.sketchDimensions)
     ]
-    out["texts"] = [reflect(downcast(t), MAX_DEPTH) for t in each(sk.sketchTexts)]
+    out["texts"] = [sketch_text(downcast(t)) for t in each(sk.sketchTexts)]
     out["profiles"] = [profile(p) for p in each(sk.profiles)]
     return out
 
@@ -471,11 +583,32 @@ def first_faces(coll):
     }
 
 
+# Extent definitions that name a face, plane or vertex the extrude meets.
+ENTITY_EXTENTS = ("ToEntityExtentDefinition", "FromEntityStartDefinition")
+
+
+def entity_extent(e):
+    for key in ("extentOne", "extentTwo", "startExtent"):
+        try:
+            d = getattr(e, key)
+        except Exception:
+            continue
+        if d is not None and kind_of(downcast(d)) in ENTITY_EXTENTS:
+            return True
+    return False
+
+
 def made_faces(e):
     """The end and side faces an extrude of body faces made, else None."""
     # Read with the marker just after the feature: a later one can take them.
     if kind_of(e) != "ExtrudeFeature":
         return None
+    if entity_extent(e):
+        out = {}
+        attempt(out, "startFaces", lambda: first_faces(e.startFaces))
+        attempt(out, "endFaces", lambda: first_faces(e.endFaces))
+        attempt(out, "sideFaces", lambda: first_faces(e.sideFaces))
+        return out
     # A face the extrude used up can't be read back now, so only a profile
     # that reads back as sketch profiles and text throughout is passed over.
     try:
@@ -494,6 +627,55 @@ def made_faces(e):
     attempt(out, "endFaces", lambda: first_faces(e.endFaces))
     attempt(out, "sideFaces", lambda: first_faces(e.sideFaces))
     return out
+
+
+PRIMITIVES = ("BoxFeature", "CylinderFeature", "SphereFeature", "TorusFeature")
+
+
+def surface(g):
+    """A face's surface exactly, for the kinds a primitive is made of."""
+    kind = kind_of(g)
+    out = {"surface": kind}
+    if kind == "Plane":
+        out["origin"] = arr(g.origin)
+        out["normal"] = arr(g.normal)
+        out["uDirection"] = arr(g.uDirection)
+    elif kind in ("Cylinder", "Cone"):
+        out["origin"] = arr(g.origin)
+        out["axis"] = arr(g.axis)
+        out["radius"] = g.radius
+        if kind == "Cone":
+            out["halfAngle"] = g.halfAngle
+    elif kind == "Sphere":
+        out["origin"] = arr(g.origin)
+        out["radius"] = g.radius
+    elif kind == "Torus":
+        out["origin"] = arr(g.origin)
+        out["axis"] = arr(g.axis)
+        out["majorRadius"] = g.majorRadius
+        out["minorRadius"] = g.minorRadius
+    return out
+
+
+def made_primitive(e):
+    """The bodies a primitive feature made, face by face, else None."""
+    # Read with the marker just after the feature, before anything changes them.
+    if kind_of(e) not in PRIMITIVES:
+        return None
+    found = []
+    for b in each(e.bodies):
+        out = {"name": b.name}
+        faces = []
+        for f in each(b.faces):
+            row = face(f)
+            attempt(row, "geometry", lambda: surface(f.geometry))
+            faces.append(row)
+        out["faces"] = faces
+        attempt(out, "min", lambda: arr(b.boundingBox.minPoint))
+        attempt(out, "max", lambda: arr(b.boundingBox.maxPoint))
+        attempt(out, "volume", lambda: b.volume)
+        found.append(out)
+    return {"bodies": found}
 
 
 # BRepBody.pointContainment's answers, in the order of Fusion's enum.
@@ -632,6 +814,15 @@ def timeline_entry(o, index):
             attempt(entry, "made", lambda: made_faces(e))
             if entry.get("made") is None:
                 entry.pop("made", None)
+            # An inserted mesh is on no property of the feature inserting it.
+            if e.objectType == "adsk::fusion::Feature" or "Mesh" in e.objectType:
+                attempt(
+                    entry, "meshBodies",
+                    lambda: mesh_bodies(e.parentComponent.parentDesign),
+                )
+            attempt(entry, "primitive", lambda: made_primitive(e))
+            if entry.get("primitive") is None:
+                entry.pop("primitive", None)
             after_names = []
             try:
                 after_names = names_of(e.bodies)
@@ -719,6 +910,88 @@ def bodies(design):
     return out
 
 
+# Where mesh bodies are written while a design is probed: the dump's path
+# less ".json", and each mesh's file by the hash of its points and triangles.
+MESH_FILES = {"stem": None, "written": {}}
+
+
+def mesh_triangles(m):
+    """A PolygonMesh's points (flat, cm) and its faces as triangles (flat)."""
+    points = list(m.nodeCoordinatesAsDouble)
+    # Each list getter raises when its list is empty, so the counts decide.
+    tris = list(m.triangleNodeIndices) if m.triangleCount else []
+    if m.quadCount:
+        q = list(m.quadNodeIndices)
+        for i in range(0, len(q), 4):
+            a, b, c, d = q[i:i + 4]
+            tris += [a, b, c, a, c, d]
+    if m.polygonCount:
+        p = list(m.polygonNodeIndices)
+        at = 0
+        for n in m.nodeCountPerPolygon:
+            ring = p[at:at + n]
+            at += n
+            for k in range(1, n - 1):
+                tris += [ring[0], ring[k], ring[k + 1]]
+    return points, tris
+
+
+def write_stl(path, points, tris):
+    with open(path, "wb") as f:
+        f.write(b"PurpleCAD probe mesh, cm".ljust(80, b" "))
+        f.write(struct.pack("<I", len(tris) // 3))
+        for i in range(0, len(tris), 3):
+            a, b, c = (points[3 * t:3 * t + 3] for t in tris[i:i + 3])
+            u = [b[k] - a[k] for k in range(3)]
+            w = [c[k] - a[k] for k in range(3)]
+            n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2],
+                 u[0] * w[1] - u[1] * w[0]]
+            size = sum(x * x for x in n) ** 0.5 or 1.0
+            f.write(struct.pack("<12fH", *[x / size for x in n], *a, *b, *c, 0))
+
+
+def mesh_body(b):
+    """A mesh body by name, its counts and bounds, and the STL holding it."""
+    out = ref(b)
+    for key in ("isClosed", "isOriented", "area", "volume", "isLightBulbOn"):
+        attempt(out, key, lambda key=key: getattr(b, key))
+    attempt(out, "component", lambda: b.parentComponent.name)
+    try:
+        bb = b.boundingBox
+        out["min"], out["max"] = arr(bb.minPoint), arr(bb.maxPoint)
+    except Exception:
+        pass
+    if MESH_FILES["stem"] is None:
+        return out
+    try:
+        m = b.mesh
+        points, tris = mesh_triangles(m)
+        out["nodes"] = len(points) // 3
+        out["triangles"] = len(tris) // 3
+        out["split"] = {"quads": m.quadCount, "polygons": m.polygonCount}
+        key = hashlib.sha1(
+            struct.pack("<%dd" % len(points), *points)
+            + struct.pack("<%dI" % len(tris), *tris)
+        ).hexdigest()
+        written = MESH_FILES["written"]
+        if key not in written:
+            path = "{}-mesh-{}.stl".format(MESH_FILES["stem"], len(written) + 1)
+            write_stl(path, points, tris)
+            written[key] = os.path.basename(path)
+        out["file"] = written[key]
+    except Exception as e:
+        out["meshError"] = short_error(e)
+    return out
+
+
+def mesh_bodies(design):
+    return [
+        mesh_body(b)
+        for comp in each(design.allComponents)
+        for b in each(comp.meshBodies)
+    ]
+
+
 def occurrences(design):
     out = []
     for occ in each(design.rootComponent.allOccurrences):
@@ -772,9 +1045,15 @@ def probe(app, document, design, json_path):
         "occurrences": occurrences(design),
     }
     attempt(data, "upPreference", lambda: up_preference(app))
-    if parametric:
-        data["timeline"] = timeline(design)
-    data["bodies"] = bodies(design)
+    MESH_FILES["stem"] = os.path.splitext(json_path)[0]
+    MESH_FILES["written"] = {}
+    try:
+        if parametric:
+            data["timeline"] = timeline(design)
+        data["bodies"] = bodies(design)
+        data["meshBodies"] = mesh_bodies(design)
+    finally:
+        MESH_FILES["stem"] = None
     step_path = os.path.splitext(json_path)[0] + ".step"
     attempt(data, "step", lambda: export_step(design, step_path))
 

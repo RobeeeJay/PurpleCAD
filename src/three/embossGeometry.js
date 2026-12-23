@@ -15,6 +15,13 @@ import { extrudeWithLivePolygon } from "./csgUtils.js";
 import { withWinding } from "./sceneObjects/closedLoops.js";
 import { MM_PER_UNIT } from "./sceneObjects.js";
 import { prismFromLoops } from "./embossTessellate.js";
+import {
+  affineCurveRun,
+  cylinderWall,
+  pieceAnchor,
+  wallPieces,
+  wrappedRecipe,
+} from "./embossWrap.js";
 
 // Small overlap/lead (local units, ~0.4mm) so the boolean opens cleanly: the
 // emboss cutter sinks this far into the body, the deboss cutter starts this far
@@ -82,16 +89,28 @@ function commonFrameLoops(profiles, params, allItems, precision, invScale = 1) {
       return { x: v.x, y: v.y };
     };
     const outer = prof.polygon2D.map(map);
-    const holes = (prof.holes || [])
-      .filter((h) => h && h.length >= 3)
-      .map((h) => h.map(map));
+    const kept = (prof.holes || [])
+      .map((h, k) => ({ h, runs: prof.curves2D?.holes?.[k] ?? null }))
+      .filter(({ h }) => h && h.length >= 3);
+    const holes = kept.map(({ h }) => h.map(map));
+    // The map is affine, so the exact curves go through it as numbers.
+    const o = map({ x: 0, y: 0 }),
+      ex = map({ x: 1, y: 0 }),
+      ey = map({ x: 0, y: 1 });
+    const affine = [ex.x - o.x, ey.x - o.x, ex.y - o.y, ey.y - o.y, o.x, o.y];
     for (const p of outer) {
       if (p.x < minX) minX = p.x;
       if (p.x > maxX) maxX = p.x;
       if (p.y < minY) minY = p.y;
       if (p.y > maxY) maxY = p.y;
     }
-    refLoops.push({ outer, holes });
+    refLoops.push({
+      outer,
+      holes,
+      affine,
+      outerRuns: prof.curves2D?.outer ?? null,
+      holeRuns: kept.map(({ runs }) => runs),
+    });
   }
 
   // Anchor on the BOUNDING-BOX centre, not the vertex mean.  The mean is biased
@@ -108,10 +127,19 @@ function commonFrameLoops(profiles, params, allItems, precision, invScale = 1) {
     x: (p.x - cu) * scale * mx * invScale,
     y: (p.y - cv) * scale * my * invScale,
   });
-  return refLoops.map((lp) => ({
-    outer: lp.outer.map(center),
-    holes: lp.holes.map((h) => h.map(center)),
-  }));
+  const kx = scale * mx * invScale,
+    ky = scale * my * invScale;
+  return refLoops.map((lp) => {
+    const [a, b, c, d, e, f] = lp.affine;
+    const m = [kx * a, kx * b, ky * c, ky * d, kx * (e - cu), ky * (f - cv)];
+    const runs = (r) => (r ? r.map((run) => affineCurveRun(run, m)) : null);
+    return {
+      outer: lp.outer.map(center),
+      holes: lp.holes.map((h) => h.map(center)),
+      outerRuns: runs(lp.outerRuns),
+      holeRuns: lp.holeRuns.map(runs),
+    };
+  });
 }
 
 // Wrap the centred loops around a cylinder (axis A through centre C, radius R)
@@ -163,6 +191,67 @@ function buildConformMesh(loops, cyl, face, params, invScale = 1) {
   return { positions: out, indices };
 }
 
+// Where a point (u, v) of a developable wall's cross-section lies along its
+// sampled curve: the arc length of its nearest point on the curve, and the
+// segment that point is on as its two ends (closing a closed curve last to
+// first).  The NEAREST point, not the nearest sample: the curve is the wall's
+// live polygon, re-sampled at every Resolution, and snapping to a sample moved
+// the relief by up to half a sample's spacing from where it was put -- 5.6
+// degrees round a 10 mm drum at the default Resolution.
+export function developableAnchor(dev, fu, fv) {
+  const { curve, arc } = dev;
+  const total = arc[arc.length - 1] || 1;
+  const L = curve.length - 1;
+  const closeGap = Math.hypot(curve[0].u - curve[L].u, curve[0].v - curve[L].v);
+  const segments = curve
+    .slice(0, L)
+    .map((a, i) => [i, i + 1, arc[i], arc[i + 1]]);
+  if (closeGap < (total / Math.max(1, L)) * 3)
+    segments.push([L, 0, total, total + closeGap]);
+  let best = { d: Infinity, s: 0, a: 0, b: Math.min(1, L) };
+  for (const [ia, ib, sa, sb] of segments) {
+    const [a, b] = [curve[ia], curve[ib]];
+    const du = b.u - a.u,
+      dv = b.v - a.v;
+    const len2 = du * du + dv * dv;
+    const t = len2
+      ? Math.min(1, Math.max(0, ((fu - a.u) * du + (fv - a.v) * dv) / len2))
+      : 0;
+    const d = Math.hypot(fu - a.u - t * du, fv - a.v - t * dv);
+    if (d < best.d) best = { d, s: sa + t * (sb - sa), a: ia, b: ib };
+  }
+  return best;
+}
+
+// Where up a developable wall its relief is centred: mid-way up the wall's
+// faces, or at the picked point for older face sets without their extent.
+function developableAlong(dev, face) {
+  const [ax, ay, az] = dev.axis;
+  return Number.isFinite(dev.aMin) && Number.isFinite(dev.aMax)
+    ? (dev.aMin + dev.aMax) / 2
+    : face.cx * ax + face.cy * ay + face.cz * az;
+}
+
+// The exact relief's recipe for the addon (embossWrap.js), from the same
+// loops and params the mesh wrap uses: raised from EMBOSS_MARGIN inside the
+// wall to the relief's height, or sunk from that far outside it.
+function wrappedFor(loops, frame, wall, sAnchor, wAnchor, params, invScale) {
+  const relief = Math.max(
+    1e-4,
+    ((params.distanceMm || 0) / MM_PER_UNIT) * invScale,
+  );
+  const ang = ((params.angleDeg || 0) * Math.PI) / 180;
+  const deboss = !!params.deboss;
+  return wrappedRecipe(loops, frame, wall, sAnchor, wAnchor, {
+    ca: Math.cos(ang),
+    sa: Math.sin(ang),
+    offsetH: ((params.offsetMm || 0) / MM_PER_UNIT) * invScale,
+    offsetV: ((params.offsetVMm || 0) / MM_PER_UNIT) * invScale,
+    lo: deboss ? -relief : -EMBOSS_MARGIN,
+    hi: deboss ? EMBOSS_MARGIN : relief,
+  });
+}
+
 // Wrap the centred loops onto a DEVELOPABLE extruded-curve wall — the body's wall
 // is a straight ruling (axis) over an arbitrary cross-section curve, so unroll
 // the actual curve: x → arc length along it, y → axial, depth → the curve's local
@@ -182,20 +271,8 @@ function buildDevelopableConformMesh(loops, dev, face, params, invScale = 1) {
   // sets that didn't store the extent.
   const fu = face.cx * e1.x + face.cy * e1.y + face.cz * e1.z;
   const fv = face.cx * e2.x + face.cy * e2.y + face.cz * e2.z;
-  const fAlong =
-    Number.isFinite(dev.aMin) && Number.isFinite(dev.aMax)
-      ? (dev.aMin + dev.aMax) / 2
-      : face.cx * A.x + face.cy * A.y + face.cz * A.z;
-  let sAnchor = 0,
-    bestD = Infinity;
-  for (let i = 0; i < curve.length; i++) {
-    const d = (curve[i].u - fu) ** 2 + (curve[i].v - fv) ** 2;
-    if (d < bestD) {
-      bestD = d;
-      sAnchor = arc[i];
-    }
-  }
-  // A ring wall's cross-section is a CLOSED loop, but the sampled curve doesn't
+  const fAlong = developableAlong(dev, face);
+  // A ring wall's cross-section is a CLOSED loop, but the sampled curve needn't
   // repeat its first point — detect closure by the small first↔last gap and wrap
   // the arc-length parameter around it.  Without this, text anchored near the
   // curve's seam (wherever the user happened to click) ran past the end and was
@@ -206,6 +283,7 @@ function buildDevelopableConformMesh(loops, dev, face, params, invScale = 1) {
   const avgStep = total / Math.max(1, L);
   const isClosed = closeGap < avgStep * 3;
   const period = isClosed ? total + closeGap : total;
+  const { s: sAnchor } = developableAnchor(dev, fu, fv);
   const sampleAt = (s) => {
     if (isClosed) {
       s = ((s % period) + period) % period;
@@ -390,15 +468,43 @@ export function buildEmbossStamp(
       params,
       invScale,
     );
-    if (mesh && mesh.positions.length >= 9)
-      return { mode: "conform", mesh, deboss: !!params.deboss };
+    if (mesh && mesh.positions.length >= 9) {
+      const dev = faceSet.developable;
+      const wall = wallPieces(dev);
+      const dot = (v) => face.cx * v[0] + face.cy * v[1] + face.cz * v[2];
+      const wrapped = wall
+        ? wrappedFor(
+            loops,
+            [...dev.e1, ...dev.e2, ...dev.axis],
+            wall,
+            pieceAnchor(wall, dot(dev.e1), dot(dev.e2)),
+            developableAlong(dev, face),
+            params,
+            invScale,
+          )
+        : null;
+      return { mode: "conform", mesh, wrapped, deboss: !!params.deboss };
+    }
   }
 
   const cylinder = faceSet?.cylinder;
   if (params.projection === "conform" && cylinder) {
     const mesh = buildConformMesh(loops, cylinder, face, params, invScale);
-    if (mesh && mesh.positions.length >= 9)
-      return { mode: "conform", mesh, deboss: !!params.deboss };
+    if (mesh && mesh.positions.length >= 9) {
+      const cw = cylinderWall(cylinder, face);
+      const wrapped = cw
+        ? wrappedFor(
+            loops,
+            cw.frame,
+            cw.wall,
+            cw.sAnchor,
+            cw.wAnchor,
+            params,
+            invScale,
+          )
+        : null;
+      return { mode: "conform", mesh, wrapped, deboss: !!params.deboss };
+    }
     // Fall through to center if the wrap produced nothing.
   }
 

@@ -796,6 +796,7 @@ const std::vector<occjs::Op>& occjs::Ops() {
       {"filletShape", Guarded<FilletShape>},
       {"fullRoundFaces", Guarded<FullRoundFaces>},
       {"pushPullFaces", Guarded<PushPullFaces>},
+      {"makeWrappedRelief", Guarded<MakeWrappedRelief>},
       {"draftFaces", Guarded<DraftFaces>},
       {"makeShell", Guarded<MakeShell>},
       {"makeHole", Guarded<MakeHole>},

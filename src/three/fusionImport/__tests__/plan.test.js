@@ -3,7 +3,7 @@ import fs from "fs";
 import * as THREE from "three";
 import { planFromProbe, fusionDesignName, PROBE_VERSION } from "../plan.js";
 import { solveConstraints } from "../../sketchSolver.js";
-import { variablesToMap } from "../../../utils/formulas.js";
+import { evaluateFormula, variablesToMap } from "../../../utils/formulas.js";
 import { applyDerivedShapes } from "../../sketchDerived.js";
 import { extrudeStep, loftStep } from "../features.js";
 import { tokenIdentity } from "../uniqueNames.js";
@@ -790,9 +790,15 @@ describe("planFromProbe", () => {
       point: [1, 0.5, 0.9],
       normal,
     });
+    // The rim's top faces up, away from the sketch, as the medal's does: the
+    // offset runs along the face's normal, so -0.5 mm is 0.5 mm below it.
+    // This used to face down and expect the same 3.5 mm, which was the old
+    // rule's answer -- offsets taken along the sketch's normal whichever way
+    // the face looked.  A face looking back runs the other way (the test of
+    // offsets along the face's own normal).
     boss.entity.extentOne = {
       type: "adsk::fusion::ToEntityExtentDefinition",
-      entity: face([0, 0, -1]),
+      entity: face([0, 0, 1]),
       offset: { value: -0.05 },
     };
     const plan = planFromProbe(probe);
@@ -1463,6 +1469,161 @@ describe("components", () => {
   });
 });
 
+// A Raspberry Pi case's copied logo has arcs that run clockwise from start
+// to end.  Taken anticlockwise, as every arc was, one of 9 degrees swept
+// 351 through the case's rim and cut the rim's profile in two.  Probe version 13 writes the point half way along the arc, which
+// says which way.
+describe("sketch arcs", () => {
+  const at = (deg) => [
+    Math.cos((deg * Math.PI) / 180),
+    Math.sin((deg * Math.PI) / 180),
+    0,
+  ];
+  const arcProbe = (mid, curves = null) => {
+    const probe = read("fusion-block-probe.json");
+    probe.version = PROBE_VERSION;
+    probe.userParameters = [];
+    probe.timeline = [
+      {
+        name: "Sketch1",
+        entityType: "adsk::fusion::Sketch",
+        entity: {
+          name: "Sketch1",
+          transform: probe.timeline[0].entity.transform,
+          points: [],
+          curves: curves ?? [
+            {
+              type: "adsk::fusion::SketchArc",
+              token: "arc",
+              construction: false,
+              center: { token: "c", xyz: [0, 0, 0] },
+              radius: 1,
+              start: { token: "s", xyz: at(134) },
+              end: { token: "e", xyz: at(125) },
+              ...(mid && { mid }),
+            },
+            {
+              type: "adsk::fusion::SketchLine",
+              token: "line",
+              construction: false,
+              start: { token: "s", xyz: at(134) },
+              end: { token: "o", xyz: [0, 0, 0] },
+            },
+          ],
+          constraints: [],
+          dimensions: [],
+        },
+      },
+    ];
+    return probe;
+  };
+  const sweep = (probe) => {
+    const [arc] = planFromProbe(probe).steps[0].shapes;
+    return ((arc.endAngle - arc.startAngle) * 180) / Math.PI;
+  };
+
+  // A bookmark's snowman wears a hat of elliptical arcs, and left out, its
+  // brim no longer divided the head: two of Fusion's profiles were one
+  // region here.  They come in as beziers, the way splines do.
+  describe("elliptical arcs", () => {
+    // Centre (1, 2), radii 2 and 1, the major axis turned 30 degrees.
+    const turn = Math.PI / 6;
+    const on = (deg) => {
+      const t = (deg * Math.PI) / 180;
+      const [x, y] = [2 * Math.cos(t), Math.sin(t)];
+      return [
+        1 + x * Math.cos(turn) - y * Math.sin(turn),
+        2 + x * Math.sin(turn) + y * Math.cos(turn),
+        0,
+      ];
+    };
+    const ellipticalArc = (mid) => ({
+      type: "adsk::fusion::SketchEllipticalArc",
+      token: "earc",
+      construction: false,
+      center: { token: "c", xyz: [1, 2, 0] },
+      majorRadius: 2,
+      minorRadius: 1,
+      majorAxis: [2 * Math.cos(turn), 2 * Math.sin(turn), 0],
+      start: { token: "s", xyz: on(10) },
+      end: { token: "e", xyz: on(100) },
+      ...(mid && { mid }),
+    });
+    const point = (b, u) => {
+      const w = [
+        (1 - u) ** 3,
+        3 * u * (1 - u) ** 2,
+        3 * u * u * (1 - u),
+        u ** 3,
+      ];
+      const ps = [b.p0, b.p1, b.p2, b.p3];
+      return [0, 1].map((k) =>
+        ps.reduce((s, p, i) => s + w[i] * (k ? p.y : p.x), 0),
+      );
+    };
+    // How far a point is off the ellipse, bounded in its own frame.
+    const off = ([x, y]) => {
+      const [dx, dy] = [x - 1, y - 2];
+      const u = (dx * Math.cos(turn) + dy * Math.sin(turn)) / 2;
+      const v = -dx * Math.sin(turn) + dy * Math.cos(turn);
+      return Math.abs(Math.hypot(u, v) - 1) * 2;
+    };
+    const plan = (mid) => planFromProbe(arcProbe(null, [ellipticalArc(mid)]));
+
+    it("comes in as beziers along the ellipse, anticlockwise from start to end", () => {
+      const p = plan(null);
+      const shapes = p.steps[0].shapes;
+      expect(shapes.map((s) => s.type)).toEqual(Array(4).fill("bezier"));
+      expect([shapes[0].p0.x, shapes[0].p0.y]).toEqual(on(10).slice(0, 2));
+      expect([shapes[3].p3.x, shapes[3].p3.y]).toEqual(on(100).slice(0, 2));
+      let worst = 0;
+      for (const b of shapes)
+        for (let j = 0; j <= 16; j++)
+          worst = Math.max(worst, off(point(b, j / 16)));
+      expect(worst, "furthest off the ellipse").toBeLessThan(1e-6);
+      const middle = point(shapes[2], 0);
+      expect(
+        Math.hypot(middle[0] - on(55)[0], middle[1] - on(55)[1]),
+      ).toBeLessThan(1e-12);
+      expect(p.report.join("\n")).not.toMatch(/left out/);
+    });
+
+    it("runs the other way round when its middle is there", () => {
+      const shapes = plan(on(235)).steps[0].shapes;
+      expect(shapes).toHaveLength(12);
+      expect([shapes[0].p0.x, shapes[0].p0.y]).toEqual(on(100).slice(0, 2));
+      const middle = point(shapes[6], 0);
+      expect(
+        Math.hypot(middle[0] - on(235)[0], middle[1] - on(235)[1]),
+      ).toBeLessThan(1e-12);
+    });
+  });
+
+  it("runs an arc clockwise from start to end when its middle is that way round", () => {
+    expect(sweep(arcProbe(at(129.5)))).toBeCloseTo(9, 9);
+  });
+
+  // Turned round, Fusion's start is the arc's end here, so a line drawn from
+  // Fusion's start has to stay joined to that end and not to the other.
+  it("joins a line at Fusion's start of a clockwise arc to the arc's end", () => {
+    const [step] = planFromProbe(arcProbe(at(129.5))).steps;
+    expect(step.constraints.filter((k) => k.type === "coincident")).toEqual([
+      {
+        type: "coincident",
+        shapeAIdx: 0,
+        pointA: "end",
+        shapeBIdx: 1,
+        pointB: "start",
+      },
+    ]);
+  });
+
+  it("runs an arc anticlockwise when its middle is that way round, or isn't given", () => {
+    expect(sweep(arcProbe(at(-50.5)))).toBeCloseTo(351, 9);
+    expect(sweep(arcProbe(null))).toBeCloseTo(351, 9);
+  });
+});
+
 describe("offsets and points on circles", () => {
   const ref = (kind, token) => ({
     type: `adsk::fusion::${kind}`,
@@ -1963,6 +2124,551 @@ describe("offsets and points on circles", () => {
       "Extrude9: not imported yet, because its profile lies off its sketch's plane",
       "Loft4: not imported yet, because a section lies off its sketch's plane",
     ]);
+  });
+
+  // A sketch can hold all its curves at one height off its plane: a fun-run
+  // medal draws its footballs 5 mm above theirs.  Left out as off the plane,
+  // the extrudes joining them to the medal's rings were skipped.  Fusion
+  // starts such an extrude from the profile, but a text's from the sketch's
+  // plane (the medal's lettering tops out where its offset from the plane
+  // puts it), so the profile's height is added to the start, not the frame.
+  it("draws a sketch whose curves all lie at one height on its plane, and starts its extrudes there", () => {
+    const up = (token, x, y) => ({ token, xyz: [x, y, 0.5] });
+    const probe = probeOf(
+      [
+        circle("ball", up("c", 1, 1), 0.4),
+        line("seam", up("e", 0.7, 1), up("f", 1.3, 1)),
+      ],
+      [],
+      [],
+    );
+    const extrude = (name, startExtent, z = 0.5) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation: 3,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne: {
+          type: "adsk::fusion::DistanceExtentDefinition",
+          distance: { expression: "-1 mm", value: -0.1 },
+        },
+        taperAngleOne: { value: 0 },
+        profile: {
+          items: [
+            {
+              type: "adsk::fusion::Profile",
+              sketch: "Sketch1",
+              centroid: [1, 1.08, z],
+              area: 0.25,
+            },
+          ],
+        },
+        bodies: {
+          items: [{ type: "adsk::fusion::BRepBody", name: `${name} body` }],
+        },
+        startExtent,
+      },
+    });
+    probe.timeline.push(
+      extrude("Offset", {
+        type: "adsk::fusion::OffsetStartDefinition",
+        offset: { value: -0.04 },
+      }),
+      extrude("Plane", {
+        type: "adsk::fusion::ProfilePlaneStartDefinition",
+      }),
+      extrude(
+        "Below",
+        { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+        0,
+      ),
+    );
+    const plan = planFromProbe(probe);
+    const report = plan.report.join("\n");
+    expect(report, report).toMatch(
+      /Sketch1: its curves all lie 5 mm off the sketch's plane; they are drawn on it/,
+    );
+    expect(plan.steps[0].shapes, "both curves, on the plane").toEqual([
+      { type: "circle", cx: 1, cy: 1, r: 0.4 },
+      { type: "line", x1: 0.7, y1: 1, x2: 1.3, y2: 1 },
+    ]);
+    const starts = Object.fromEntries(
+      plan.steps
+        .filter((s) => s.kind === "extrude")
+        .map((s) => [s.name, s.startOffset]),
+    );
+    expect(starts.Offset, JSON.stringify(starts)).toBeCloseTo(0.46, 12);
+    expect(starts.Plane, JSON.stringify(starts)).toBeCloseTo(0.5, 12);
+    // A profile at the plane belongs to no curve here: still left out.
+    expect(starts.Below, JSON.stringify(starts)).toBeUndefined();
+    expect(report).toMatch(
+      /Below: not imported yet, because its profile lies off its sketch's plane/,
+    );
+  });
+
+  // An extrude can start from a vertex or a construction plane as well as a
+  // face: a tent peg's spike starts level with a corner of its head, an air
+  // filter's grille 3 mm past a plane.  Six in the sample designs did, and
+  // were skipped with every step on their bodies.  A vertex starts the
+  // extrude on the plane through it parallel to the sketch; a plane has to be
+  // parallel to the sketch, as a face does.
+  //
+  // An offset from a face runs along the FACE's normal, not the sketch's:
+  // negative goes into the material behind it.  The import used to add it
+  // along the sketch's normal, which is the same only when the two face the
+  // same way.  Where they didn't, a cable channel's cut 100 mm along a rail
+  // started 100 mm outside the rail and removed nothing, and pockets "up to"
+  // a face 1 mm short ran 1 mm through it; with the face's normal, eight
+  // bodies in six designs came out at Fusion's volume.  A plane is taken
+  // the same way, unmeasured: the one plane with an offset (the air filter)
+  // cuts through its funnel wall either way.
+  it("starts an extrude from a vertex, a plane or a face, offset along the face's own normal", () => {
+    const probe = probeOf(
+      [circle("ball", { token: "c", xyz: [1, 1, 0] }, 0.4)],
+      [],
+      [],
+    );
+    const fromEntity = (entity, offset = 0) => ({
+      type: "adsk::fusion::FromEntityStartDefinition",
+      entity,
+      offset: { value: offset },
+    });
+    const byDistance = {
+      type: "adsk::fusion::DistanceExtentDefinition",
+      distance: { expression: "1 mm", value: 0.1 },
+    };
+    const extrude = (name, startExtent, extentOne = byDistance) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation: 3,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne,
+        taperAngleOne: { value: 0 },
+        profile: {
+          items: [
+            {
+              type: "adsk::fusion::Profile",
+              sketch: "Sketch1",
+              centroid: [1, 1, 0],
+              area: 0.5,
+            },
+          ],
+        },
+        bodies: {
+          items: [{ type: "adsk::fusion::BRepBody", name: `${name} body` }],
+        },
+        startExtent,
+      },
+    });
+    const plane = (origin, normal) => ({
+      type: "adsk::fusion::ConstructionPlane",
+      geometry: {
+        type: "adsk::core::Plane",
+        origin: { array: origin },
+        normal: { array: normal },
+      },
+    });
+    const face = (z, normal) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      area: 4,
+      point: [3, 2, z],
+      normal,
+    });
+    probe.timeline.push(
+      extrude(
+        "Corner",
+        fromEntity({
+          type: "adsk::fusion::BRepVertex",
+          geometry: { type: "adsk::core::Point3D", array: [4, -2, -0.4] },
+        }),
+      ),
+      extrude("Past", fromEntity(plane([7, 1, 0.38], [0, 0, -1]), 0.3)),
+      extrude("Askew", fromEntity(plane([0, 0, 1], [0, 1, 0]))),
+      extrude("Unread", fromEntity({ error: "2 : InternalValidationError" })),
+      // The rail's end faces away from the sketch: -10 cm takes the start
+      // 10 cm into the rail, not 10 cm out of it.
+      extrude("Into", fromEntity(face(3.7, [0, 0, -1]), -10)),
+      extrude("Along", fromEntity(face(0.5, [0, 0, 1]), 0.2)),
+      // Up to a face that looks back at the sketch, 1 mm short of it the
+      // way the face looks: past it, along the sketch.
+      extrude(
+        "UpTo",
+        { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+        {
+          type: "adsk::fusion::ToEntityExtentDefinition",
+          entity: face(2, [0, 0, -1]),
+          offset: { value: -0.1 },
+        },
+      ),
+    );
+    const plan = planFromProbe(probe);
+    const report = plan.report.join("\n");
+    const step = (n) => plan.steps.find((s) => s.name === n);
+    const starts = Object.fromEntries(
+      plan.steps
+        .filter((s) => s.kind === "extrude")
+        .map((s) => [s.name, s.startOffset]),
+    );
+    expect(starts.Corner, JSON.stringify(starts)).toBeCloseTo(-0.4, 12);
+    expect(starts.Past, JSON.stringify(starts)).toBeCloseTo(0.08, 12);
+    expect(starts.Into, JSON.stringify(starts)).toBeCloseTo(13.7, 12);
+    expect(starts.Along, JSON.stringify(starts)).toBeCloseTo(0.7, 12);
+    expect(step("UpTo")?.depth, report).toBe("21");
+    expect(starts.Askew, JSON.stringify(starts)).toBeUndefined();
+    expect(report).toMatch(
+      /Askew: not imported yet, because it starts from a plane that isn't parallel to its sketch/,
+    );
+    // Fusion's API raises on some starts however it's asked; the report says
+    // so rather than naming the definition, which said nothing.
+    expect(report).toMatch(
+      /Unread: not imported yet, because Fusion wouldn't say what it starts from/,
+    );
+  });
+
+  // Up to a vertex or a construction plane is the same as starting from one:
+  // the plane through the vertex parallel to the sketch, or the plane itself.
+  it("runs an extrude up to a vertex or a construction plane", () => {
+    const probe = probeOf(
+      [circle("ball", { token: "c", xyz: [1, 1, 0] }, 0.4)],
+      [],
+      [],
+    );
+    const upTo = (name, entity, offset = 0) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation: 3,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne: {
+          type: "adsk::fusion::ToEntityExtentDefinition",
+          entity,
+          offset: { value: offset },
+        },
+        taperAngleOne: { value: 0 },
+        profile: {
+          items: [
+            {
+              type: "adsk::fusion::Profile",
+              sketch: "Sketch1",
+              centroid: [1, 1, 0],
+              area: 0.5,
+            },
+          ],
+        },
+        bodies: {
+          items: [{ type: "adsk::fusion::BRepBody", name: `${name} body` }],
+        },
+      },
+    });
+    probe.timeline.push(
+      upTo("Vertex", {
+        type: "adsk::fusion::BRepVertex",
+        geometry: { type: "adsk::core::Point3D", array: [5, -1, 0.75] },
+      }),
+      upTo(
+        "Plane",
+        {
+          type: "adsk::fusion::ConstructionPlane",
+          geometry: {
+            origin: { array: [0, 0, -0.4] },
+            normal: { array: [0, 0, -1] },
+          },
+        },
+        0.1,
+      ),
+      upTo("Body", { type: "adsk::fusion::BRepBody" }),
+    );
+    const plan = planFromProbe(probe);
+    const report = plan.report.join("\n");
+    const depth = (n) => plan.steps.find((s) => s.name === n)?.depth;
+    expect(depth("Vertex"), report).toBe("7.5");
+    // 0.4 below, then 0.1 further the way the plane looks.
+    expect(depth("Plane"), report).toBe("-5");
+    expect(report).toMatch(
+      /Vertex: runs up to a vertex, so its depth is fixed at 7.5 mm/,
+    );
+    expect(report).toMatch(
+      /Body: not imported yet, because it runs up to a BRepBody/,
+    );
+  });
+
+  // A two-sided or symmetric extrude runs both ways from its sketch; skipped,
+  // it took 36 steps in 19 sample designs with it.  PurpleCAD extrudes one
+  // way, from a start, so it comes in as one extrude from side two's end.
+  // Side one runs along the normal and side two against it: the edging
+  // stake's sides of 80 and 60 mm leave its stake from -60 to 80 mm.
+  describe("extrudes that run both ways", () => {
+    const param = (expression, value) => ({ expression, value });
+    const side = (expression, value) => ({
+      type: "adsk::fusion::DistanceExtentDefinition",
+      distance: param(expression, value),
+    });
+    const plan = (extents, start = undefined) => {
+      const report = [];
+      const step = extrudeStep(
+        {
+          name: "Extrude1",
+          entity: {
+            operation: 3,
+            ...extents,
+            taperAngleOne: { value: 0 },
+            profile: {
+              items: [
+                {
+                  type: "adsk::fusion::Profile",
+                  sketch: "Sketch1",
+                  centroid: [1, 1, 0],
+                  area: 1,
+                },
+              ],
+            },
+            bodies: {
+              items: [{ type: "adsk::fusion::BRepBody", name: "Stake" }],
+            },
+            startExtent: start ?? {
+              type: "adsk::fusion::ProfilePlaneStartDefinition",
+            },
+          },
+        },
+        new Set(),
+        new Map([["Sketch1", new THREE.Matrix4().elements]]),
+        new Map(),
+        new THREE.Matrix4(),
+        report,
+      );
+      return {
+        report,
+        // From and to along the normal, mm.
+        span: step && [
+          step.startOffset * 10,
+          step.startOffset * 10 +
+            Number(evaluateFormula(step.depth, new Map([["T", 3]]))),
+        ],
+      };
+    };
+    const twoSides = (one, two) => ({
+      hasTwoExtents: true,
+      extentOne: one,
+      extentTwo: two,
+      taperAngleTwo: { value: 0 },
+    });
+    const symmetric = (expression, value, isFullLength) => ({
+      symmetricExtent: {
+        distance: param(expression, value),
+        isFullLength,
+        taperAngle: { value: 0 },
+      },
+    });
+    const near = (got, want) =>
+      expect(got, JSON.stringify(got)).toEqual(
+        want.map((v) => expect.closeTo(v, 9)),
+      );
+
+    it("runs side one along the normal and side two against it", () => {
+      near(
+        plan(twoSides(side("80.00 mm", 8), side("60.00 mm", 6))).span,
+        [-60, 80],
+      );
+      // Both negative, as an enclosure's cut tool has them: side one runs
+      // back 14.2 mm, side two 0.2 mm forward.
+      near(
+        plan(twoSides(side("-14.20 mm", -1.42), side("-0.20 mm", -0.02))).span,
+        [0.2, -14.2],
+      );
+    });
+
+    it("runs a symmetric extrude its distance each way, or half when that is the whole length", () => {
+      near(plan(symmetric("1.00 mm", 0.1, false)).span, [-1, 1]);
+      near(plan(symmetric("8.3 mm", 0.83, true)).span, [-4.15, 4.15]);
+    });
+
+    it("counts both sides from an offset start", () => {
+      near(
+        plan(twoSides(side("2 mm", 0.2), side("4 mm", 0.4)), {
+          type: "adsk::fusion::OffsetStartDefinition",
+          offset: { value: 0.5 },
+        }).span,
+        [1, 7],
+      );
+    });
+
+    // The start is a number: a variable changes the length, not the start.
+    it("says when a variable can't move its start", () => {
+      const { span, report } = plan(symmetric("T", 0.3, false));
+      near(span, [-3, 3]);
+      expect(report).toEqual([
+        "Extrude1: runs both ways, so it starts at -3 mm, fixed at the import: a new T changes its length but not where it starts",
+      ]);
+    });
+
+    // A side up to a face ends at the face's plane, and the extrude spans the
+    // two ends; the start is no longer where the sketch is.
+    it("spans a side up to a face and a side by distance", () => {
+      const face = (z, normal, offset = 0) => ({
+        type: "adsk::fusion::ToEntityExtentDefinition",
+        entity: {
+          type: "adsk::fusion::BRepFace",
+          surface: "Plane",
+          point: [0, 0, z],
+          normal,
+        },
+        offset: { value: offset },
+      });
+      const up = plan(twoSides(face(0.5, [0, 0, -1]), side("2 mm", 0.2)));
+      near(up.span, [-2, 5]);
+      // Both sides to faces, one offset 0.1 cm the way its face looks.
+      const both = plan(
+        twoSides(face(0.3, [0, 0, 1], 0.1), face(-0.6, [0, 0, -1])),
+      );
+      near(both.span, [-6, 4]);
+      expect(up.report[0]).toMatch(/spans -2 to 5 mm, fixed at the import/);
+    });
+
+    it("skips sides that run the same way, or to a face", () => {
+      const same = plan(twoSides(side("2 mm", 0.2), side("-1 mm", -0.1)));
+      const face = plan(
+        twoSides(side("2 mm", 0.2), {
+          type: "adsk::fusion::ToEntityExtentDefinition",
+        }),
+      );
+      expect([same.span, face.span]).toEqual([null, null]);
+      expect([...same.report, ...face.report]).toEqual([
+        "Extrude1: not imported yet, because its two sides run the same way",
+        "Extrude1: not imported yet, because a side of it extends to a ToEntityExtentDefinition, not a distance",
+      ]);
+    });
+  });
+
+  // Fusion extrudes body faces picked along with sketch profiles the way the
+  // profiles go, from the same start: an EMC probe's three faces, in the
+  // sketch's plane but facing against its normal, made end faces 0.04 cm
+  // along the sketch's normal.  Each face therefore extrudes along or
+  // against its own outward normal, by the sign the two normals share.
+  it("extrudes faces picked with profiles the profiles' way", () => {
+    const probe = read("fusion-plate-probe.json");
+    const cut = probe.timeline.find((e) => e.name === "Extrude2");
+    const face = (z, normal) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      point: [1, 1, z],
+      normal,
+      area: 1,
+    });
+    cut.entity.profile.items.push(face(0, [0, 0, -1]), face(0, [0, 0, 1]));
+    const step = planFromProbe(probe).steps.find((s) => s.name === "Extrude2");
+    expect(step.profiles).toHaveLength(1);
+    expect(step.faces.map((f) => f.point)).toHaveLength(2);
+    expect(step.faceSides).toEqual([
+      { sign: -1, startOffset: 0 },
+      { sign: 1, startOffset: 0 },
+    ]);
+
+    // A face off the profiles' plane has no start Fusion's rule gives.
+    cut.entity.profile.items[1] = face(0.3, [0, 0, -1]);
+    const off = planFromProbe(probe);
+    expect(off.steps.find((s) => s.name === "Extrude2")).toBeUndefined();
+    expect(off.report).toContain(
+      "Extrude2: not imported yet, because a face it extrudes isn't on its profiles' plane",
+    );
+  });
+
+  // Fusion's API raises on some start faces however it is asked, but the
+  // faces an extrude made are in the dump: with every end face level, the
+  // start is the distance back from them (a Pi case's hexes, from the one
+  // end face at 2.18 cm and their -0.01 cm).
+  it("starts an extrude Fusion won't describe the distance back from its end faces", () => {
+    const probe = read("fusion-plate-probe.json");
+    const cut = probe.timeline.find((e) => e.name === "Extrude2");
+    cut.entity.startExtent = {
+      type: "adsk::fusion::FromEntityStartDefinition",
+      entity: { error: "InternalValidationError : dataRef" },
+    };
+    const end = (z) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      point: [1, 1, z],
+      normal: [0, 0, 1],
+    });
+    cut.made = { endFaces: { count: 1, items: [end(0.7)] } };
+    const plan = planFromProbe(probe);
+    const step = plan.steps.find((s) => s.name === "Extrude2");
+    expect(step.startOffset).toBeCloseTo(0.2, 12);
+    expect(plan.report).toContain(
+      "Extrude2: Fusion wouldn't say what it starts from, so it starts the distance back from the end faces it made",
+    );
+
+    // End faces at two heights say nothing about one start.
+    cut.made = { endFaces: { count: 2, items: [end(0.7), end(0.8)] } };
+    const uneven = planFromProbe(probe);
+    expect(uneven.steps.find((s) => s.name === "Extrude2")).toBeUndefined();
+    expect(uneven.report.join("\n")).toMatch(
+      /Extrude2: not imported yet, because Fusion wouldn't say what it starts from/,
+    );
+  });
+
+  // From probe version 17 the dump also lists the faces an extrude made at
+  // its start, and at its end when it runs up to something.  Where Fusion's
+  // API won't say what that something is, those faces say where it was: the
+  // Pac-Man spindle starts at its start face, the light diffuser's bar ends
+  // at its end face.  (On the doorbell mount and the sock box, where both
+  // readings are there, the start faces and the end faces less the distance
+  // agree.)
+  it("starts or ends an extrude Fusion won't describe at the faces it made", () => {
+    const probe = read("fusion-plate-probe.json");
+    const cut = probe.timeline.find((e) => e.name === "Extrude2");
+    const unread = { error: "InternalValidationError : dataRef" };
+    const flat = (z, nz) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      point: [1, 1, z],
+      normal: [0, 0, nz],
+    });
+    cut.entity.startExtent = {
+      type: "adsk::fusion::FromEntityStartDefinition",
+      entity: unread,
+    };
+    cut.made = {
+      startFaces: { count: 1, items: [flat(0.3, -1)] },
+      endFaces: { count: 0, items: [] },
+    };
+    const started = planFromProbe(probe);
+    expect(
+      started.steps.find((s) => s.name === "Extrude2").startOffset,
+    ).toBeCloseTo(0.3, 12);
+    expect(started.report).toContain(
+      "Extrude2: Fusion wouldn't say what it starts from, so it starts at the start faces it made",
+    );
+
+    cut.entity.startExtent = {
+      type: "adsk::fusion::ProfilePlaneStartDefinition",
+    };
+    cut.entity.extentOne = {
+      type: "adsk::fusion::ToEntityExtentDefinition",
+      entity: unread,
+    };
+    cut.made = { endFaces: { count: 1, items: [flat(0.9, 1)] } };
+    const ended = planFromProbe(probe);
+    expect(ended.steps.find((s) => s.name === "Extrude2").depth).toBe("9");
+    expect(ended.report).toContain(
+      "Extrude2: Fusion wouldn't say what it runs up to, so it ends at the end faces it made, and its depth is fixed at 9 mm",
+    );
+
+    // Which side a two-sided extrude's end faces close isn't known.
+    cut.entity.hasTwoExtents = true;
+    cut.entity.extentTwo = {
+      type: "adsk::fusion::DistanceExtentDefinition",
+      distance: { value: 0.1, expression: "1 mm" },
+    };
+    const twoSided = planFromProbe(probe);
+    expect(twoSided.steps.find((s) => s.name === "Extrude2")).toBeUndefined();
+    expect(twoSided.report).toContain(
+      "Extrude2: not imported yet, because Fusion wouldn't say what it runs up to (its API raised an error)",
+    );
   });
 
   // Fusion's polygon keeps six lines a regular hexagon about a centre point.

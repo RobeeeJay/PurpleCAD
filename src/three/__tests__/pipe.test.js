@@ -246,6 +246,131 @@ describe("pipeItem", () => {
     );
   });
 
+  // Fusion's Sweep leaves its profile where its sketch has it and carries
+  // it along the path from there; the Pipe tool moves the profile to the
+  // path's start, square to it.  A 0.6 square standing 1 outside the top of
+  // a stadium-shaped loop (two 6-long sides, ends of radius 5), swept in
+  // place, makes a loop of section 0.6 x 0.6 round a centre line 1 further
+  // out: 18.6 by 12.6, 0.36 x (12 + 2 pi 6) cm3, from wherever the path
+  // starts.  Moved to the path's start, as the Pipe tool does, it would be
+  // 16.6 by 10.6.
+  describe("in place", () => {
+    const quarter = Math.PI / 2;
+    const at = { x: 0, y: 0, z: 6 };
+    const turned = { x: 0, y: quarter, z: 0 };
+    const placedSource = () => {
+      const src = profileSource();
+      return {
+        ...src,
+        position: at,
+        rotation: turned,
+        // With exact curves the ring path reaches OCC as a circle.  As a
+        // polyline OCC's pipe carries the section along each straight piece
+        // without turning it (the Pipe tool's plain mode does the same),
+        // which no sweep in place can use.
+        profile: {
+          ...src.profile,
+          position: at,
+          rotation: turned,
+          curves2D: { outer: [], holes: [] },
+        },
+      };
+    };
+    const placedSketch = () => ({
+      ...profileSketch(),
+      position: at,
+      rotation: turned,
+    });
+    // A sketch on the XZ plane: its y runs along world z.
+    const ringSketch = (shapes) => ({
+      ...pathSketch(shapes),
+      rotation: { x: quarter, y: 0, z: 0 },
+    });
+    const meshVolume = ({ positions: p, indices: ix }) => {
+      let v = 0;
+      for (let i = 0; i < ix.length; i += 3) {
+        const [a, b, c] = [ix[i], ix[i + 1], ix[i + 2]].map((k) => 3 * k);
+        v +=
+          p[a] * (p[b + 1] * p[c + 2] - p[b + 2] * p[c + 1]) -
+          p[a + 1] * (p[b] * p[c + 2] - p[b + 2] * p[c]) +
+          p[a + 2] * (p[b] * p[c + 1] - p[b + 1] * p[c]);
+      }
+      return Math.abs(v / 6);
+    };
+
+    it("sweeps a profile in place round a closed path, wherever the path starts", async () => {
+      const half = Math.PI / 2;
+      const stadium = [
+        { type: "line", x1: -3, y1: 5, x2: 3, y2: 5 },
+        { type: "arc", cx: 3, cy: 0, r: 5, startAngle: -half, endAngle: half },
+        { type: "line", x1: 3, y1: -5, x2: -3, y2: -5 },
+        {
+          type: "arc",
+          cx: -3,
+          cy: 0,
+          r: 5,
+          startAngle: half,
+          endAngle: 3 * half,
+        },
+      ];
+      const result = await pipeItem({
+        profileSource: placedSource(),
+        // The bottom side: the path starts across the loop from the profile.
+        // (OCC finds where the profile sits along it; a re-ordering of the
+        // path to start there was tried first and changed nothing.)
+        pathRef: { sketchId: 2, shapeIdx: 2 },
+        inPlace: true,
+        allItems: [placedSketch(), ringSketch(stadium)],
+        printPrecision: 0.01,
+      });
+      const [ex, ey, ez] = extents(result.geometryData.positions);
+      expect([ex, ey, ez].map((v) => +v.toFixed(2))).toEqual([18.6, 0.6, 12.6]);
+      const volume = meshVolume(result.geometryData);
+      expect(volume, `volume ${volume}`).toBeCloseTo(
+        0.36 * (12 + 2 * Math.PI * 6),
+        1,
+      );
+    });
+
+    // Beside an open path, drawn from its far end towards the profile, the
+    // square stays 1 to the side, swept up 5 from where it is.
+    it("keeps a profile beside an open path where its sketch has it", async () => {
+      const src = profileSource();
+      const beside = { x: 1, y: 0, z: 0 };
+      const result = await pipeItem({
+        profileSource: {
+          ...src,
+          position: beside,
+          profile: {
+            ...src.profile,
+            position: beside,
+            curves2D: { outer: [], holes: [] },
+          },
+        },
+        pathRef: { sketchId: 2, shapeIdx: 0 },
+        inPlace: true,
+        allItems: [
+          { ...profileSketch(), position: beside },
+          ringSketch([{ type: "line", x1: 0, y1: 5, x2: 0, y2: 0 }]),
+        ],
+        printPrecision: 0.05,
+      });
+      const { positions } = result.geometryData;
+      const at = [result.position.x, result.position.y, result.position.z];
+      const lo = [Infinity, Infinity, Infinity];
+      const hi = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < positions.length; i += 3)
+        for (let k = 0; k < 3; k++) {
+          lo[k] = Math.min(lo[k], positions[i + k] + at[k]);
+          hi[k] = Math.max(hi[k], positions[i + k] + at[k]);
+        }
+      // x 0.7 to 1.3 (moved onto the path it would be -0.3 to 0.3), z 0 to 5.
+      expect([lo[0], hi[0], lo[2], hi[2]].map((v) => +v.toFixed(6))).toEqual([
+        0.7, 1.3, 0, 5,
+      ]);
+    });
+  });
+
   it("throws when the path sketch is missing", async () => {
     await expect(
       pipeItem({

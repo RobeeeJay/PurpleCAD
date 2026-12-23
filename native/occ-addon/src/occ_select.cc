@@ -1,5 +1,5 @@
-// Matching stored edge/face selections to a rebuilt shape, and the
-// persistent face/edge names that make the match survive a rebuild.
+// Matching stored edge/face selections to a rebuilt shape.  The persistent
+// face/edge names that make the match survive a rebuild are in occ_names.cc.
 
 #include "occ_core.h"
 #include <GeomAPI_ProjectPointOnCurve.hxx>
@@ -78,21 +78,25 @@ static bool EdgeEndsAt(const TopoDS_Edge& edge, const Vec3d& posA,
           (close(pts[0], posB) && close(pts[1], posA)));
 }
 
+// How far the farther of two points lies from an edge's curve.
+static double CurveGap(const TopoDS_Edge& edge, const Vec3d& posA,
+                       const Vec3d& posB) {
+  auto gap = [&](const Vec3d& p) {
+    BRepBuilderAPI_MakeVertex vMk(gp_Pnt(p.x, p.y, p.z));
+    BRepExtrema_DistShapeShape dist(vMk.Vertex(), edge,
+                                    Extrema_ExtFlag_MIN, Extrema_ExtAlgo_Grad);
+    dist.Perform();
+    return dist.IsDone() && dist.NbSolution() >= 1 ? dist.Value() : 1e300;
+  };
+  return std::max(gap(posA), gap(posB));
+}
+
 bool EdgeMatchesEndpoints(const TopoDS_Edge& edge,
                                   const Vec3d& posA, const Vec3d& posB,
                                   double eps) {
   if (EdgeEndsAt(edge, posA, posB, eps)) return true;
   // Curved-edge fallback: check that both points lie ON the edge curve.
-  const double curveEps = 0.05;
-  auto pointOnEdge = [&](const Vec3d& p) {
-    gp_Pnt pnt(p.x, p.y, p.z);
-    BRepBuilderAPI_MakeVertex vMk(pnt);
-    BRepExtrema_DistShapeShape dist(vMk.Vertex(), edge,
-                                    Extrema_ExtFlag_MIN, Extrema_ExtAlgo_Grad);
-    dist.Perform();
-    return dist.IsDone() && dist.NbSolution() >= 1 && dist.Value() < curveEps;
-  };
-  return pointOnEdge(posA) && pointOnEdge(posB);
+  return CurveGap(edge, posA, posB) < 0.05;
 }
 
 // Tessellation-robust match: is the edge's midpoint on the stored segment
@@ -294,168 +298,6 @@ static bool EdgeMatchesSpec(
                               {ep.bx, ep.by, ep.bz});
 }
 
-// Resolve every edge a subGeo spec selects on a shape.  Edges are matched
-// topologically (adjacent face normals) when the spec carries them — so a
-// selection survives a parametric resize — falling back to endpoint
-// coordinates for legacy specs.  Faces match by normal, with a stored
-// centroid used only to pick the nearest among same-normal faces (a
-// tie-break, not a hard cutoff, so a resized face still matches).  Shared by
-// ChamferShape and FilletShape so the two never drift apart.
-// Resolve a face spec's persistent name to the actual face on `shape`.  The
-// named subshape is confirmed still present (IsSame) so a stale name falls
-// through to coordinate matching rather than selecting a dangling handle.
-static TopoDS_Face ResolveNamedFace(
-    const TopoDS_Shape& shape,
-    const std::map<std::string, TopoDS_Shape>* named,
-    const std::string& name) {
-  if (!named || name.empty()) return TopoDS_Face();
-  auto it = named->find(name);
-  if (it == named->end() || it->second.ShapeType() != TopAbs_FACE)
-    return TopoDS_Face();
-  TopoDS_Face nf = TopoDS::Face(it->second);
-  for (TopExp_Explorer f(shape, TopAbs_FACE); f.More(); f.Next())
-    if (f.Current().IsSame(nf)) return nf;
-  return TopoDS_Face();
-}
-
-// Is face `f` present in `shape` (by identity)?
-static bool FaceInShape(const TopoDS_Shape& shape, const TopoDS_Shape& f) {
-  for (TopExp_Explorer e(shape, TopAbs_FACE); e.More(); e.Next())
-    if (e.Current().IsSame(f)) return true;
-  return false;
-}
-
-// Carry face names from an op's INPUT to its RESULT using the builder's history:
-// a named input face maps to its Modified() face(s) if the op reshaped it, or
-// keeps its name if it survived unchanged (not IsDeleted, still present).  Faces
-// the op created (chamfer surfaces, etc.) are left unnamed here.  This is the
-// core of persistent topological naming across operations.
-std::map<std::string, TopoDS_Shape> PropagateFaceNames(
-    BRepBuilderAPI_MakeShape& mk, const TopoDS_Shape& result,
-    const std::map<std::string, TopoDS_Shape>& inFaces) {
-  std::map<std::string, TopoDS_Shape> out;
-  for (const auto& kv : inFaces) {
-    const TopoDS_Shape& s = kv.second;
-    bool placed = false;
-    try {
-      const TopTools_ListOfShape& mod = mk.Modified(s);
-      for (const TopoDS_Shape& m : mod)
-        if (FaceInShape(result, m)) { out[kv.first] = m; placed = true; break; }
-    } catch (...) { /* op has no history for this subshape */ }
-    if (!placed) {
-      bool deleted = false;
-      try { deleted = mk.IsDeleted(s); } catch (...) {}
-      if (!deleted && FaceInShape(result, s)) out[kv.first] = s;
-    }
-  }
-  return out;
-}
-
-// Remap names through a rigid/affine transform (transform/mirror/scale): the
-// builder gives each subshape's single image via ModifiedShape.  Keeps names
-// attached as a body is positioned/scaled through the op pipeline.
-std::map<std::string, TopoDS_Shape> RemapFaceNames(
-    BRepBuilderAPI_ModifyShape& mk,
-    const std::map<std::string, TopoDS_Shape>& inFaces) {
-  std::map<std::string, TopoDS_Shape> out;
-  for (const auto& kv : inFaces) {
-    try {
-      TopoDS_Shape m = mk.ModifiedShape(kv.second);
-      if (!m.IsNull()) out[kv.first] = m;
-    } catch (...) {}
-  }
-  return out;
-}
-
-// Name a primitive's faces by geometry: each planar face by its dominant normal
-// axis (+x/-x/+y/-y/+z/-z), the lone curved lateral surface (cylinder/cone/
-// sphere/torus) as "side".  Deterministic and resize-invariant (a bigger box
-// still has a +x face), so a chamfer on a primitive face survives a dimension
-// edit.  First face wins on a name clash.
-std::map<std::string, TopoDS_Shape> NamePrimitiveFaces(
-    const TopoDS_Shape& shape) {
-  std::map<std::string, TopoDS_Shape> faces;
-  for (TopExp_Explorer f(shape, TopAbs_FACE); f.More(); f.Next()) {
-    TopoDS_Face face = TopoDS::Face(f.Current());
-    std::string name;
-    BRepAdaptor_Surface s(face, false);
-    if (s.GetType() == GeomAbs_Plane) {
-      FaceNormal n = ComputeFaceNormal(face);
-      if (!n.valid) continue;
-      double ax = std::abs(n.x), ay = std::abs(n.y), az = std::abs(n.z);
-      if (ax >= ay && ax >= az) name = n.x > 0 ? "+x" : "-x";
-      else if (ay >= az)        name = n.y > 0 ? "+y" : "-y";
-      else                      name = n.z > 0 ? "+z" : "-z";
-    } else {
-      name = "side";
-    }
-    if (!name.empty() && !faces.count(name)) faces[name] = face;
-  }
-  return faces;
-}
-
-// Name each edge by the sorted pair of adjacent FACE names it borders
-// (e.g. "side3|top" for a top-rim edge).  Reuses the stable face names, so an
-// edge name survives a re-tessellation that moves every vertex — the fix for a
-// rim chamfer that used to fail re-matching by coordinates.  First edge wins a
-// duplicate name.
-std::map<std::string, TopoDS_Shape> NameEdgesByFacePairs(
-    const TopoDS_Shape& shape,
-    const std::map<std::string, TopoDS_Shape>& faceNames) {
-  std::map<std::string, TopoDS_Shape> edges;
-  if (faceNames.empty()) return edges;
-  TopTools_IndexedDataMapOfShapeListOfShape efMap;
-  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, efMap);
-  // A face can carry several names (an exact curved face takes the name of
-  // every facet it replaced), so an edge is named by every pair: an old
-  // `side7|top` finds the rim of the cylinder that facet became.
-  auto namesOfFace = [&](const TopoDS_Shape& f) {
-    std::vector<std::string> out;
-    for (const auto& kv : faceNames)
-      if (kv.second.IsSame(f)) out.push_back(kv.first);
-    return out;
-  };
-  for (int i = 1; i <= efMap.Extent(); ++i) {
-    const TopoDS_Shape& edge = efMap.FindKey(i);
-    std::vector<TopoDS_Shape> named;
-    for (const TopoDS_Shape& f : efMap.FindFromIndex(i))
-      if (!namesOfFace(f).empty()) named.push_back(f);
-    // A seam borders the same face on both sides: it is no pair of faces.
-    if (named.size() < 2 || named[0].IsSame(named[1])) continue;
-    for (const std::string& a : namesOfFace(named[0]))
-      for (const std::string& b : namesOfFace(named[1])) {
-        std::string key = a < b ? a + "|" + b : b + "|" + a;
-        if (!edges.count(key)) edges[key] = edge;
-      }
-  }
-  return edges;
-}
-
-// Store a solid with a face-name map, deriving its edge names from the adjacent
-// face pairs.  The one place solids acquire both name tables.
-int StoreNamedSolid(const TopoDS_Shape& s,
-                           std::map<std::string, TopoDS_Shape> faces) {
-  auto edges = NameEdgesByFacePairs(s, faces);
-  return StoreRecord(s, std::move(faces), std::move(edges));
-}
-
-// Resolve an edge spec's persistent name to the actual edge on `shape`,
-// confirming it is still present (IsSame) so a stale name falls through to
-// coordinate matching.
-static TopoDS_Edge ResolveNamedEdge(
-    const TopoDS_Shape& shape,
-    const std::map<std::string, TopoDS_Shape>* named,
-    const std::string& name) {
-  if (!named || name.empty()) return TopoDS_Edge();
-  auto it = named->find(name);
-  if (it == named->end() || it->second.ShapeType() != TopAbs_EDGE)
-    return TopoDS_Edge();
-  TopoDS_Edge ne = TopoDS::Edge(it->second);
-  for (TopExp_Explorer e(shape, TopAbs_EDGE); e.More(); e.Next())
-    if (e.Current().IsSame(ne)) return ne;
-  return TopoDS_Edge();
-}
-
 // The face adjacent to the most of the given edges — the face a rim selection
 // bounds (e.g. the top cap for a ring's top rim).  Used as a chamfer fallback:
 // individual rim edges OCC won't bevel together (a thin ring at coarse
@@ -482,6 +324,65 @@ TopoDS_Face MostCommonAdjacentFace(
   return best;
 }
 
+// Distance from a point to a face (1e299 if it can't be measured).
+static double PointToFace(const gp_Pnt& p, const TopoDS_Face& face) {
+  BRepBuilderAPI_MakeVertex vMk(p);
+  BRepExtrema_DistShapeShape dist(vMk.Vertex(), face, Extrema_ExtFlag_MIN,
+                                  Extrema_ExtAlgo_Grad);
+  dist.Perform();
+  return (dist.IsDone() && dist.NbSolution() >= 1) ? dist.Value() : 1e299;
+}
+
+// The outward normal of `face` at the point of it nearest `p`.
+static bool NormalNear(const TopoDS_Face& face, const gp_Pnt& p,
+                       gp_Dir& out) {
+  try {
+    Handle(Geom_Surface) s = BRep_Tool::Surface(face);
+    if (s.IsNull()) return false;
+    ShapeAnalysis_Surface sas(s);
+    const gp_Pnt2d uv = sas.ValueOfUV(p, 1e-7);
+    GeomLProp_SLProps props(s, uv.X(), uv.Y(), 1, 1e-9);
+    if (!props.IsNormalDefined()) return false;
+    gp_Dir n = props.Normal();
+    if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+    out = n;
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+// The face a pick known to lie ON a face lies on: within 1e-4 units (1 um),
+// with the pick's normal there to a degree, or a null face.
+static TopoDS_Face FaceUnderPick(const TopoDS_Shape& shape,
+                                 const EdgeFaceSpec::FaceNorm& req) {
+  const gp_Pnt p(req.cx, req.cy, req.cz);
+  gp_Vec want(req.nx, req.ny, req.nz);
+  if (want.Magnitude() < 1e-12) return TopoDS_Face();
+  want.Normalize();
+  TopoDS_Face best;
+  double bestDist = 1e-4;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    const TopoDS_Face face = TopoDS::Face(ex.Current());
+    const double d = PointToFace(p, face);
+    if (d >= bestDist) continue;
+    gp_Dir n;
+    if (!NormalNear(face, p, n) ||
+        gp_Vec(n).Dot(want) < std::cos(M_PI / 180.0))
+      continue;
+    best = face;
+    bestDist = d;
+  }
+  return best;
+}
+
+// Resolve every edge a subGeo spec selects on a shape.  Edges are matched
+// topologically (adjacent face normals) when the spec carries them — so a
+// selection survives a parametric resize — falling back to endpoint
+// coordinates for legacy specs.  Faces match by normal, with a stored
+// centroid used only to pick the nearest among same-normal faces (a
+// tie-break, not a hard cutoff, so a resized face still matches).  Shared by
+// ChamferShape and FilletShape so the two never drift apart.
 std::vector<SelectedEdge> SelectSubGeoEdges(
     const TopoDS_Shape& shape, const EdgeFaceSpec& spec,
     const std::map<std::string, TopoDS_Shape>* namedFaces,
@@ -578,7 +479,12 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
     const Vec3d pa{ep.ax, ep.ay, ep.az}, pb{ep.bx, ep.by, ep.bz};
     TopoDS_Edge best;
     double bestFit = 1e300;
-    std::vector<TopoDS_Edge> onCurve;
+    // The curve test is loose (0.05) for a click's points off a mesh, and an
+    // edge running beside the picked one can pass it too: a Fusion pick of a
+    // 0.375 mm emboss's top edge, by its start and middle, took the edge at
+    // the relief's foot as well, and the fillet rounded both.  So where some
+    // edges hold both points to 1e-3, only those are taken.
+    std::vector<std::pair<TopoDS_Edge, double>> onCurve;
     for (TopExp_Explorer e1(shape, TopAbs_EDGE); e1.More(); e1.Next()) {
       TopoDS_Edge edge = TopoDS::Edge(e1.Current());
       if (EdgeEndsAt(edge, pa, pb, 1e-3)) {
@@ -587,15 +493,19 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
           best = edge;
           bestFit = fit;
         }
-      } else if (EdgeMatchesEndpoints(edge, pa, pb)) {
-        onCurve.push_back(edge);
+      } else {
+        const double gap = CurveGap(edge, pa, pb);
+        if (gap < 0.05) onCurve.push_back({edge, gap});
       }
     }
     if (!best.IsNull()) {
       addEdgeFor(best);
       matched = true;
     } else {
-      for (const auto& edge : onCurve) addEdgeFor(edge);
+      bool close = false;
+      for (const auto& [edge, gap] : onCurve) close = close || gap < 1e-3;
+      for (const auto& [edge, gap] : onCurve)
+        if (!close || gap < 1e-3) addEdgeFor(edge);
       matched = !onCurve.empty();
     }
     // Pass 2: tessellation-robust proximity.  If the exact endpoints didn't
@@ -646,6 +556,17 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
     if (!named.IsNull()) {
       for (TopExp_Explorer eexp(named, TopAbs_EDGE); eexp.More(); eexp.Next())
         addEdge(TopoDS::Edge(eexp.Current()), named);
+      continue;
+    }
+    // A Fusion import's picks lie on their faces, and the nearest face below
+    // is taken however far away it is: a fillet whose faces the import never
+    // built (an emboss's relief) rounded the rims of the wall beside them
+    // without a word.  A pick on no face refuses the whole selection.
+    if (req.onFace && req.hasCentroid) {
+      const TopoDS_Face face = FaceUnderPick(shape, req);
+      if (face.IsNull()) return {};
+      for (TopExp_Explorer eexp(face, TopAbs_EDGE); eexp.More(); eexp.Next())
+        addEdge(TopoDS::Edge(eexp.Current()), face);
       continue;
     }
     TopoDS_Face best;
@@ -752,34 +673,6 @@ static void GrowSmoothRegion(
   }
 }
 
-// Distance from a point to a face (1e299 if it can't be measured).
-static double PointToFace(const gp_Pnt& p, const TopoDS_Face& face) {
-  BRepBuilderAPI_MakeVertex vMk(p);
-  BRepExtrema_DistShapeShape dist(vMk.Vertex(), face, Extrema_ExtFlag_MIN,
-                                  Extrema_ExtAlgo_Grad);
-  dist.Perform();
-  return (dist.IsDone() && dist.NbSolution() >= 1) ? dist.Value() : 1e299;
-}
-
-// The outward normal of `face` at the point of it nearest `p`.
-static bool NormalNear(const TopoDS_Face& face, const gp_Pnt& p,
-                       gp_Dir& out) {
-  try {
-    Handle(Geom_Surface) s = BRep_Tool::Surface(face);
-    if (s.IsNull()) return false;
-    ShapeAnalysis_Surface sas(s);
-    const gp_Pnt2d uv = sas.ValueOfUV(p, 1e-7);
-    GeomLProp_SLProps props(s, uv.X(), uv.Y(), 1, 1e-9);
-    if (!props.IsNormalDefined()) return false;
-    gp_Dir n = props.Normal();
-    if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
-    out = n;
-    return true;
-  } catch (...) {
-    return false;
-  }
-}
-
 // Resolve the actual faces a subGeo spec selects — the face-only analogue of
 // SelectSubGeoEdges (which explodes matched faces into their edges for
 // chamfer/fillet).  Matches by normal, using the stored centroid only as a
@@ -807,23 +700,7 @@ std::vector<TopoDS_Face> SelectSubGeoFaces(
       // which for a Fusion face on some other body moved the wrong face
       // without a word.  A pick that finds nothing refuses the whole
       // selection, rather than moving the rest without it.
-      const gp_Pnt p(req.cx, req.cy, req.cz);
-      gp_Vec want(req.nx, req.ny, req.nz);
-      if (want.Magnitude() < 1e-12) return {};
-      want.Normalize();
-      TopoDS_Face best;
-      double bestDist = 1e-4;
-      for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-        const TopoDS_Face face = TopoDS::Face(ex.Current());
-        const double d = PointToFace(p, face);
-        if (d >= bestDist) continue;
-        gp_Dir n;
-        if (!NormalNear(face, p, n) ||
-            gp_Vec(n).Dot(want) < std::cos(M_PI / 180.0))
-          continue;
-        best = face;
-        bestDist = d;
-      }
+      const TopoDS_Face best = FaceUnderPick(shape, req);
       if (best.IsNull()) return {};
       picked.push_back(best);
     } else {

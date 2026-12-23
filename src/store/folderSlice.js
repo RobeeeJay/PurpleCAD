@@ -26,7 +26,7 @@ export const nextFolderId = (folders) => {
   return `folder-${max + 1}`;
 };
 
-export const createFolderSlice = (set) => ({
+export const createFolderSlice = (set, get) => ({
   addFolder: (parentId = null) =>
     set((state) => {
       const folder = {
@@ -115,6 +115,7 @@ export const createFolderSlice = (set) => ({
         folders,
         items,
         history: withOrphanFlags(history),
+        selectedFolderIds: state.selectedFolderIds.filter((f) => f !== id),
         motionPlaying,
         motionCollision:
           state.motionCollision?.folderId === id ? null : state.motionCollision,
@@ -127,6 +128,20 @@ export const createFolderSlice = (set) => ({
           : null),
       };
     }),
+
+  // Deletes every selected object and component: a component's parts stay,
+  // as deleting it alone leaves them.  Items first, so a selected item inside
+  // a selected component is gone before the component's contents move up.
+  deleteSelection: () => {
+    const { selectedIds, selectedFolderIds } = get();
+    for (const id of selectedIds) {
+      if (get().items.some((i) => i.id === id)) get().deleteItem(id);
+    }
+    for (const id of selectedFolderIds) {
+      if (get().folders.some((f) => f.id === id)) get().deleteFolder(id);
+    }
+    set({ selectedId: null, selectedIds: [], selectedFolderIds: [] });
+  },
 
   // Drag-and-drop reparenting of a folder into another folder (or to root
   // when newParentId is null). Mirrors reparentItem's circular-ref guard.

@@ -37,16 +37,17 @@ defineCommand({
 defineCommand({
   name: "document.importFusion",
   description:
-    'Rebuild a Fusion design in the current document from a dump written by the PurpleCAD probe script (tools/fusion-probe/PurpleCADProbe): its user parameters become variables, and its sketches, new-body extrudes and constant-radius fillets are rebuilt in timeline order. up is the axis Fusion treats as up, "Z" or "Y"; when left out, the preference a version 3 probe recorded, else "Z". With newProject true it first opens a new project named after the design, as the Projects dialog does; otherwise it builds into the current document. Returns the items built, a note for everything that was left out or approximated, the names of the steps that failed (the import goes on past them, leaving out only the steps built on what they made), and the bodies with their bounding boxes and volumes.',
+    'Rebuild a Fusion design in the current document from a dump written by the PurpleCAD probe script (tools/fusion-probe/PurpleCADProbe): its user parameters become variables, and its sketches, new-body extrudes and constant-radius fillets are rebuilt in timeline order. up is the axis Fusion treats as up, "Z" or "Y"; when left out, the preference a version 3 probe recorded, else "Z". With newProject true it first opens a new project named after the design, as the Projects dialog does; otherwise it builds into the current document. meshes holds the mesh files a version 18 probe writes beside the dump, by file name, each as base64; a mesh step whose file is not given fails and says so. Returns the items built, a note for everything that was left out or approximated, the names of the steps that failed (the import goes on past them, leaving out only the steps built on what they made), and the bodies with their bounding boxes and volumes.',
   input: {
     properties: {
       probe: { type: "object" },
       up: { type: "string", enum: ["Y", "Z"] },
       newProject: { type: "boolean" },
+      meshes: { type: "object" },
     },
     required: ["probe"],
   },
-  run: async ({ probe, up, newProject }) => {
+  run: async ({ probe, up, newProject, meshes }) => {
     let plan;
     try {
       plan = planFromProbe(probe, { up });
@@ -55,7 +56,13 @@ defineCommand({
     }
     if (newProject)
       await useStore.getState().createProject(fusionDesignName(probe));
-    const result = await executeFusionPlan(plan);
+    const meshFiles = new Map(
+      Object.entries(meshes ?? {}).map(([name, b64]) => [
+        name,
+        Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)),
+      ]),
+    );
+    const result = await executeFusionPlan(plan, { meshFiles });
     const ids = [...new Set(result.built.map((b) => b.id))];
     return {
       ...result,

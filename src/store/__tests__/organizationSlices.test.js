@@ -83,6 +83,57 @@ describe("folderSlice", () => {
     );
     expect(created.instruction.item.parentId ?? null).toBe(null);
   });
+
+  // The Objects panel's Delete removes the whole selection, objects and
+  // components alike, and a component's parts stay, as deleting it by itself
+  // leaves them.  Components are selected apart from objects (the tools read
+  // selectedIds as item ids), so both lists have to be read.
+  it("deleteSelection removes the selected objects and components, keeping a component's parts", () => {
+    const s = () => useStore.getState();
+    const cube = (id, parentId = null) =>
+      s().addItem({
+        id,
+        name: `Cube ${id}`,
+        type: "cube",
+        children: [],
+        parentId,
+        position: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+      });
+    s().addFolder(); // folder-1
+    s().addFolder(); // folder-2, left alone
+    cube(7);
+    cube(8);
+    cube(9, "folder-1");
+
+    s().selectFolder("folder-1");
+    s().addToSelection(7);
+    expect(
+      s().selectedFolderIds,
+      "Shift-adding an object kept the component",
+    ).toEqual(["folder-1"]);
+    s().deleteSelection();
+
+    const ids = s().items.map((i) => i.id);
+    expect(ids, `items left: ${ids}`).toEqual([8, 9]);
+    expect(s().folders.map((f) => f.id)).toEqual(["folder-2"]);
+    expect(s().items.find((i) => i.id === 9).parentId).toBe(null);
+    expect(s().selectedIds).toEqual([]);
+    expect(s().selectedFolderIds).toEqual([]);
+  });
+
+  // A plain click on an object is a new selection: a component selected
+  // before is no longer part of it, or Delete would take it too.
+  it("selecting an object clears a selected component", () => {
+    const s = () => useStore.getState();
+    s().addFolder();
+    s().selectFolder("folder-1");
+    s().selectItem(3);
+    expect(s().selectedFolderIds).toEqual([]);
+    s().toggleFolderSelected("folder-1");
+    s().toggleFolderSelected("folder-1");
+    expect(s().selectedFolderIds).toEqual([]);
+  });
 });
 
 describe("variablesSlice", () => {

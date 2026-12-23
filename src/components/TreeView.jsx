@@ -19,7 +19,7 @@ const PlaneObjectIcon = () => <SvgIcon name="tree-plane" size={16} />;
 // Solo: a single filled dot inside a ring — "show only this".
 const SoloIcon = () => <SvgIcon name="tree-solo" size={14} />;
 
-const InspectorIcon = () => <SvgIcon name="tree-inspector" size={16} />;
+const DeleteIcon = () => <SvgIcon name="delete" size={15} />;
 
 const DuplicateIcon = () => <SvgIcon name="duplicate" size={16} />;
 
@@ -92,13 +92,14 @@ const TreeViewItem = ({
   const setHoveredId = useStore((s) => s.setHoveredId);
   const toggleItemExpanded = useStore((s) => s.toggleItemExpanded);
   const toggleItemVisibility = useStore((s) => s.toggleItemVisibility);
-  const deleteItem = useStore((s) => s.deleteItem);
   const renameItem = useStore((s) => s.renameItem);
   const toggleFolderExpanded = useStore((s) => s.toggleFolderExpanded);
   const renameFolder = useStore((s) => s.renameFolder);
-  const deleteFolder = useStore((s) => s.deleteFolder);
+  const selectFolder = useStore((s) => s.selectFolder);
+  const toggleFolderSelected = useStore((s) => s.toggleFolderSelected);
   const selectedId = useStore((s) => s.selectedId);
   const selectedIds = useStore((s) => s.selectedIds);
+  const selectedFolderIds = useStore((s) => s.selectedFolderIds);
   const hoveredId = useStore((s) => s.hoveredId);
   const soloItemId = useStore((s) => s.soloItemId);
   const setItemSolo = useStore((s) => s.setItemSolo);
@@ -202,7 +203,10 @@ const TreeViewItem = ({
         className={[
           "tree-item",
           isFolder ? "folder-item" : "",
-          selectedId === node.id ? "selected" : "",
+          selectedId === node.id ||
+          (isFolder && selectedFolderIds.includes(node.id))
+            ? "selected"
+            : "",
           isSecondarySelected ? "secondary-selected" : "",
           hoveredId === node.id ? "hovered" : "",
           isDragging ? "dragging" : "",
@@ -266,7 +270,10 @@ const TreeViewItem = ({
             className="tree-label"
             onClick={
               isFolder
-                ? undefined
+                ? (e) =>
+                    e.shiftKey
+                      ? toggleFolderSelected(node.id)
+                      : selectFolder(node.id)
                 : (e) =>
                     e.shiftKey ? addToSelection(node.id) : selectItem(node.id)
             }
@@ -304,17 +311,6 @@ const TreeViewItem = ({
             >
               ✎
             </button>
-            <button
-              className="tree-action-btn delete-btn"
-              data-tooltip={
-                isFolder ? "Delete component (its parts stay)" : "Delete"
-              }
-              onClick={() =>
-                isFolder ? deleteFolder(node.id) : deleteItem(node.id)
-              }
-            >
-              ✕
-            </button>
           </>
         )}
       </div>
@@ -343,6 +339,24 @@ const TreeViewItem = ({
   );
 };
 
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// The question the Delete button asks, naming what it will remove.
+const deleteQuestion = (objects, components) => {
+  const what = [
+    objects ? plural(objects, "object") : null,
+    components ? plural(components, "component") : null,
+  ]
+    .filter(Boolean)
+    .join(" and ");
+  const stay = components
+    ? components === 1
+      ? " The component's parts stay."
+      : " The components' parts stay."
+    : "";
+  return `Delete ${what}?${stay}`;
+};
+
 const TreeView = ({ items }) => {
   const folders = useStore((s) => s.folders);
   const reparentItem = useStore((s) => s.reparentItem);
@@ -350,8 +364,19 @@ const TreeView = ({ items }) => {
   const addFolder = useStore((s) => s.addFolder);
   const hideHiddenItems = useStore((s) => s.hideHiddenItems);
   const toggleHideHiddenItems = useStore((s) => s.toggleHideHiddenItems);
-  const setSceneInspectorOpen = useStore((s) => s.setSceneInspectorOpen);
   const selectedIds = useStore((s) => s.selectedIds);
+  const selectedFolderIds = useStore((s) => s.selectedFolderIds);
+  const deleteSelection = useStore((s) => s.deleteSelection);
+  // What Delete would remove: only what still exists (a tool can leave a
+  // stale id in the selection).
+  const toDelete = selectedIds.filter((id) => items.some((i) => i.id === id));
+  const foldersToDelete = selectedFolderIds.filter((id) =>
+    folders.some((f) => f.id === id),
+  );
+  const deleteCount = toDelete.length + foldersToDelete.length;
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  // A selection changed under the question is not the one it asked about.
+  useEffect(() => setConfirmingDelete(false), [selectedIds, selectedFolderIds]);
   // The selected bodies a Duplicate would copy; sketches and planes aren't.
   const toDuplicate = selectedIds.filter((id) =>
     canDuplicate(items.find((i) => i.id === id)),
@@ -485,11 +510,16 @@ const TreeView = ({ items }) => {
         <span className="tree-view-title">Objects</span>
         <div className="tree-view-header-actions">
           <button
-            className="tree-header-btn"
-            data-tooltip="Scene inspector — detailed listing of every object (debug)"
-            onClick={() => setSceneInspectorOpen(true)}
+            className={`tree-header-btn ${confirmingDelete ? "active" : ""}`}
+            data-tooltip={
+              deleteCount
+                ? "Delete the selected objects and components"
+                : "Delete — select objects or components"
+            }
+            disabled={!deleteCount}
+            onClick={() => setConfirmingDelete((c) => !c)}
           >
-            <InspectorIcon />
+            <DeleteIcon />
           </button>
           <button
             className="tree-header-btn"
@@ -521,6 +551,28 @@ const TreeView = ({ items }) => {
           </button>
         </div>
       </div>
+      {confirmingDelete && deleteCount > 0 && (
+        <div className="tree-delete-confirm" role="alertdialog">
+          <span>{deleteQuestion(toDelete.length, foldersToDelete.length)}</span>
+          <div className="tree-delete-confirm-actions">
+            <button
+              className="tree-delete-confirm-btn danger"
+              onClick={() => {
+                setConfirmingDelete(false);
+                deleteSelection();
+              }}
+            >
+              Delete
+            </button>
+            <button
+              className="tree-delete-confirm-btn"
+              onClick={() => setConfirmingDelete(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       <div className="tree-view-content">
         {roots.map((node) => (
           <TreeViewItem

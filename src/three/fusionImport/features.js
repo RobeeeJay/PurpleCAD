@@ -1,9 +1,10 @@
-// The body features of a Fusion probe dump as PurpleCAD build steps: extrude,
-// move, combine, copy and the bevels (patterns are in patterns.js).  Pure,
-// like plan.js, which calls these in timeline order and owns the sketches.
+// The profile features of a Fusion probe dump as PurpleCAD build steps:
+// extrude and loft (edits of a built body are in bodySteps.js, patterns in
+// patterns.js).  Pure, like plan.js, which calls these in timeline order and
+// owns the sketches.
 
 import * as THREE from "three";
-import { lengthFormula } from "./expressions.js";
+import { angleFormula, lengthFormula } from "./expressions.js";
 import { fillTextBox, findText } from "./texts.js";
 
 export const kind = (type) =>
@@ -40,7 +41,7 @@ function length(param) {
 // A Fusion face as a point on it and its outward normal there, in the scene
 // frame: how a click records a face, and how the face extrude, push/pull and
 // the bevels find it.
-const facePick = (face, toScene) => ({
+export const facePick = (face, toScene) => ({
   point: new THREE.Vector3(...face.point).applyMatrix4(toScene).toArray(),
   normal: new THREE.Vector3(...face.normal)
     .transformDirection(toScene)
@@ -48,13 +49,16 @@ const facePick = (face, toScene) => ({
 });
 
 // adsk.fusion.FeatureOperations
-const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
+export const OPERATIONS = { 0: "join", 1: "cut", 3: "new" };
 
 // How far off its sketch's plane a Fusion point may sit and still be on it:
 // 0.1 um.  A PurpleCAD sketch is flat, and the planner leaves out curves
 // further off than this, so a profile there has no region to be.
 export const OFF_PLANE = 1e-5;
-const offPlane = (profile) => Math.abs(profile.centroid?.[2] ?? 0) > OFF_PLANE;
+// Off the height its sketch is drawn at: the plane, unless every curve of the
+// sketch lies at another one height (sketchPlan.js#sketchLevel).
+export const offPlane = (profile, level = 0) =>
+  Math.abs((profile.centroid?.[2] ?? 0) - level) > OFF_PLANE;
 
 // How far a flat face parallel to a sketch lies along the sketch's normal
 // (scene units), or null with a reason.
@@ -67,54 +71,231 @@ function faceAlong(face, sketchTransform, what) {
     face.surface !== "Plane" ||
     Math.abs(Math.abs(dot(face.normal, normal)) - 1) > 1e-9
   )
-    return { reason: `it ${what} a face that isn't parallel to its sketch` };
+    return {
+      reason: `it ${what} a ${face.noun ?? "face"} that isn't parallel to its sketch`,
+    };
   return {
     value: dot(
       face.point.map((v, i) => v - origin[i]),
       normal,
     ),
+    facing: Math.sign(dot(face.normal, normal)),
   };
+}
+
+// A face, construction plane or vertex an extrude starts from or runs up to,
+// as the flat face faceAlong measures: a vertex stands for the plane through
+// it parallel to the sketch.  Undefined for anything else.
+function entityFace(entity, sketchTransform) {
+  const geometry = entity?.geometry;
+  return {
+    BRepFace: entity,
+    ConstructionPlane: geometry?.origin && {
+      noun: "plane",
+      surface: "Plane",
+      point: geometry.origin.array,
+      normal: geometry.normal.array,
+    },
+    BRepVertex: geometry?.array && {
+      noun: "vertex",
+      surface: "Plane",
+      point: geometry.array,
+      normal: [sketchTransform[2], sketchTransform[6], sketchTransform[10]],
+    },
+  }[kind(entity?.type)];
 }
 
 // Where an extrude starts, as a distance along its sketch's normal (scene
 // units), or null with a reason.  A start from a face is supported when the
-// face is flat and parallel to the sketch: then it is PurpleCAD's startOffset.
-function startOffset(f, sketchTransform) {
+// face is flat and parallel to the sketch, and so is one from a construction
+// plane; one from a vertex starts on the plane through it parallel to the
+// sketch.  Each is then PurpleCAD's startOffset.  Fusion's profile plane is
+// `level` above the sketch's.
+function startOffset(f, sketchTransform, level = 0, made = null) {
   const start = f.startExtent;
   const k = kind(start?.type);
-  if (!start || k === "ProfilePlaneStartDefinition") return { value: 0 };
+  if (!start || k === "ProfilePlaneStartDefinition") return { value: level };
   const offset = start.offset?.value ?? 0;
-  if (k === "OffsetStartDefinition") return { value: offset };
-  if (
-    k === "FromEntityStartDefinition" &&
-    kind(start.entity?.type) === "BRepFace"
-  ) {
-    const at = faceAlong(start.entity, sketchTransform, "starts from");
-    return at.reason ? at : { value: at.value + offset };
+  if (k === "OffsetStartDefinition") return { value: level + offset };
+  if (k === "FromEntityStartDefinition") {
+    const entity = start.entity;
+    const face = entityFace(entity, sketchTransform);
+    if (face) {
+      const at = faceAlong(face, sketchTransform, "starts from");
+      return at.reason ? at : { value: at.value + offset * at.facing };
+    }
+    // Fusion's API refuses to hand some of these back ("InternalValidation
+    // Error: dataRef"), however the probe asks, so the dump can't say.  An
+    // extrude of body faces records the faces it made, though, and when its
+    // end faces are level and it runs a distance, the start is that far back
+    // from them (a Pi case's hexes: one end face at 2.18, -0.1 mm, from 2.19).
+    if (entity?.error) {
+      // Probe version 17 writes the faces the extrude made at its start; a
+      // join's can be missing, merged into the body it joined.
+      const at = madeLevel(made?.startFaces, sketchTransform);
+      if (at != null) return { value: at, fromMade: true };
+      const back = startFromEnd(f, sketchTransform, made);
+      if (back != null) return { value: back, fromEnd: true };
+      return {
+        reason:
+          "Fusion wouldn't say what it starts from (its API raised an error)",
+      };
+    }
+    if (entity) return { reason: `it starts from a ${kind(entity.type)}` };
   }
   return { reason: `it starts from a ${k}` };
+}
+
+// Where a set of faces an extrude made lies along its sketch's normal (scene
+// units), when they are all there (the probe lists at most 25), flat,
+// parallel to the sketch and level with each other; else null.
+function madeLevel(faces, sketchTransform) {
+  const list = faces?.items ?? [];
+  if (!list.length || faces.count !== list.length) return null;
+  const at = list.map((x) => faceAlong(x, sketchTransform, "makes"));
+  if (at.some((x) => x.reason)) return null;
+  const v = at[0].value;
+  return at.every((x) => Math.abs(x.value - v) <= OFF_PLANE) ? v : null;
+}
+
+// Where an extrude started, from the level end faces it made and the
+// distance it ran (scene units along the sketch's normal), else null.
+function startFromEnd(f, sketchTransform, made) {
+  if (
+    kind(f.extentOne?.type) !== "DistanceExtentDefinition" ||
+    f.hasTwoExtents ||
+    f.symmetricExtent
+  )
+    return null;
+  const end = madeLevel(made?.endFaces, sketchTransform);
+  return end == null ? null : end - f.extentOne.distance.value;
+}
+
+// Where one side of an extrude ends, along its sketch's normal (scene units):
+// `sign` 1 for side one, which runs along the normal, -1 for side two.  A
+// distance, or the plane of a face, construction plane or vertex it runs up
+// to, with the extent's offset the way the face looks (along the sketch for
+// a vertex, assumed: no dump checks it).
+function sideEnd(extent, sketchTransform, start, sign, made = null) {
+  const k = kind(extent?.type);
+  if (k === "DistanceExtentDefinition")
+    return { value: start + sign * extent.distance.value };
+  const face =
+    k === "ToEntityExtentDefinition" &&
+    entityFace(extent.entity, sketchTransform);
+  if (face) {
+    const at = faceAlong(face, sketchTransform, "runs up to");
+    if (at.reason) return at;
+    return {
+      value: at.value + (extent.offset?.value ?? 0) * at.facing,
+      toEntity: true,
+    };
+  }
+  if (extent?.entity?.error) {
+    // The end faces it made say where it got to (probe version 17), the
+    // extent's offset included.  Only for one side: which side a two-sided
+    // extrude's end faces belong to isn't known.
+    const at = sign === 1 ? madeLevel(made?.endFaces, sketchTransform) : null;
+    if (at != null) return { value: at, toEntity: true, fromMade: true };
+    return {
+      reason:
+        "Fusion wouldn't say what it runs up to (its API raised an error)",
+    };
+  }
+  if (extent?.entity)
+    return { reason: `it runs up to a ${kind(extent.entity.type)}` };
+  return { reason: `it extends to a ${k}, not a distance or a face` };
 }
 
 // An extrude's depth as a formula in mm, or a reason it can't be had.  One
 // that runs up to a flat face parallel to its sketch is the distance from its
 // start to that face -- a number, fixed at the import: Fusion's follows the
 // face if the face later moves, PurpleCAD's stays put.
-function extrudeDepth(f, sketchTransform, start) {
+function extrudeDepth(f, sketchTransform, start, made = null) {
   const k = kind(f.extentOne?.type);
   if (k === "DistanceExtentDefinition") return length(f.extentOne.distance);
-  if (
-    k === "ToEntityExtentDefinition" &&
-    kind(f.extentOne.entity?.type) === "BRepFace"
-  ) {
-    const at = faceAlong(f.extentOne.entity, sketchTransform, "runs up to");
-    if (at.reason) return at;
-    const cm = at.value + (f.extentOne.offset?.value ?? 0) - start;
+  const end = sideEnd(f.extentOne, sketchTransform, start, 1, made);
+  if (end.reason) return end;
+  const cm = end.value - start;
+  const fixed = `its depth is fixed at ${Number((cm * 10).toPrecision(6))} mm`;
+  if (end.fromMade)
     return {
-      formula: String(Number((cm * 10).toPrecision(12))),
-      note: `runs up to a face, so its depth is fixed at ${Number((cm * 10).toPrecision(6))} mm`,
+      formula: mmText(cm),
+      note: `Fusion wouldn't say what it runs up to, so it ends at the end faces it made, and ${fixed}`,
+    };
+  const noun = entityFace(f.extentOne.entity, sketchTransform)?.noun ?? "face";
+  return { formula: mmText(cm), note: `runs up to a ${noun}, so ${fixed}` };
+}
+
+const mmText = (cm) => String(Number((cm * 10).toPrecision(12)));
+
+// Where an extrude runs along its sketch's normal: where it starts and its
+// depth from there.  Two sides run each way from Fusion's start, side one
+// along the normal and side two against it (the edging stake's 80 and 60 mm
+// sides span -60 to 80 mm); a symmetric one runs its distance each way, or
+// half of it when that is the whole length.  PurpleCAD extrudes one way, so
+// either becomes one extrude from side two's end, a start that is a number,
+// fixed at the import.
+function extrudeSpan(f, sketchTransform, start, made = null) {
+  const fixed = (from, formulas, depth) => {
+    const names = [...new Set(formulas.join(" ").match(/[A-Za-z_]\w*/g) ?? [])];
+    return {
+      start: from,
+      formula: depth,
+      note: names.length
+        ? `runs both ways, so it starts at ${Number((from * 10).toPrecision(6))} mm, fixed at the import: a new ${names.join(" or ")} changes its length but not where it starts`
+        : null,
+    };
+  };
+  const sym = f.symmetricExtent;
+  if (sym) {
+    const d = length(sym.distance);
+    const each = sym.isFullLength ? sym.distance.value / 2 : sym.distance.value;
+    return fixed(
+      start - each,
+      [d.formula],
+      sym.isFullLength ? d.formula : `2 * (${d.formula})`,
+    );
+  }
+  if (!f.hasTwoExtents) {
+    const depth = extrudeDepth(f, sketchTransform, start, made);
+    return depth.reason ? depth : { start, ...depth };
+  }
+  const sides = [f.extentOne, f.extentTwo];
+  const other = sides.find((e) => kind(e?.type) !== "DistanceExtentDefinition");
+  if (other) {
+    // A side up to a face (or a plane or vertex): both ends are places along
+    // the normal, and the extrude spans them, a number fixed at the import.
+    const ends = sides.map((e, i) =>
+      sideEnd(e, sketchTransform, start, i ? -1 : 1),
+    );
+    const bad = ends.find((e) => e.reason);
+    if (bad)
+      return {
+        reason: bad.reason.startsWith("it extends to")
+          ? `a side of it extends to a ${kind(other?.type)}, not a distance`
+          : bad.reason.replace(/^it /, "a side of it "),
+      };
+    const [e1, e2] = ends.map((e) => e.value);
+    if ((e1 - start) * (e2 - start) > 0)
+      return { reason: "its two sides run the same way" };
+    const from = Math.min(e1, e2);
+    return {
+      start: from,
+      formula: mmText(Math.abs(e1 - e2)),
+      note: `runs both ways, up to a face on a side, so it spans ${Number((from * 10).toPrecision(6))} to ${Number((Math.max(e1, e2) * 10).toPrecision(6))} mm, fixed at the import`,
     };
   }
-  return { reason: `it extends to a ${k}, not a distance or a face` };
+  const [one, two] = sides.map((e) => length(e.distance));
+  const [a, b] = sides.map((e) => e.distance.value);
+  // Side two against the normal: a side one along it the same way would
+  // overlap it, and how Fusion takes that isn't known.
+  if (a * b < 0) return { reason: "its two sides run the same way" };
+  return fixed(
+    start - b,
+    [one.formula, two.formula],
+    `(${one.formula}) + (${two.formula})`,
+  );
 }
 
 // Which way a face extrude went in Fusion, from where its bodies gained or
@@ -211,9 +392,13 @@ function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
   // The first face's plane, laid out as a sketch transform (its normal and
   // origin where startOffset and extrudeDepth read them).
   const plane = [0, 0, n[0], p[0], 0, 0, n[1], p[1], 0, 0, n[2], p[2]];
-  const start = startOffset(f, plane);
+  const start = startOffset(f, plane, 0, entry.made);
   if (start.reason) return skip(start.reason);
-  let depth = extrudeDepth(f, plane, start.value);
+  if (start.fromMade)
+    report.push(
+      `${name}: Fusion wouldn't say what it starts from, so it starts at the start faces it made`,
+    );
+  let depth = extrudeDepth(f, plane, start.value, entry.made);
   if (depth.reason) return skip(depth.reason);
   const bodyNames = items(entry.entity.bodies).map((b) => b.name);
   const participants = Array.isArray(f.participantBodies)
@@ -290,6 +475,7 @@ export function extrudeStep(
   sketchTexts,
   toScene,
   report,
+  sketchLevels = new Map(),
 ) {
   const f = { ...entry.entity, ...entry.inputs };
   const name = entry.name;
@@ -299,29 +485,42 @@ export function extrudeStep(
     return null;
   };
   if (!op) return skip("only new-body, join and cut extrudes are imported");
-  if (f.hasTwoExtents || f.symmetricExtent || f.isThinExtrude)
-    return skip("it is two-sided, symmetric or thin");
-  if (Math.abs(f.taperAngleOne?.value ?? 0) > 1e-12)
+  if (f.isThinExtrude) return skip("it is thin");
+  const tapers = [
+    f.taperAngleOne,
+    f.taperAngleTwo,
+    f.symmetricExtent?.taperAngle,
+  ];
+  if (tapers.some((t) => Math.abs(t?.value ?? 0) > 1e-12))
     return skip("it is tapered");
   const cut =
     shortOf(f.profile, "profiles") ?? shortOf(entry.entity.bodies, "bodies");
   if (cut) return skip(cut);
   const all = items(f.profile);
   if (all.length && all.every((p) => kind(p.type) === "BRepFace"))
-    return faceExtrudeStep(entry, f, all, op, bodies, toScene, report);
+    return f.hasTwoExtents || f.symmetricExtent
+      ? skip("it extrudes faces both ways")
+      : faceExtrudeStep(entry, f, all, op, bodies, toScene, report);
   // Fusion can also extrude a sketch text object itself.  Its items name no
   // sketch; they're found by their characters and place among the sketches'
   // texts.  (Unchecked, a text's missing sketch passed the one-sketch check
   // below as a single `undefined` sketch, and the planner threw.)
   const profiles = all.filter((p) => kind(p.type) === "Profile");
   const textItems = all.filter((p) => kind(p.type) === "SketchText");
+  // Faces picked along with profiles: each is one more profile on the
+  // sketch's plane (checked below, once the sketch is known).
+  const faceItems = all.filter((p) => kind(p.type) === "BRepFace");
   const other = all.find(
-    (p) => !["Profile", "SketchText"].includes(kind(p.type)),
+    (p) => !["Profile", "SketchText", "BRepFace"].includes(kind(p.type)),
   );
   if (other)
     return skip(`it extrudes a ${kind(other.type)} rather than profiles`);
-  if (profiles.some(offPlane))
+  const level = sketchLevels.get(profiles[0]?.sketch) ?? 0;
+  if (profiles.some((p) => offPlane(p, level)))
     return skip("its profile lies off its sketch's plane");
+  // A text's start counts from the sketch's plane, a profile's from its own.
+  if (level && textItems.length)
+    return skip("its profiles and texts start from different planes");
   const texts = textItems.map((t) => findText(t, sketchTexts));
   if (texts.includes(null))
     return skip("its text isn't in any sketch the dump has");
@@ -338,10 +537,36 @@ export function extrudeStep(
   // In a Base Feature, or a timeline group an older probe didn't list.
   if (!sketchTransforms.has(sketch))
     return skip(`its sketch ${sketch} wasn't imported`);
-  const start = startOffset(f, sketchTransforms.get(sketch));
+  const st = sketchTransforms.get(sketch);
+  const start = startOffset(f, st, level, entry.made);
   if (start.reason) return skip(start.reason);
-  const depth = extrudeDepth(f, sketchTransforms.get(sketch), start.value);
-  if (depth.reason) return skip(depth.reason);
+  if (start.fromEnd)
+    report.push(
+      `${name}: Fusion wouldn't say what it starts from, so it starts the distance back from the end faces it made`,
+    );
+  if (start.fromMade)
+    report.push(
+      `${name}: Fusion wouldn't say what it starts from, so it starts at the start faces it made`,
+    );
+  // A face picked with the profiles runs the way they do, from the same
+  // start: Fusion's end faces sit where the sketch's normal takes them (an
+  // EMC probe's three faces at z 0, from a face at 0.22, end at 0.26).  So
+  // each must lie on the profiles' plane, square to the sketch; one whose
+  // outward normal looks against the sketch extrudes against it.
+  const faceSides = [];
+  for (const x of faceItems) {
+    const at = faceAlong(x, st, "extrudes");
+    if (at.reason) return skip(at.reason);
+    if (Math.abs(at.value - level) > OFF_PLANE)
+      return skip("a face it extrudes isn't on its profiles' plane");
+    faceSides.push({ sign: at.facing, level: at.value });
+  }
+  if (faceItems.length && op === "new" && bodyNamesOf(entry).length !== 1)
+    return skip(
+      `it makes ${bodyNamesOf(entry).length} bodies from profiles and faces`,
+    );
+  const span = extrudeSpan(f, st, start.value, entry.made);
+  if (span.reason) return skip(span.reason);
   const bodyNames = items(entry.entity.bodies).map((b) => b.name);
   // A join or cut works on bodies that exist already: the ones Fusion was
   // told to (participantBodies, readable from probe version 3), or, when
@@ -358,15 +583,17 @@ export function extrudeStep(
   }
   if (op === "new" && texts.length && bodyNames.length !== 1)
     return skip(`it makes ${bodyNames.length} bodies from text`);
+  // Fewer bodies than profiles: those that meet are fused, which the
+  // import works out once it has the regions (execute.js).
   if (
     op === "new" &&
     bodyNames.length !== 1 &&
-    bodyNames.length !== profiles.length
+    bodyNames.length > profiles.length
   )
     return skip(
       `it makes ${bodyNames.length} bodies from ${profiles.length} profiles`,
     );
-  if (depth.note) report.push(`${name}: ${depth.note}`);
+  if (span.note) report.push(`${name}: ${span.note}`);
   extrudeLeaves(bodies, op, bodyNames, targets);
   return {
     kind: "extrude",
@@ -382,10 +609,24 @@ export function extrudeStep(
     // Indices into the sketch step's `texts`: each extruded whole.
     texts: texts.map((t) => t.index),
     // A negative depth extrudes the other way in both programs.
-    depth: depth.formula,
-    startOffset: start.value,
+    depth: span.formula,
+    startOffset: span.start,
+    // Faces extruded with the profiles, each from its own plane (the
+    // profiles' plane) along its outward normal: `sign` -1 runs against it.
+    ...(faceItems.length
+      ? {
+          faces: faceItems.map((x) => facePick(x, toScene)),
+          faceSides: faceSides.map(({ sign, level: l }) => ({
+            sign,
+            // `|| 0`: a face level with the start would otherwise be -0.
+            startOffset: sign * (span.start - l) || 0,
+          })),
+        }
+      : null),
   };
 }
+
+const bodyNamesOf = (entry) => items(entry.entity.bodies).map((b) => b.name);
 
 // A loft as PurpleCAD's Loft tool makes one: between two closed regions on
 // two sketches.  Fusion lets a section be several adjacent profiles at once
@@ -430,7 +671,7 @@ export function loftStep(entry, bodies, report) {
       );
     if (new Set(profiles.map((p) => p.sketch)).size !== 1)
       return skip("a section's profiles are not all from one sketch");
-    if (profiles.some(offPlane))
+    if (profiles.some((p) => offPlane(p)))
       return skip("a section lies off its sketch's plane");
     const area = profiles.reduce((a, p) => a + p.area, 0);
     planned.push({
@@ -467,319 +708,150 @@ export function loftStep(entry, bodies, report) {
   return { kind: "loft", name, op, bodyNames, targets, sections: planned };
 }
 
-// A fillet edge set: each Fusion edge as two points ON it (the ends of a
-// straight edge, or an end and the middle of a curved one), and each face as
-// a point on it with its normal.  World frame, scene units.
-function selection(edgeSet, toScene) {
-  const point = (p) => new THREE.Vector3(...p).applyMatrix4(toScene).toArray();
-  const edges = [];
-  const faces = [];
-  for (const e of items(edgeSet.edges)) {
-    if (kind(e.type) === "BRepEdge") {
-      const straight = e.curve === "Line3D";
-      const dir = runsAt(e);
-      // a and b pick the edge (a curve by its start and middle).  The ends,
-      // middle and curve say which edges run on into each other (edgeChains),
-      // and `mm` how long it is, for the alert.  `dir` is the way the edge
-      // runs at b, which an angle chamfer's distance face follows.
-      edges.push({
-        a: point(e.start),
-        b: point(straight ? e.end : e.mid),
-        ends: [point(e.start), point(e.end)],
-        ...(e.mid && { mid: point(e.mid) }),
-        ...(dir && {
-          dir: new THREE.Vector3(...dir).transformDirection(toScene).toArray(),
-        }),
-        curve: e.curve,
-        mm: (e.length ?? 0) * 10,
-      });
-    } else if (kind(e.type) === "BRepFace") faces.push(facePick(e, toScene));
+// A Fusion revolve's axis as two points in Fusion's frame, cm: a sketch
+// line's ends, or two points along a construction axis (an infinite line),
+// with the line's token when it is a sketch line.  Null for an axis the
+// import can't place (a body edge, a construction axis the dump has no
+// geometry for).
+function axisPoints(axis) {
+  const k = kind(axis?.type);
+  if (k === "SketchLine") {
+    const g = axis.worldGeometry ?? axis.geometry;
+    const [s, e] = [g?.startPoint?.array, g?.endPoint?.array];
+    return s && e ? { points: [s, e], token: axis.entityToken } : null;
   }
-  return { edges, faces };
+  if (k === "ConstructionAxis") {
+    const [o, d] = [axis.geometry?.origin?.array, axis.geometry?.direction];
+    const dir = d?.array;
+    if (!o || !dir || Math.hypot(...dir) < 1e-12) return null;
+    return { points: [o, o.map((v, i) => v + dir[i])], infinite: true };
+  }
+  return null;
 }
 
-// Which way a Fusion edge runs at the point its pick's b stands for: a line
-// from its start to its end, and an arc at its middle along its chord, which
-// is parallel to it there.  A full circle starts and ends at one point, so
-// it runs counterclockwise about its axis, as every arc's chord in the
-// sample dumps agrees its curve does.  Null when the dump can't say.
-function runsAt(e) {
-  const [s, t, m, c, n] = [e.start, e.end, e.mid, e.center, e.axis];
-  if (!s || !t) return null;
-  const chord = [t[0] - s[0], t[1] - s[1], t[2] - s[2]];
-  if (Math.hypot(...chord) > 1e-9)
-    return e.curve === "Line3D" || e.curve === "Arc3D" ? chord : null;
-  if (e.curve !== "Circle3D" || !m || !c || !n) return null;
-  const r = [m[0] - c[0], m[1] - c[1], m[2] - c[2]];
-  return [
-    n[1] * r[2] - n[2] * r[1],
-    n[2] * r[0] - n[0] * r[2],
-    n[0] * r[1] - n[1] * r[0],
-  ];
-}
-
-// Fusion's Offset Faces as the push/pull tool's Offset mode, on the same
-// faces by the same distance: outward grows the body and inward shrinks it in
-// both, and the faces around them are extended or trimmed to meet them.
-export function offsetFacesStep(entry, bodies, toScene, report) {
+// A revolve as PurpleCAD's Revolve tool makes one: a closed region turned
+// about a line.  The axis becomes a construction line in the profile's
+// sketch (plan.js#addAxisLine; dashed, so it bounds no region), and since
+// the tool turns right-handed about its line from start to end, the line
+// runs with the profile on its left.  That is the way Fusion's revolves set
+// off, towards their sketch's normal, whichever way their axis runs: the
+// Drill Dust Catcher's two half turns both go +Z off an XY sketch, one about
+// the Y axis and one about a sketch line drawn along -Y.  (Two revolves are
+// all the dumps hold that turn less than a full turn; a full turn ends
+// where it starts either way.)  Fusion's profiles are taken together, as a
+// loft's section is.
+export function revolveStep(
+  entry,
+  bodies,
+  sketchTransforms,
+  sketchLevels,
+  report,
+) {
   const f = { ...entry.entity, ...entry.inputs };
   const name = entry.name;
+  const op = OPERATIONS[f.operation];
   const skip = (why) => {
     report.push(`${name}: not imported yet, because ${why}`);
     return null;
   };
-  const cut = shortOf(f.inputFaces, "faces");
-  if (cut) return skip(cut);
-  const faces = items(f.inputFaces);
-  if (
-    !faces.length ||
-    faces.some((x) => kind(x.type) !== "BRepFace" || !x.point || !x.normal)
-  )
-    return skip("the dump doesn't say where its faces are");
-  const after = items(entry.entity.bodies).map((b) => b.name);
-  if (after.length !== 1)
-    return skip(`it offsets faces of ${after.length} bodies at once`);
-  const [bodyName] = after;
-  if (!bodies.has(bodyName))
-    return skip(`its body ${bodyName} was not imported`);
-  const param = f.distance;
-  if (typeof param?.value !== "number")
-    return skip("the dump doesn't give its distance");
-  const mm = Number((param.value * 10).toPrecision(12));
-  const formula = lengthFormula(param.expression);
-  // Push/pull's distance is a number, so a formula stops driving it.
-  if (formula == null || !Number.isFinite(Number(formula)))
-    report.push(
-      `${name}: its distance "${param.expression}" is fixed at ${Number(mm.toPrecision(6))} mm`,
-    );
-  return {
-    kind: "pushpull",
-    name,
-    bodyName,
-    faces: faces.map((x) => facePick(x, toScene)),
-    distanceMm: mm,
-    offset: true,
-  };
-}
-
-// A Move of whole bodies, as the rigid motion it applies in the scene frame
-// (a Matrix4's elements).  A free move is Fusion's own matrix; a rotation is
-// built about its axis's line.  Anything else -- moving faces, a point-to-
-// point move -- is skipped with its kind.
-export function moveStep(entry, bodies, toScene, report) {
-  const f = { ...entry.entity, ...entry.inputs };
-  const name = entry.name;
-  const skip = (why) => {
-    report.push(`${name}: not imported yet, because ${why}`);
-    return null;
-  };
-  const moved = items(f.inputEntities ?? entry.entity.bodies);
-  const other = moved.find((m) => kind(m.type) !== "BRepBody");
-  if (!moved.length || other)
-    return skip(`it moves a ${kind(other?.type) || "selection"}, not bodies`);
-  const bodyNames = moved.map((b) => b.name);
-  const missing = bodyNames.filter((b) => !bodies.has(b));
-  if (missing.length)
-    return skip(`its body ${missing.join(", ")} was not imported`);
-  const def = f.definition ?? {};
-  const k = kind(def.type);
-  let motion;
-  if (k === "MoveFeatureFreeMoveDefinition" && def.transform?.array)
-    motion = new THREE.Matrix4().set(...def.transform.array);
-  else if (k === "MoveFeatureRotateDefinition" && def.axisEntity?.geometry) {
-    const line = def.axisEntity.geometry;
-    const o = new THREE.Vector3(...line.origin.array);
-    const axis = new THREE.Vector3(...line.direction.array).normalize();
-    motion = new THREE.Matrix4()
-      .makeTranslation(o.x, o.y, o.z)
-      .multiply(new THREE.Matrix4().makeRotationAxis(axis, def.angle.value))
-      .multiply(new THREE.Matrix4().makeTranslation(-o.x, -o.y, -o.z));
-  } else return skip(`it is a ${k || "move"} PurpleCAD can't read`);
-  const scene = toScene
-    .clone()
-    .multiply(motion)
-    .multiply(toScene.clone().invert());
-  const scale = new THREE.Vector3();
-  scene.decompose(new THREE.Vector3(), new THREE.Quaternion(), scale);
-  if (scale.toArray().some((v) => Math.abs(Math.abs(v) - 1) > 1e-9))
-    return skip("it scales as well as moving");
-  return { kind: "move", name, bodyNames, matrix: scene.elements.slice() };
-}
-
-// Fusion's Combine as a PurpleCAD Boolean.  Its target and tools can only be
-// read with the timeline rolled back to before it, so they are in the probe's
-// `inputs`; read after the feature, Fusion refuses them ("Didn't roll editing
-// feature back").
-const COMBINE_OPERATIONS = { 0: "union", 1: "difference", 2: "intersection" };
-
-export function combineStep(entry, bodies, report) {
-  const f = { ...entry.entity, ...entry.inputs };
-  const name = entry.name;
-  const skip = (why) => {
-    report.push(`${name}: not imported yet, because ${why}`);
-    return null;
-  };
-  const cut = shortOf(f.toolBodies, "tool bodies");
-  if (cut) return skip(cut);
-  if (f.isNewComponent) return skip("it puts its result in a new component");
-  const op = COMBINE_OPERATIONS[f.operation];
-  if (!op)
+  if (!op) return skip("only new-body, join and cut revolves are imported");
+  if (f.isSolid === false) return skip("it makes a surface, not a solid");
+  const extent = f.extentDefinition;
+  if (kind(extent?.type) !== "AngleExtentDefinition")
     return skip(
-      `its operation (${f.operation}) isn't a join, cut or intersect`,
+      `it turns to a ${kind(extent?.type) || "limit the dump doesn't give"}, not through an angle`,
     );
-  const target = f.targetBody?.name;
-  const tools = items(f.toolBodies).map((b) => b.name);
-  if (!target || !tools.length)
-    return skip("the dump doesn't name its target and tool bodies");
-  const missing = [target, ...tools].filter((b) => !bodies.has(b));
-  if (missing.length)
-    return skip(`its body ${missing.join(", ")} was not imported`);
-  // Tools that aren't kept are gone in Fusion from here on.
-  if (!f.isKeepToolBodies) for (const t of tools) bodies.delete(t);
+  if (extent.isSymmetric) return skip("it turns both ways from its profile");
+  const angle = extent.angle?.value;
+  if (!Number.isFinite(angle) || Math.abs(angle) < 1e-9)
+    return skip("its angle isn't in the dump");
+  const cut =
+    shortOf(f.profile, "profiles") ?? shortOf(entry.entity.bodies, "bodies");
+  if (cut) return skip(cut);
+  const profiles = items(f.profile);
+  const other = profiles.find((p) => kind(p.type) !== "Profile");
+  if (!profiles.length || other)
+    return skip(
+      `it turns a ${kind(other?.type) || "nothing"} rather than profiles`,
+    );
+  const sketches = new Set(profiles.map((p) => p.sketch));
+  if (sketches.size !== 1)
+    return skip("its profiles are not all from one sketch");
+  const [sketch] = sketches;
+  if (!sketchTransforms.has(sketch))
+    return skip(`its sketch ${sketch} wasn't imported`);
+  const level = sketchLevels.get(sketch) ?? 0;
+  if (profiles.some((p) => offPlane(p, level)))
+    return skip("its profile lies off its sketch's plane");
+  const axis = axisPoints(f.axis);
+  if (!axis)
+    return skip(
+      `its axis is a ${kind(f.axis?.type) || "kind the dump doesn't give"}`,
+    );
+  const toSketch = new THREE.Matrix4()
+    .set(...sketchTransforms.get(sketch))
+    .invert();
+  let [p, q] = axis.points.map((v) =>
+    new THREE.Vector3(...v).applyMatrix4(toSketch),
+  );
+  if ([p, q].some((v) => Math.abs(v.z - level) > OFF_PLANE))
+    return skip("its axis is off its profile's sketch plane");
+  const area = profiles.reduce((a, x) => a + x.area, 0);
+  const centroid = [0, 1].map(
+    (k) => profiles.reduce((a, x) => a + x.area * x.centroid[k], 0) / area,
+  );
+  const along = new THREE.Vector2(q.x - p.x, q.y - p.y).normalize();
+  // The profile's centre's signed distance from the axis: left is positive.
+  const left = along.x * (centroid[1] - p.y) - along.y * (centroid[0] - p.x);
+  if (Math.abs(left) < OFF_PLANE)
+    return skip("its profile's centre lies on its axis");
+  if (axis.infinite) {
+    // A construction axis is endless; draw it across the profile.
+    const t = along.x * (centroid[0] - p.x) + along.y * (centroid[1] - p.y);
+    const half = Math.max(Math.sqrt(area), 0.5);
+    const at = (s) =>
+      new THREE.Vector3(p.x + along.x * (t + s), p.y + along.y * (t + s), p.z);
+    [p, q] = [at(-half), at(half)];
+  }
+  // A negative angle turns the other way.
+  if (left > 0 !== angle > 0) [p, q] = [q, p];
+  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
+  const participants = Array.isArray(f.participantBodies)
+    ? f.participantBodies.map((b) => b.name).filter(Boolean)
+    : [];
+  const targets = participants.length ? participants : bodyNames;
+  if (op !== "new") {
+    const missing = targets.filter((b) => !bodies.has(b));
+    if (!targets.length || missing.length)
+      return skip(`its body ${missing.join(", ")} was not imported`);
+    if (targets.length !== 1)
+      return skip(`it ${op}s ${targets.length} bodies at once`);
+  } else if (bodyNames.length !== 1)
+    return skip(`it makes ${bodyNames.length} bodies`);
+  // PurpleCAD's revolve angle is a number: one Fusion works out from a
+  // parameter is held at its value.
+  const formula = angleFormula(extent.angle.expression ?? "");
+  if (extent.angle.expression && !/^-?\d+(\.\d+)?$/.test(formula ?? ""))
+    report.push(
+      `${name}: its angle "${extent.angle.expression}" is held at ${((Math.abs(angle) * 180) / Math.PI).toPrecision(6)} deg, as PurpleCAD's revolve angle takes no formula`,
+    );
+  for (const b of bodyNames) bodies.add(b);
   return {
-    kind: "combine",
+    kind: "revolve",
     name,
     op,
-    target,
-    tools,
-    keepTools: !!f.isKeepToolBodies,
+    bodyNames,
+    targets,
+    sketch,
+    // Each on its own too, for a sketch that offers only the pieces.
+    profiles: profiles.map((x) => ({
+      area: x.area,
+      centroid: x.centroid.slice(0, 2),
+    })),
+    area,
+    centroid,
+    angle: Math.abs(angle),
+    axis: { x1: p.x, y1: p.y, x2: q.x, y2: q.y },
+    ...(axis.token && { axisToken: axis.token }),
   };
-}
-
-// A copied body: Fusion's CopyPasteBody names its source (sourceBody) and
-// the copy it made (bodies).  One body per copy: with several, nothing in the
-// dump says which copy is which source's.
-export function copyStep(entry, bodies, report) {
-  const name = entry.name;
-  const skip = (why) => {
-    report.push(`${name}: not imported yet, because ${why}`);
-    return null;
-  };
-  const from = items(entry.entity.sourceBody);
-  const to = items(entry.entity.bodies);
-  if (from.length !== 1 || to.length !== 1)
-    return skip(
-      from.length > 1
-        ? "it copies more than one body, and the dump doesn't say which copy came from which"
-        : "the dump doesn't say which body it copies",
-    );
-  if (!bodies.has(from[0].name))
-    return skip(`its body ${from[0].name} was not imported`);
-  bodies.add(to[0].name);
-  return { kind: "copy", name, from: from[0].name, to: to[0].name };
-}
-
-// A Fusion fillet's or chamfer's edge sets, one step each: a PurpleCAD
-// bevel has one size.  A fillet set needs a constant radius; a chamfer set an
-// equal distance, a distance and an angle, or two distances.
-export function bevelSteps(entry, bodies, toScene, report, chamfer = false) {
-  const cut = shortOf(entry.inputs?.edgeSets, "edge sets");
-  if (cut) {
-    report.push(`${entry.name}: not imported, because ${cut}`);
-    return [];
-  }
-  const sets = items(entry.inputs?.edgeSets);
-  const bodyName = items(entry.entity.bodies)[0]?.name;
-  if (!bodies.has(bodyName)) {
-    report.push(`${entry.name}: its body "${bodyName}" was not imported`);
-    return [];
-  }
-  const want = chamfer
-    ? [
-        "EqualDistanceChamferEdgeSet",
-        "DistanceAndAngleChamferEdgeSet",
-        "TwoDistancesChamferEdgeSet",
-      ]
-    : ["ConstantRadiusFilletEdgeSet"];
-  const steps = [];
-  sets.forEach((set, i) => {
-    if (!want.includes(kind(set.type))) {
-      report.push(`${entry.name}: a ${kind(set.type)} is not imported yet`);
-      return;
-    }
-    const sided = sideOf(set);
-    if (sided?.skip) {
-      report.push(
-        `${entry.name}: edge set ${i + 1} not imported, because ${sided.skip}`,
-      );
-      return;
-    }
-    const short = shortOf(set.edges, "edges and faces");
-    if (short) {
-      report.push(
-        `${entry.name}: edge set ${i + 1} not imported, because ${short}`,
-      );
-      return;
-    }
-    const sel = selection(set, toScene);
-    if (!sel.edges.length && !sel.faces.length) {
-      report.push(`${entry.name}: edge set ${i + 1} gave no edges`);
-      return;
-    }
-    // isFlipped puts the distance on the other face; the edges' directions
-    // turned round say the same thing to the chamfer.
-    const flip = (e) => ({ ...e, dir: e.dir.map((v) => -v) });
-    steps.push({
-      kind: chamfer ? "chamfer" : "fillet",
-      name: sets.length > 1 ? `${entry.name} (${i + 1})` : entry.name,
-      bodyName,
-      size: chamfer
-        ? (set.distance ?? set.distanceOne).value
-        : set.radius.value,
-      ...sel,
-      ...(sided && {
-        ...(sided.angle != null && { angle: sided.angle }),
-        ...(sided.size2 != null && { size2: sided.size2 }),
-        edges: set.isFlipped ? sel.edges.map(flip) : sel.edges,
-      }),
-    });
-  });
-  return steps;
-}
-
-// A chamfer set's second side: a distance-and-angle set's angle, or a
-// two-distance set's second distance, or null when it builds as an equal
-// chamfer.  At 45 degrees the distance goes both ways, as the chamfer tool
-// has it.  (That holds where both faces run straight across the edge, as
-// every 45-degree set in the corpus does; on a face curved across it, a
-// 45-degree chamfer that fits is not an equal one.)  Otherwise the result
-// depends on which face the (first) distance is on, which follows each
-// edge's direction, so every pick must be an edge whose way the dump gives.
-// An angle builds by Fusion's rule, `fusionAngle` in the chamfer op: the
-// angle where it fits, and d and d tan(a) where it doesn't.  The first of two
-// distances goes on the face a distance-and-angle set's distance would, as
-// measured on a design built for it (fusionImport/README.md).
-function sideOf(set) {
-  let side;
-  if (kind(set.type) === "DistanceAndAngleChamferEdgeSet") {
-    const angle = set.angle?.value;
-    if (typeof angle !== "number")
-      return { skip: "the dump doesn't give its angle" };
-    if (Math.abs(angle - Math.PI / 4) < 1e-9) return null;
-    side = { angle };
-  } else if (kind(set.type) === "TwoDistancesChamferEdgeSet") {
-    const one = set.distanceOne?.value;
-    const two = set.distanceTwo?.value;
-    if (typeof one !== "number" || typeof two !== "number")
-      return { skip: "the dump doesn't give both its distances" };
-    if (Math.abs(one - two) < 1e-12) return null;
-    side = { size2: two };
-  } else return null;
-  const picks = items(set.edges);
-  if (picks.some((e) => kind(e.type) !== "BRepEdge"))
-    return {
-      skip: `it chamfers a face's edges ${side.angle != null ? "at an angle" : "by two distances"}, and which side of each edge its distance goes is decided edge by edge`,
-    };
-  if (picks.some((e) => !runsAt(e)))
-    return {
-      skip: "the dump doesn't say which way one of its edges runs, which decides the face its distance is measured on",
-    };
-  // Reading isFlipped can raise in Fusion's API (reported on Autodesk's
-  // forum), which the probe writes as an error object: truthy, so it would
-  // flip the chamfer without saying so.
-  if (typeof set.isFlipped !== "boolean")
-    return {
-      skip: "the dump doesn't say whether it is flipped, which decides the face its distance is measured on",
-    };
-  return side;
 }

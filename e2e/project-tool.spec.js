@@ -229,11 +229,47 @@ test.describe.serial("sketch Project tool", () => {
     await assertDocumentIntegrity(page, "after the source body moved");
   });
 
-  test("releasing a projection leaves plain editable geometry", async () => {
-    await page.evaluate(() => window.__store.getState().releaseProjection(401));
+  test("releasing a projection leaves plain editable geometry, held level and joined", async () => {
+    const before = await sketch();
+    const freed = before.shapes
+      .map((sh, i) => (sh.projection && sh.type === "line" ? i : -1))
+      .filter((i) => i >= 0);
+    expect(freed.length).toBeGreaterThan(0);
+    // The toolbar's Release, so the settings it reads are the ones applied
+    // (both on by default).
+    await page
+      .getByRole("button", { name: /^Release projection/ })
+      .first()
+      .click();
     const s = await sketch();
     expect(s.shapes.some((sh) => sh.projection)).toBe(false);
     expect(s.shapes.length).toBeGreaterThan(0);
+
+    // The cube projects to an axis-aligned square: every freed side is held
+    // level or upright, and every one of its ends is joined to another.
+    const axis = new Set(
+      s.constraints
+        .filter((c) => c.type === "horizontal" || c.type === "vertical")
+        .map((c) => c.shapeIdx),
+    );
+    const joined = new Set(
+      s.constraints
+        .filter((c) => c.type === "coincident")
+        .flatMap((c) => [
+          `${c.shapeAIdx}.${c.pointA}`,
+          `${c.shapeBIdx}.${c.pointB}`,
+        ]),
+    );
+    expect(
+      freed.filter((i) => !axis.has(i)),
+      "freed sides with no horizontal / vertical",
+    ).toEqual([]);
+    expect(
+      freed
+        .flatMap((i) => [`${i}.start`, `${i}.end`])
+        .filter((k) => !joined.has(k)),
+      "freed ends joined to nothing",
+    ).toEqual([]);
     await assertDocumentIntegrity(page, "after releasing the projection");
   });
 });

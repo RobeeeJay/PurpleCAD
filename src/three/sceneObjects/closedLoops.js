@@ -5,32 +5,22 @@
 // polygonUtil.js (winding/area/containment); both are re-exported here so the
 // long-standing import surface of this module is unchanged.
 
+import { arcSegsN, pieceSweep } from "./loopIntersect.js";
 import {
-  normalizeAngle,
-  uniqueSortedNums,
-  lineCrossIntersect,
-  lineEndsOnLine,
-  lineRoundContacts,
-  roundOnRound,
-  bezierEndsOn,
-  arcSegsN,
-  arcSweepParam,
-} from "./loopIntersect.js";
-import {
-  polyContainsPoint,
-  polyCentroid,
-  polyArea,
+  groupLoopsWithHoles,
   signedPolyAreaXY,
   reverseEdgeCurves,
   ellipsePoint,
 } from "./polygonUtil.js";
 import { cogShapeLoops } from "../cogGeometry.js";
 import { appendSamples, arrangementFaces } from "./arrangementFaces.js";
+import { dividePieces } from "./loopPieces.js";
 import { cachedLoops } from "./loopCache.js";
 import { MM_PER_UNIT } from "./dimensions.js";
 
 export {
   signedPolyAreaXY,
+  groupLoopsWithHoles,
   withWinding,
   polyContainsPoint,
   polyCentroid,
@@ -48,6 +38,7 @@ export {
 // keep it -- but beyond this many cycles the sketch is an overlapping
 // arrangement, and its regions are the faces below.
 const MAX_ENUMERATED_CYCLES = 128;
+const MAX_PIECES = 10000;
 const MAX_CYCLE_EDGES = 2000;
 
 export const findClosedLoopsWithShapes = (
@@ -122,215 +113,53 @@ function searchLoops(shapes, curveSegments, precision) {
     });
   });
 
-  // ── Expand rects to 4 line segments so they participate in intersection
-  // expandedEntries: { shape (line/arc/bezier/circle/ellipse), origIdx }
-  const expandedEntries = [];
-  solidEntries.forEach(({ shape, origIdx }) => {
-    if (shape.type === "rect") {
-      const { x1, y1, x2, y2 } = shape;
-      expandedEntries.push({
-        shape: { type: "line", x1, y1, x2, y2: y1 },
-        origIdx,
-      });
-      expandedEntries.push({
-        shape: { type: "line", x1: x2, y1, x2, y2 },
-        origIdx,
-      });
-      expandedEntries.push({
-        shape: { type: "line", x1: x2, y1: y2, x2: x1, y2 },
-        origIdx,
-      });
-      expandedEntries.push({
-        shape: { type: "line", x1, y1: y2, x2: x1, y2: y1 },
-        origIdx,
-      });
-    } else {
-      expandedEntries.push({ shape, origIdx });
-    }
-  });
+  const {
+    subEntries,
+    splitPts,
+    tPts,
+    splitCircleOrigIdxs,
+    splitEllipseOrigIdxs,
+  } = dividePieces(solidEntries, EPS);
 
-  // ── Compute pairwise intersection points ─────────────────────────────
-  // splitPts[i] = list of split parameters/angles on expandedEntries[i]
-  const splitPts = expandedEntries.map(() => []);
-  // Where a line ends on another without crossing it (see mergeThroughT).
-  const tPts = [];
-
-  // Circles and arcs divide where a curve crosses them or ends on them, and
-  // an arc ending partway along a line divides the line (loopIntersect.js).
-  const isRound = (s) => s.type === "circle" || s.type === "arc";
-  const lineMeetsRound = (li, ri) => {
-    const c = lineRoundContacts(
-      expandedEntries[li].shape,
-      expandedEntries[ri].shape,
-      EPS,
-    );
-    for (const p of c.line) splitPts[li].push({ value: p.t, x: p.x, y: p.y });
-    for (const p of c.round)
-      splitPts[ri].push({ value: p.angle, x: p.x, y: p.y, isAngle: true });
-    tPts.push(...c.tees);
-  };
-  const bezierMeets = (bi, ti) => {
-    const target = expandedEntries[ti].shape;
-    for (const p of bezierEndsOn(expandedEntries[bi].shape, target, EPS)) {
-      if (target.type === "line") {
-        splitPts[ti].push({ value: p.t, x: p.x, y: p.y });
-        tPts.push(p);
-      } else
-        splitPts[ti].push({ value: p.angle, x: p.x, y: p.y, isAngle: true });
-    }
-  };
-  const dividesAtEnds = (s) => s.type === "line" || isRound(s);
-  const roundMeetsRound = (ai, bi) => {
-    for (const p of roundOnRound(
-      expandedEntries[ai].shape,
-      expandedEntries[bi].shape,
-      EPS,
-    ))
-      splitPts[bi].push({ value: p.angle, x: p.x, y: p.y, isAngle: true });
-  };
-
-  for (let i = 0; i < expandedEntries.length; i++) {
-    for (let j = i + 1; j < expandedEntries.length; j++) {
-      if (expandedEntries[i].origIdx === expandedEntries[j].origIdx) continue; // same source shape
-      const si = expandedEntries[i].shape,
-        sj = expandedEntries[j].shape;
-
-      if (si.type === "line" && sj.type === "line") {
-        const pt = lineCrossIntersect(si, sj);
-        if (pt) {
-          splitPts[i].push({ value: pt.ti, x: pt.x, y: pt.y });
-          splitPts[j].push({ value: pt.tj, x: pt.x, y: pt.y });
-        } else {
-          for (const q of lineEndsOnLine(si, sj, EPS)) {
-            splitPts[i].push({ value: q.t, x: q.x, y: q.y });
-            tPts.push(q);
-          }
-          for (const q of lineEndsOnLine(sj, si, EPS)) {
-            splitPts[j].push({ value: q.t, x: q.x, y: q.y });
-            tPts.push(q);
-          }
-        }
-      } else if (si.type === "line" && isRound(sj)) {
-        lineMeetsRound(i, j);
-      } else if (isRound(si) && sj.type === "line") {
-        lineMeetsRound(j, i);
-      } else if (isRound(si) && isRound(sj)) {
-        roundMeetsRound(i, j);
-        roundMeetsRound(j, i);
-      } else if (si.type === "bezier" && dividesAtEnds(sj)) {
-        bezierMeets(i, j);
-      } else if (dividesAtEnds(si) && sj.type === "bezier") {
-        bezierMeets(j, i);
-      }
-    }
-  }
-
-  // ── Split shapes at intersection points ──────────────────────────────
-  const subEntries = []; // { shape (line or arc), origIdx }
-  const splitCircleOrigIdxs = new Set(); // circles that were split → skip direct-loop path
-
-  for (let i = 0; i < expandedEntries.length; i++) {
-    const { shape, origIdx } = expandedEntries[i];
-    const pts = splitPts[i];
-
-    if (pts.length === 0) {
-      subEntries.push({ shape, origIdx });
-      continue;
-    }
-
-    if (shape.type === "line") {
-      const ts = uniqueSortedNums(
-        pts.map((p) => p.value),
-        EPS,
-      ).filter((t) => t > EPS && t < 1 - EPS);
-      if (ts.length === 0) {
-        subEntries.push({ shape, origIdx });
-        continue;
-      }
-      const bounds = [0, ...ts, 1];
-      for (let k = 0; k < bounds.length - 1; k++) {
-        const t1 = bounds[k],
-          t2 = bounds[k + 1];
-        subEntries.push({
-          shape: {
-            type: "line",
-            x1: shape.x1 + t1 * (shape.x2 - shape.x1),
-            y1: shape.y1 + t1 * (shape.y2 - shape.y1),
-            x2: shape.x1 + t2 * (shape.x2 - shape.x1),
-            y2: shape.y1 + t2 * (shape.y2 - shape.y1),
-          },
-          origIdx,
-          line: i,
-        });
-      }
-    } else if (shape.type === "circle") {
-      const angEps = EPS / Math.max(shape.r, 0.01);
-      const rawAngles = uniqueSortedNums(
-        pts.map((p) => normalizeAngle(p.value)),
-        angEps,
-      );
-      if (rawAngles.length < 2) {
-        subEntries.push({ shape, origIdx });
-        continue;
-      }
-      splitCircleOrigIdxs.add(origIdx);
-      for (let k = 0; k < rawAngles.length; k++) {
-        const startAngle = rawAngles[k];
-        let endAngle = rawAngles[(k + 1) % rawAngles.length];
-        if (endAngle <= startAngle) endAngle += 2 * Math.PI;
-        subEntries.push({
-          shape: {
-            type: "arc",
-            cx: shape.cx,
-            cy: shape.cy,
-            r: shape.r,
-            startAngle,
-            endAngle,
-          },
-          origIdx,
-        });
-      }
-    } else if (shape.type === "arc") {
-      const span = Math.abs(shape.endAngle - shape.startAngle);
-      const angEps = EPS / Math.max(shape.r, 0.01);
-      const us = uniqueSortedNums(
-        pts
-          .map((p) => arcSweepParam(shape, normalizeAngle(p.value), angEps))
-          .filter((u) => u != null),
-        angEps / span,
-      ).filter((u) => u * span > angEps && (1 - u) * span > angEps);
-      if (us.length === 0) {
-        subEntries.push({ shape, origIdx });
-        continue;
-      }
-      const d = shape.endAngle - shape.startAngle;
-      const bounds = [0, ...us, 1];
-      for (let k = 0; k < bounds.length - 1; k++)
-        subEntries.push({
-          shape: {
-            ...shape,
-            startAngle: shape.startAngle + bounds[k] * d,
-            endAngle: shape.startAngle + bounds[k + 1] * d,
-          },
-          origIdx,
-        });
-    } else {
-      subEntries.push({ shape, origIdx });
-    }
-  }
-
-  // Too many split segments → the O(n²) node merge and the cycle DFS below get
-  // pathologically slow (a dense projected wireframe of crossing edges).  Bail
-  // out of region detection rather than freeze; the geometry still draws.
-  if (subEntries.length > 2500) return textLoops;
+  // Past this many pieces, region finding gives up rather than hold up every
+  // sketch edit; the geometry still draws.  It was 2500, for a node merge
+  // that scanned every node (a dense wireframe froze the app), and a Fusion
+  // sketch of lettering at 3088 pieces then had no regions at all.  With
+  // the merge on a grid and the hole grouping filtered by boxes, measured
+  // near the limit: random crossing lines 0.2 s at 8.5k pieces, a grid
+  // 0.3 s at 7.3k, overlapping circles (the costliest per piece) 1.4 s at
+  // 9.4k; the lettering 0.4 s.
+  if (subEntries.length > MAX_PIECES) return textLoops;
 
   // ── Build adjacency graph from sub-shapes ────────────────────────────
+  // Nodes are found through a grid of EPS cells, so the merge is linear: a
+  // scan of every node for every end point took 2 s of a 28,800-piece grid's
+  // 2.3.  The answer is the scan's -- the first node within EPS -- since every
+  // node within EPS lies in the 3 x 3 cells round the point.
   const nodes = [];
+  const cells = new Map();
+  const cellKey = (i, j) => `${i},${j}`;
+  const findNode = (x, y) => {
+    const ci = Math.floor(x / EPS),
+      cj = Math.floor(y / EPS);
+    let best = -1;
+    for (let di = -1; di <= 1; di++)
+      for (let dj = -1; dj <= 1; dj++)
+        for (const i of cells.get(cellKey(ci + di, cj + dj)) ?? [])
+          if (
+            (best < 0 || i < best) &&
+            Math.hypot(nodes[i].x - x, nodes[i].y - y) < EPS
+          )
+            best = i;
+    return best;
+  };
   const getNode = (x, y) => {
-    for (let i = 0; i < nodes.length; i++) {
-      if (Math.hypot(nodes[i].x - x, nodes[i].y - y) < EPS) return i;
-    }
+    const found = findNode(x, y);
+    if (found >= 0) return found;
     nodes.push({ x, y });
+    const key = cellKey(Math.floor(x / EPS), Math.floor(y / EPS));
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(nodes.length - 1);
     return nodes.length - 1;
   };
 
@@ -353,24 +182,58 @@ function searchLoops(shapes, curveSegments, precision) {
         a: getNode(shape.p0.x, shape.p0.y),
         b: getNode(shape.p3.x, shape.p3.y),
       };
+    if (shape.type === "ellipseArc") {
+      const a = ellipsePoint(shape, shape.startAngle);
+      const b = ellipsePoint(shape, shape.endAngle);
+      return { a: getNode(a.x, a.y), b: getNode(b.x, b.y) };
+    }
     return null;
   });
 
-  // Two straight pieces between the same two nodes are one edge drawn twice:
-  // a construction leg laid along a rectangle's side, once the side is split
-  // where the next leg starts on it.  Kept, they made a cycle of no area and
-  // could stand in for the side, so the outline loop named the leg instead
-  // of the side and a profile matched by its shapes stopped finding it.  The
-  // piece from the earlier shape -- the outline, drawn first -- is kept.
-  const straightAt = new Map();
+  // Two pieces of one kind between the same two nodes, through the same
+  // middle, are one edge drawn twice.  Straight ones: a construction leg laid
+  // along a rectangle's side, once the side is split where the next leg
+  // starts on it.  Kept, they made a cycle of no area and could stand in for
+  // the side, so the outline loop named the leg instead of the side and a
+  // profile matched by its shapes stopped finding it.  Arcs and beziers: a
+  // circle or spline drawn twice and divided by something, whose copies
+  // doubled every cycle through them -- a fan's sketch of two rings drawn
+  // twice passed the enumeration limit and came back as one region of ten.
+  // The piece from the earlier shape -- the outline, drawn first -- is kept.
+  const middle = (sh) => {
+    if (sh.type === "line")
+      return { x: (sh.x1 + sh.x2) / 2, y: (sh.y1 + sh.y2) / 2 };
+    if (sh.type === "arc") {
+      let end = sh.endAngle;
+      while (end < sh.startAngle) end += 2 * Math.PI;
+      const a = (sh.startAngle + end) / 2;
+      return { x: sh.cx + sh.r * Math.cos(a), y: sh.cy + sh.r * Math.sin(a) };
+    }
+    if (sh.type === "ellipseArc")
+      return ellipsePoint(sh, (sh.startAngle + sh.endAngle) / 2);
+    return {
+      x: (sh.p0.x + 3 * sh.p1.x + 3 * sh.p2.x + sh.p3.x) / 8,
+      y: (sh.p0.y + 3 * sh.p1.y + 3 * sh.p2.y + sh.p3.y) / 8,
+    };
+  };
+  const piecesAt = new Map();
   shapeNodes.forEach((sn, si) => {
-    if (!sn || sn.a === sn.b || subEntries[si].shape.type !== "line") return;
+    if (!sn || sn.a === sn.b) return;
+    const sh = subEntries[si].shape;
     const key = `${Math.min(sn.a, sn.b)},${Math.max(sn.a, sn.b)}`;
-    const prev = straightAt.get(key);
-    if (prev == null) return straightAt.set(key, si);
+    const m = middle(sh);
+    const here = piecesAt.get(key) ?? [];
+    const k = here.findIndex((p) => {
+      const o = subEntries[p].shape;
+      if (o.type !== sh.type) return false;
+      const q = middle(o);
+      return Math.hypot(q.x - m.x, q.y - m.y) < EPS;
+    });
+    if (k < 0) return piecesAt.set(key, [...here, si]);
+    const prev = here[k];
     const drop = subEntries[si].origIdx < subEntries[prev].origIdx ? prev : si;
     shapeNodes[drop] = null;
-    if (drop === prev) straightAt.set(key, si);
+    if (drop === prev) here[k] = si;
   });
 
   // A line split where another line merely ENDS on it is still one edge of a
@@ -382,21 +245,49 @@ function searchLoops(shapes, curveSegments, precision) {
   // names (`side{k}`) count those vertices.
   const tNodes = new Set();
   for (const q of tPts) {
-    const n = nodes.findIndex((p) => Math.hypot(p.x - q.x, p.y - q.y) < EPS);
-    if (n >= 0) tNodes.add(n);
+    const n = findNode(q.x, q.y);
+    if (n >= 0 && !q.along) tNodes.add(n);
   }
   const startOf = (sh, fwd) =>
     fwd ? { x: sh.x1, y: sh.y1 } : { x: sh.x2, y: sh.y2 };
   const endOf = (sh, fwd) => startOf(sh, !fwd);
   // steps: a loop's edges in order, { si, fwd, from: node it leaves }.
+  // Two lines overlapping along one line divide each other where each ends,
+  // and a loop runs from a piece of one into a piece of the other: those
+  // join too, or a short line drawn over a side would add two vertices to it
+  // (and renumber the side's faces).  Only where nothing but such an end
+  // divides: at a T-junction an outline passing from one line to another
+  // along it always kept its vertex (two overlapping rectangles' union), and
+  // saved face names count it -- as they count a crossing there.
+  const alongNodes = new Set();
+  const dividedOtherwise = new Set();
+  for (const p of splitPts.flat()) {
+    const n = findNode(p.x, p.y);
+    if (n >= 0) (p.along ? alongNodes : dividedOtherwise).add(n);
+  }
+  for (const n of dividedOtherwise) alongNodes.delete(n);
+  const alongOneLine = (a, b) => {
+    const ax = a.x2 - a.x1,
+      ay = a.y2 - a.y1,
+      bx = b.x2 - b.x1,
+      by = b.y2 - b.y1;
+    return (
+      Math.abs(ax * by - ay * bx) <
+      1e-6 * Math.hypot(ax, ay) * Math.hypot(bx, by)
+    );
+  };
   const mergeThroughT = (steps) => {
     const n = steps.length;
     const joins = (k) => {
-      const a = subEntries[steps[(k - 1 + n) % n].si].line;
+      const a = subEntries[steps[(k - 1 + n) % n].si];
+      const b = subEntries[steps[k].si];
+      if (a.line != null && a.line === b.line && tNodes.has(steps[k].from))
+        return true;
       return (
-        a != null &&
-        a === subEntries[steps[k].si].line &&
-        tNodes.has(steps[k].from)
+        a.shape.type === "line" &&
+        b.shape.type === "line" &&
+        alongNodes.has(steps[k].from) &&
+        alongOneLine(a.shape, b.shape)
       );
     };
     const first = steps.findIndex((_, k) => !joins(k));
@@ -414,7 +305,10 @@ function searchLoops(shapes, curveSegments, precision) {
         const last = out[out.length - 1];
         const e = endOf(sh, st.fwd);
         last.shape = { ...last.shape, x2: e.x, y2: e.y };
-      } else if (sh.type === "line" && subEntries[st.si].line != null) {
+      } else if (
+        sh.type === "line" &&
+        (subEntries[st.si].line != null || joins((k + 1) % n))
+      ) {
         const a = startOf(sh, st.fwd);
         const b = endOf(sh, st.fwd);
         out.push({
@@ -469,14 +363,8 @@ function searchLoops(shapes, curveSegments, precision) {
           sn2 = shapeNodes[si2];
         const sh1 = subEntries[si1].shape,
           sh2 = subEntries[si2].shape;
-        const ang1 =
-          sh1.type === "arc"
-            ? Math.abs(sh1.endAngle - sh1.startAngle)
-            : Math.PI;
-        const ang2 =
-          sh2.type === "arc"
-            ? Math.abs(sh2.endAngle - sh2.startAngle)
-            : Math.PI;
+        const ang1 = pieceSweep(sh1);
+        const ang2 = pieceSweep(sh2);
         const poly = [];
         const curves = [];
         const idxSet = new Set();
@@ -531,14 +419,21 @@ function searchLoops(shapes, curveSegments, precision) {
   // nothing to the search the limit exists to bound, and every cycle the old
   // rule found is found the same way.  MAX_CYCLE_EDGES only keeps the
   // per-step path copies affordable.
-  const dfs = (start, cur, path, visited, branches) => {
+  // The path, the edges on it and the nodes it visits are shared and
+  // backtracked, not copied at every step: copies made each step cost the
+  // path's length, and a spline's chain of a few hundred beziers, once its
+  // crossings were branch points, spent 150 ms of every region search there.
+  const path = [];
+  const onPath = new Set();
+  const visited = new Set();
+  const dfs = (start, cur, branches) => {
     if (branches > 24 || path.length > MAX_CYCLE_EDGES || overflow) return;
     if (--dfsBudget < 0) {
       overflow = true;
       return;
     }
     for (const { si, otherNode } of adj[cur] || []) {
-      if (path.some((e) => e.si === si)) continue;
+      if (onPath.has(si)) continue;
       if (otherNode === start && path.length >= 2) {
         const key = [...path.map((e) => e.si), si].sort().join(",");
         if (!cycleKeys.has(key)) {
@@ -552,13 +447,17 @@ function searchLoops(shapes, curveSegments, precision) {
         continue;
       }
       if (visited.has(otherNode)) continue;
+      path.push({ si, fromNode: cur, toNode: otherNode });
+      onPath.add(si);
+      visited.add(otherNode);
       dfs(
         start,
         otherNode,
-        [...path, { si, fromNode: cur, toNode: otherNode }],
-        new Set([...visited, otherNode]),
         branches + ((adj[otherNode] || []).length > 2 ? 1 : 0),
       );
+      path.pop();
+      onPath.delete(si);
+      visited.delete(otherNode);
     }
   };
   // A component with no branch point is one plain loop with one cycle: walk
@@ -595,7 +494,9 @@ function searchLoops(shapes, curveSegments, precision) {
       if (plainLoopDone.has(comp)) return;
       plainLoopDone.add(comp);
     }
-    dfs(ni, ni, [], new Set([ni]), 0);
+    visited.add(ni);
+    dfs(ni, ni, 0);
+    visited.delete(ni);
   });
 
   if (overflow) {
@@ -625,8 +526,7 @@ function searchLoops(shapes, curveSegments, precision) {
       from: edge.fromNode,
     }));
     for (const { shape: sh, fwd } of mergeThroughT(steps)) {
-      const arcAngle =
-        sh.type === "arc" ? Math.abs(sh.endAngle - sh.startAngle) : Math.PI;
+      const arcAngle = pieceSweep(sh);
       appendSamples(
         poly,
         curves,
@@ -640,7 +540,32 @@ function searchLoops(shapes, curveSegments, precision) {
   });
 
   // ── Direct loops for self-closing shapes that were NOT split ─────────
+  // A circle or ellipse drawn twice is one loop, as Fusion counts it.  Both
+  // used to come back, of equal area, so neither held the other and both
+  // were holes of whatever surrounded them: a magnifier's ring lost its bore
+  // twice and matched no profile.  The earlier shape is kept.
+  const drawn = [];
+  const drawnBefore = (shape) => {
+    const same = (a, b) =>
+      ["cx", "cy", "r", "rx", "ry"].every(
+        (k) => Math.abs((a[k] ?? 0) - (b[k] ?? 0)) < EPS,
+      ) &&
+      Math.abs(
+        Math.sin((a.rotation ?? 0) - (b.rotation ?? 0)) *
+          ((a.rx ?? 0) - (a.ry ?? 0)),
+      ) < EPS;
+    if (drawn.some((d) => d.type === shape.type && same(d, shape))) return true;
+    drawn.push(shape);
+    return false;
+  };
   solidEntries.forEach(({ shape, origIdx }) => {
+    if (shape.type === "ellipse" && splitEllipseOrigIdxs.has(origIdx)) return;
+    if (
+      (shape.type === "circle" && !splitCircleOrigIdxs.has(origIdx)) ||
+      shape.type === "ellipse"
+    ) {
+      if (drawnBefore(shape)) return;
+    }
     if (shape.type === "circle" && !splitCircleOrigIdxs.has(origIdx)) {
       const segs =
         precision != null
@@ -706,119 +631,6 @@ export function findClosedLoops(shapes, curveSegments = 32, precision = null) {
   return findClosedLoopsWithShapes(shapes, curveSegments, precision).map(
     (l) => l.polygon,
   );
-}
-
-// Returns [{ polygon, holes, entries }, ...] where:
-//   polygon  – boundary polygon of this region
-//   holes    – direct child polygons carved out of this region (for
-//              THREE.Shape.holes)
-//   entries  – recursive { polygon, holes, entries } for each child, so
-//              nested sub-regions (e.g. a circle inside a triangle
-//              inside a rectangle) get their own fills at progressively
-//              higher renderOrder.
-//
-// Each loop's "direct parent" is the smallest-area loop that contains
-// its centroid, which prevents the symmetric false-containment bug that
-// arises when the outer loop's centroid happens to sit inside a smaller
-// inner loop (e.g. a circle centred inside a rectangle — both centroids
-// are at the same point).
-export function groupLoopsWithHoles(loops) {
-  if (loops.length === 0) return [];
-  const areas = loops.map(polyArea);
-  const centroids = loops.map(polyCentroid);
-
-  // A loop is only a valid parent when the child is FULLY contained —
-  // i.e. every polygon point of the child is inside (or exactly on the
-  // boundary of) the parent.  This prevents a circle that crosses a
-  // rectangle boundary from being treated as a hole of that rectangle,
-  // which would cause THREE.ShapeGeometry to generate spurious triangles
-  // outside the expected area and produce a tangent-line artifact during
-  // hover.
-  //
-  // Because polyContainsPoint uses strict ray-casting (boundary →
-  // false), we nudge each candidate point 1e-4 of the way toward the
-  // parent's centroid before testing.  The nudge is negligible for
-  // points genuinely inside but pushes exact-boundary points (e.g.
-  // shared vertices like a triangle corner on a rectangle edge) to a
-  // clearly-interior position while leaving truly-outside points
-  // outside.
-  const isFullyContained = (childIdx, parentIdx) => {
-    const parent = loops[parentIdx];
-    const pc = polyCentroid(parent);
-    const EPS = 1e-4;
-    return loops[childIdx].every((pt) => {
-      if (polyContainsPoint(parent, pt)) return true;
-      const nudged = {
-        x: pt.x + (pc.x - pt.x) * EPS,
-        y: pt.y + (pc.y - pt.y) * EPS,
-      };
-      return polyContainsPoint(parent, nudged);
-    });
-  };
-
-  // For each loop: find the direct parent = smallest-area loop that
-  // contains its centroid.
-  const parents = loops.map((_, idx) => {
-    let best = -1,
-      bestArea = Infinity;
-    for (let j = 0; j < loops.length; j++) {
-      if (j === idx) continue;
-      if (
-        areas[j] > areas[idx] &&
-        polyContainsPoint(loops[j], centroids[idx]) &&
-        isFullyContained(idx, j) &&
-        areas[j] < bestArea
-      ) {
-        best = j;
-        bestArea = areas[j];
-      }
-    }
-    return best;
-  });
-
-  const childIdxs = loops.map(() => /** @type {number[]} */ ([]));
-  parents.forEach((p, i) => {
-    if (p !== -1) childIdxs[p].push(i);
-  });
-
-  // A child that touches its parent's outline is a neighbour inside it, not a
-  // hole in it: the parts either side of a line across a rectangle (two
-  // triangles under a diagonal, or a panel and a strip) tile the rectangle,
-  // and subtracting them left a region of no area whose holes shared its own
-  // edges.  OCC built that into a broken prism, and fusing it with the parts
-  // lost the strip from the extrude.  Holes are only children strictly inside;
-  // the touching ones stay nested entries, regions of their own.
-  const touchesOutline = (childIdx, parentIdx) => {
-    const parent = loops[parentIdx];
-    const TOUCH = 1e-4;
-    return loops[childIdx].some((pt) =>
-      parent.some((a, k) => {
-        const b = parent[(k + 1) % parent.length];
-        const dx = b.x - a.x,
-          dy = b.y - a.y;
-        const len2 = dx * dx + dy * dy;
-        const t =
-          len2 > 0
-            ? Math.max(
-                0,
-                Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / len2),
-              )
-            : 0;
-        return Math.hypot(pt.x - a.x - t * dx, pt.y - a.y - t * dy) < TOUCH;
-      }),
-    );
-  };
-  const buildEntry = (idx) => ({
-    polygon: loops[idx],
-    holes: childIdxs[idx]
-      .filter((j) => !touchesOutline(j, idx))
-      .map((j) => loops[j]),
-    entries: childIdxs[idx].map((j) => buildEntry(j)),
-  });
-
-  return loops
-    .map((_, i) => (parents[i] === -1 ? buildEntry(i) : null))
-    .filter(Boolean);
 }
 
 // Every region of a sketch — roots and nested alike — each tagged with the

@@ -68,11 +68,15 @@ set(OCC_LIBS
 add_library(occ_core OBJECT
   src/occ_kernel.cc
   src/occ_select.cc
+  src/occ_names.cc
   src/occ_build.cc
   src/occ_modify.cc
   src/occ_pushpull.cc
+  src/occ_offset_prism.cc
   src/occ_bevel.cc
+  src/occ_overflow.cc
   src/occ_round.cc
+  src/occ_wrap.cc
   src/occ_io.cc
   src/mesh_tools.cpp
   src/mesh_recognize.cpp

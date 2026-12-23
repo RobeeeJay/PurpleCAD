@@ -2,7 +2,7 @@
 // live edit of an existing offset's distance (updateSketchOffsetDistance /
 // previewSketchOffsetDistance), plus the pure offset-geometry helpers they use.
 // Beziers can't be solver variables, so their offset copies are recomputed
-// geometrically from the pinned original (recomputeBezierOffsets) after each
+// geometrically from the pinned original (recomputeBezierOffsets) around each
 // re-solve.  Split out of sketchSlice.js and composed back via spread.
 
 import {
@@ -13,6 +13,7 @@ import {
 } from "./internals.js";
 import { solveConstraints, varFields } from "../three/sketchSolver.js";
 import { resolveValue } from "../three/geometryParams.js";
+import { getShapePoint } from "../three/sceneObjects.js";
 
 // Shape types the Offset tool can copy.
 export const OFFSETTABLE_TYPES = ["line", "circle", "arc", "ellipse", "bezier"];
@@ -125,13 +126,139 @@ const recomputeBezierOffsets = (shapes, constraints) => {
     const orig = out[c.origIdx];
     const tgt = out[c.shapeIdx];
     if (orig?.type !== "bezier" || tgt?.type !== "bezier") return;
-    const d = resolveValue(c.distance, 0);
+    const d = resolveValue(c.distance, 0) * (c.sideSign ?? 1);
     if (!Number.isFinite(d)) return;
     if (out === shapes) out = shapes.slice();
     out[c.shapeIdx] = offsetShapeGeometry(orig, d);
   });
   return out;
 };
+
+// The ends a shape is joined to others by, in the direction it runs (an arc
+// runs counter-clockwise from its start angle).
+const RUN_ENDS = {
+  line: ["start", "end"],
+  arc: ["start", "end"],
+  bezier: ["p0", "p3"],
+};
+
+// Points along a shape in the direction it runs, enough to tell which way a
+// loop of them turns.
+const runPoints = (s) => {
+  if (s.type === "line")
+    return [
+      { x: s.x1, y: s.y1 },
+      { x: s.x2, y: s.y2 },
+    ];
+  const at = [];
+  if (s.type === "arc") {
+    let end = s.endAngle;
+    while (end < s.startAngle) end += 2 * Math.PI;
+    for (let k = 0; k <= 8; k++) {
+      const a = s.startAngle + ((end - s.startAngle) * k) / 8;
+      at.push({ x: s.cx + s.r * Math.cos(a), y: s.cy + s.r * Math.sin(a) });
+    }
+  } else {
+    const { p0, p1, p2, p3 } = s;
+    for (let k = 0; k <= 8; k++) {
+      const t = k / 8,
+        m = 1 - t;
+      const w = [m * m * m, 3 * m * m * t, 3 * m * t * t, t * t * t];
+      at.push({
+        x: w[0] * p0.x + w[1] * p1.x + w[2] * p2.x + w[3] * p3.x,
+        y: w[0] * p0.y + w[1] * p1.y + w[2] * p2.y + w[3] * p3.y,
+      });
+    }
+  }
+  return at;
+};
+
+// Which side each selected shape offsets to: +1 along its own right normal
+// (an arc grows), -1 the other way.  A shape's own direction says nothing
+// about the outline it belongs to -- a hand-drawn outline's lines run every
+// which way -- and offsetting each by its own normal sent some sides out and
+// some in, so the copy came out as the outline MOVED, its sides no longer.
+// Shapes whose ends meet (within JOIN_EPS, or held together by a coincident
+// constraint) are walked as one run instead, and each takes its side from
+// the walk.  A closed run is walked counter-clockwise, so +d enlarges it and
+// -d shrinks it, as it does a circle; an open one runs the way its first
+// selected shape does.  Also returns the junctions: the groups of ends that
+// meet, which are where the copies are joined.
+const JOIN_EPS = 1e-4;
+export function offsetRuns(shapes, constraints, sel) {
+  const ends = [];
+  sel.forEach((i) =>
+    (RUN_ENDS[shapes[i]?.type] ?? []).forEach((key, k) =>
+      ends.push({ i, key, last: k === 1, p: getShapePoint(shapes[i], key) }),
+    ),
+  );
+  const root = ends.map((_, k) => k);
+  const find = (k) => (root[k] === k ? k : (root[k] = find(root[k])));
+  const join = (a, b) => {
+    if (ends[a].i !== ends[b].i) root[find(a)] = find(b);
+  };
+  for (let a = 0; a < ends.length; a++)
+    for (let b = a + 1; b < ends.length; b++)
+      if (
+        Math.hypot(ends[a].p.x - ends[b].p.x, ends[a].p.y - ends[b].p.y) <=
+        JOIN_EPS
+      )
+        join(a, b);
+  const endAt = new Map(ends.map((e, k) => [`${e.i}:${e.key}`, k]));
+  for (const c of constraints) {
+    if (c.type !== "coincident") continue;
+    const a = endAt.get(`${c.shapeAIdx}:${c.pointA}`);
+    const b = endAt.get(`${c.shapeBIdx}:${c.pointB}`);
+    if (a != null && b != null) join(a, b);
+  }
+  const byRoot = new Map();
+  ends.forEach((e, k) => {
+    const r = find(k);
+    if (!byRoot.has(r)) byRoot.set(r, []);
+    byRoot.get(r).push(e);
+  });
+  const junctionOf = (i, last) =>
+    byRoot.get(
+      find(endAt.get(`${i}:${RUN_ENDS[shapes[i].type][last ? 1 : 0]}`)),
+    );
+
+  const side = new Map();
+  for (const first of sel) {
+    if (side.has(first) || !RUN_ENDS[shapes[first]?.type]) continue;
+    // Walk out from `first`: a shape met where another leaves runs on from
+    // there (its start end there), one met where another arrives ran into it.
+    const run = [first];
+    side.set(first, 1);
+    for (let n = 0; n < run.length; n++) {
+      const i = run[n],
+        d = side.get(i);
+      // [which end of i, which end of a neighbour there runs it forward]
+      for (const [lastEnd, wantLast] of [
+        [d > 0, false],
+        [d < 0, true],
+      ])
+        for (const e of junctionOf(i, lastEnd)) {
+          if (side.has(e.i)) continue;
+          side.set(e.i, e.last === wantLast ? 1 : -1);
+          run.push(e.i);
+        }
+    }
+    const closed =
+      run.length > 1 &&
+      run.every((i) => junctionOf(i, false).length === 2) &&
+      run.every((i) => junctionOf(i, true).length === 2);
+    if (!closed) continue;
+    let area = 0;
+    for (const i of run) {
+      const pts = runPoints(shapes[i]);
+      if (side.get(i) < 0) pts.reverse();
+      for (let k = 0; k + 1 < pts.length; k++)
+        area += pts[k].x * pts[k + 1].y - pts[k + 1].x * pts[k].y;
+    }
+    if (area < 0) for (const i of run) side.set(i, -side.get(i));
+  }
+  return { side, junctions: [...byRoot.values()] };
+}
 
 export const createSketchOffsetSlice = (set) => ({
   // Offset the selected lines: create parallel copies at a signed distance,
@@ -164,8 +291,17 @@ export const createSketchOffsetSlice = (set) => ({
       const newShapes = [];
       const newConstraints = [];
       const newIdxOf = new Map();
+      const { side, junctions } = offsetRuns(
+        shapes,
+        item.constraints || [],
+        sel,
+      );
+      const sideOf = (i) => side.get(i) ?? 1;
       sel.forEach((origIdx) => {
-        const copy = offsetShapeGeometry(shapes[origIdx], dScene);
+        const copy = offsetShapeGeometry(
+          shapes[origIdx],
+          dScene * sideOf(origIdx),
+        );
         if (!copy) return;
         const newIdx = base + newShapes.length;
         newIdxOf.set(origIdx, newIdx);
@@ -176,6 +312,7 @@ export const createSketchOffsetSlice = (set) => ({
           origIdx,
           distance,
           offsetGroup,
+          ...(sideOf(origIdx) < 0 ? { sideSign: -1 } : null),
         });
       });
 
@@ -260,7 +397,8 @@ export const createSketchOffsetSlice = (set) => ({
           // bridge keeps its offset constraint so the distance editor moves it.
           const nC = rightNormal(o);
           const nA = rightNormal(shapes[aIdx]);
-          const sideSign = nC.x * nA.x + nC.y * nA.y >= 0 ? 1 : -1;
+          const sideSign =
+            (nC.x * nA.x + nC.y * nA.y >= 0 ? 1 : -1) * sideOf(aIdx);
           if (oc) oc.sideSign = sideSign;
           const chamOff = offsetShapeGeometry(o, dScene * sideSign);
           const legACopy = newShapes[newIdxOf.get(aIdx) - base];
@@ -279,34 +417,34 @@ export const createSketchOffsetSlice = (set) => ({
         }
       });
 
-      // Carry shared corners over to the copies: group the originals' endpoints
-      // by position and chain a coincident between the matching new endpoints.
-      const EPS = 1e-4;
-      const key = (x, y) => `${Math.round(x / EPS)},${Math.round(y / EPS)}`;
-      const groups = new Map();
-      sel.forEach((origIdx) => {
-        const o = shapes[origIdx];
-        if (o.type !== "line") return; // circles share no corners
-        [
-          ["start", o.x1, o.y1],
-          ["end", o.x2, o.y2],
-        ].forEach(([pk, x, y]) => {
-          const k = key(x, y);
-          if (!groups.has(k)) groups.set(k, []);
-          groups.get(k).push({ origIdx, pk });
-        });
-      });
-      groups.forEach((grp) => {
-        for (let i = 1; i < grp.length; i++) {
-          const a = grp[0];
-          const b = grp[i];
-          if (a.origIdx === b.origIdx) continue;
+      // Carry shared corners over to the copies: a coincident between the
+      // copies' ends at each junction of the originals.  Lines meeting lines
+      // always (the solve then lengthens or shortens them to the new corner);
+      // a curve's copy keeps its original's angles, so it is joined only where
+      // the copies already meet, as at a tangent -- elsewhere the join could
+      // not hold, and the failed solve would leave every corner unjoined.
+      const copyEnd = (e) =>
+        getShapePoint(newShapes[newIdxOf.get(e.i) - base], e.key);
+      junctions.forEach((grp) => {
+        const a = grp[0];
+        for (const b of grp.slice(1)) {
+          if (!newIdxOf.has(a.i) || !newIdxOf.has(b.i)) continue;
+          const curve =
+            shapes[a.i].type !== "line" || shapes[b.i].type !== "line";
+          if (curve) {
+            if (shapes[a.i].kind === "bevel" || shapes[b.i].kind === "bevel")
+              continue; // tied to its legs above
+            const p = copyEnd(a),
+              q = copyEnd(b);
+            const gap = Math.hypot(a.p.x - b.p.x, a.p.y - b.p.y);
+            if (Math.hypot(p.x - q.x, p.y - q.y) > gap + 1e-4) continue;
+          }
           newConstraints.push({
             type: "coincident",
-            shapeAIdx: newIdxOf.get(a.origIdx),
-            pointA: a.pk,
-            shapeBIdx: newIdxOf.get(b.origIdx),
-            pointB: b.pk,
+            shapeAIdx: newIdxOf.get(a.i),
+            pointA: a.key,
+            shapeBIdx: newIdxOf.get(b.i),
+            pointB: b.key,
           });
         }
       });
@@ -386,15 +524,14 @@ export const createSketchOffsetSlice = (set) => ({
         if (offsetTargets.has(i)) return;
         for (const f of varFields(s)) fixed.add(`${i}:${f}`);
       });
-      const { shapes: solved, ok } = solveConstraints(
-        item.shapes,
-        constraints,
-        {
-          fixed,
-        },
-      );
+      // Beziers first too: the copies joined to a bezier's copy are solved
+      // against where it will be, not where it was.
+      const start = recomputeBezierOffsets(item.shapes, constraints);
+      const { shapes: solved, ok } = solveConstraints(start, constraints, {
+        fixed,
+      });
       const finalShapes = recomputeBezierOffsets(
-        ok ? solved : item.shapes,
+        ok ? solved : start,
         constraints,
       );
 
@@ -458,15 +595,14 @@ export const createSketchOffsetSlice = (set) => ({
         if (offsetTargets.has(i)) return;
         for (const f of varFields(s)) fixed.add(`${i}:${f}`);
       });
-      const { shapes: solved, ok } = solveConstraints(
-        item.shapes,
-        constraints,
-        {
-          fixed,
-        },
-      );
+      // Beziers first too: the copies joined to a bezier's copy are solved
+      // against where it will be, not where it was.
+      const start = recomputeBezierOffsets(item.shapes, constraints);
+      const { shapes: solved, ok } = solveConstraints(start, constraints, {
+        fixed,
+      });
       const finalShapes = recomputeBezierOffsets(
-        ok ? solved : item.shapes,
+        ok ? solved : start,
         constraints,
       );
       return {

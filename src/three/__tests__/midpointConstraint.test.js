@@ -95,9 +95,21 @@ describe("solver", () => {
       { type: "midpoint", pointShapeIdx: 1, targetShapeIdx: 0 },
       { type: "midpoint", pointShapeIdx: 3, targetShapeIdx: 2 },
     ];
-    // Hold the targets still (arc fields; the bezier has no solver DOF).
+    // Hold the targets still.  The bezier's ends are solver variables now (a
+    // dragged curve has to pull what is joined to it), so they are pinned as
+    // the arc is; this used to rely on the bezier having none.
     const { shapes: solved, ok } = solveConstraints(shapes, constraints, {
-      fixed: new Set(["0:cx", "0:cy", "0:r", "0:startAngle", "0:endAngle"]),
+      fixed: new Set([
+        "0:cx",
+        "0:cy",
+        "0:r",
+        "0:startAngle",
+        "0:endAngle",
+        "2:p0.x",
+        "2:p0.y",
+        "2:p3.x",
+        "2:p3.y",
+      ]),
     });
     expect(ok).toBe(true);
     const quarter = Math.PI / 4;

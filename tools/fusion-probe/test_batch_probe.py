@@ -549,6 +549,71 @@ class BatchProbe(unittest.TestCase):
         probe.reflect(element, 0)
         self.assertEqual(read_names, ["isSuppressed"], read_names)
 
+    def test_the_probe_writes_a_mesh_body_once_as_an_stl_of_triangles(self):
+        import struct
+
+        probe = batch.load_probe()
+
+        def empty():
+            # Fusion's list getters raise on an empty list.
+            raise RuntimeError("2 : InternalValidationError : return_size > 0")
+
+        class Mesh:
+            nodeCoordinatesAsDouble = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 2, 0, 0]
+            triangleCount, triangleNodeIndices = 1, [1, 4, 2]
+            quadCount, quadNodeIndices = 1, [0, 1, 2, 3]
+            polygonCount = 0
+            polygonNodeIndices = property(lambda self: empty())
+
+        class MeshBody:
+            objectType = "adsk::fusion::MeshBody"
+            name, entityToken = "Scan", "tok"
+            isClosed, isOriented, area, volume, isLightBulbOn = False, True, 1.5, 0, True
+            parentComponent = types.SimpleNamespace(name="Root")
+            boundingBox = types.SimpleNamespace(minPoint=Vec(0, 0, 0), maxPoint=Vec(2, 1, 0))
+            mesh = Mesh()
+
+        body = MeshBody()
+        # The probe reflects properties only, as Fusion's API objects have.
+        Feature = type(
+            "Feature",
+            (),
+            {
+                "mesh": property(lambda self: body),
+                "inputBodies": property(lambda self: [body]),
+            },
+        )
+        feature = Feature()
+        feature.objectType = "adsk::fusion::MeshRepairFeature"
+        with tempfile.TemporaryDirectory() as d:
+            probe.MESH_FILES.update(stem=os.path.join(d, "design-probe"), written={})
+            try:
+                out = probe.reflect(feature, 0)
+            finally:
+                probe.MESH_FILES["stem"] = None
+            # The reflection used to keep the first 25 points and nothing
+            # else; the body is now a summary naming the file that holds it.
+            self.assertEqual(out["mesh"]["file"], "design-probe-mesh-1.stl", out)
+            self.assertEqual(out["inputBodies"][0]["file"], "design-probe-mesh-1.stl")
+            self.assertEqual(out["mesh"]["triangles"], 3, out)
+            self.assertEqual(sorted(os.listdir(d)), ["design-probe-mesh-1.stl"])
+            with open(os.path.join(d, "design-probe-mesh-1.stl"), "rb") as f:
+                data = f.read()
+        (count,) = struct.unpack_from("<I", data, 80)
+        self.assertEqual(count, 3)
+        corners = [
+            struct.unpack_from("<9f", data, 84 + 50 * i + 12) for i in range(count)
+        ]
+        # The triangle, then the quad split along its first diagonal.
+        self.assertEqual(
+            corners,
+            [
+                (1, 0, 0, 2, 0, 0, 1, 1, 0),
+                (0, 0, 0, 1, 0, 0, 1, 1, 0),
+                (0, 0, 0, 1, 1, 0, 0, 1, 0),
+            ],
+        )
+
     def test_a_direct_modelling_design_is_probed_without_its_parameters(self):
         probe = batch.load_probe()
 
@@ -664,6 +729,106 @@ class BatchProbe(unittest.TestCase):
         self.assertFalse(
             [k for k in out if k.startswith("surfaceNormal")], out
         )
+
+    def test_the_probe_writes_where_a_path_texts_curve_starts_and_every_texts_letters(self):
+        probe = batch.load_probe()
+        ns = types.SimpleNamespace
+        # A circle's centre and radius don't say where Fusion starts it: a
+        # blind's rim suits, laid from the circle's leftmost point, came in
+        # 3 degrees from Fusion's.
+        rim = ns(
+            objectType="adsk::fusion::SketchCircle",
+            entityToken="rim",
+            geometry=ns(
+                evaluator=ns(
+                    getParameterExtents=lambda: (True, 0.0, 6.28),
+                    getPointAtParameter=lambda t: (True, Vec(-3, 0, 0)),
+                    getFirstDerivative=lambda t: (True, Vec(0, 3, 0)),
+                )
+            ),
+        )
+        stroke = ns(
+            objectType="adsk::core::Line3D",
+            evaluator=ns(getEndPoints=lambda: (True, Vec(1.0000004, 2, 0), Vec(3, 4, 0))),
+        )
+        text = lambda definition: ns(
+            objectType="adsk::fusion::SketchText",
+            entityToken="words",
+            definition=definition,
+            asCurves=lambda: [stroke],
+        )
+        out = probe.sketch_text(
+            text(
+                ns(
+                    objectType="adsk::fusion::FitOnPathTextDefintion",
+                    path=rim,
+                    isAbovePath=True,
+                )
+            )
+        )
+        self.assertEqual(
+            out["pathDefinition"].get("start"),
+            {"point": [-3, 0, 0], "tangent": [0, 3, 0]},
+            out,
+        )
+        self.assertEqual(out.get("outline"), [["Line3D", 1.0, 2, 3, 4]], out)
+        # A box text has no curve, and still writes its letters.
+        out = probe.sketch_text(
+            text(ns(objectType="adsk::fusion::MultiLineTextDefinition"))
+        )
+        self.assertNotIn("pathDefinition", out)
+        self.assertEqual(out.get("outline"), [["Line3D", 1.0, 2, 3, 4]], out)
+
+    def test_the_probe_writes_an_embosss_profiles_and_still_skips_other_profiles(self):
+        probe = batch.load_probe()
+        ns = types.SimpleNamespace
+        fusion = sys.modules["adsk.fusion"]
+        fusion.CalculationAccuracy = ns(MediumCalculationAccuracy=1)
+        try:
+            region = ns(
+                objectType="adsk::fusion::Profile",
+                entityToken="region",
+                parentSketch=ns(name="Sketch2"),
+                areaProperties=lambda accuracy: ns(area=1.5, centroid=Vec(1, 2, 0)),
+                profileLoops=ns(count=1),
+            )
+            Emboss = type(
+                "EmbossFeature",
+                (),
+                {
+                    "profiles": property(lambda self: [region]),
+                    "isTangentChain": property(lambda self: True),
+                },
+            )
+            emboss = Emboss()
+            emboss.objectType = "adsk::fusion::EmbossFeature"
+            # Without its profiles a dump said which faces an emboss raised
+            # but not what shape, and nothing could be built.
+            out = probe.reflect(emboss, 0)
+            self.assertEqual(
+                out.get("profiles"),
+                [
+                    {
+                        "type": "adsk::fusion::Profile",
+                        "entityToken": "region",
+                        "sketch": "Sketch2",
+                        "centroid": [1, 2, 0],
+                        "area": 1.5,
+                        "loops": 1,
+                    }
+                ],
+                out,
+            )
+            # A sketch's profiles are written by sketch(); reflected, they
+            # would be every region of it again.
+            Other = type(
+                "Sketch", (), {"profiles": property(lambda self: [region])}
+            )
+            other = Other()
+            other.objectType = "adsk::fusion::Sketch"
+            self.assertNotIn("profiles", probe.reflect(other, 0))
+        finally:
+            del fusion.CalculationAccuracy
 
     def test_the_probe_writes_the_faces_an_extrude_of_body_faces_made(self):
         probe = batch.load_probe()
