@@ -726,6 +726,17 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   `OCC_CONVERT_SIGNALS` defined for the core in CMakeLists), a cancelled or
   empty boolean returns 0, and an empty shape meshes to nothing
   (`cancelSafety.test.js`). Keep all three; check a new op's empty results.
+- **`BRepAlgoAPI_Defeaturing` (Delete Face) reports a face it can't remove
+  only as a WARNING and returns the body UNCHANGED as success.** `DeleteFaces`
+  (occ_modify.cc) refuses on any warning; without that, a delete that did
+  nothing passed as done. It also refuses a flat triangle lying in its
+  neighbour's plane, which Fusion deletes as a no-op (Yoghurt Top's body keeps
+  the mesh's volume to 1.8e-8), so such groups are dropped from the pick first
+  (`WithoutFlatGroups`). On a sewn mesh the coplanar merge would make a
+  one-triangle pick name the whole merged face: the triangles a delete removes
+  are kept apart at the sew (`makeSolidFromMesh`'s fifth argument,
+  `keepApart`; a mesh body's `keepTriangles`), and an op that sews such a body
+  must not take a cached input sewn without them (`deleteFacesItem`).
 - **`BRepAlgoAPI_Fuse`'s two-shape constructor silently DROPS a COMPOUND tool.**
   A multi-letter emboss stamp is a compound (one sewn solid per letter); fusing it
   the two-argument way returns just the body — "missing letters", no error.
