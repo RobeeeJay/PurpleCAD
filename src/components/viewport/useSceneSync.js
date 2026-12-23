@@ -117,8 +117,9 @@ export function useSceneSync({
   const pattern3dTool = useStore((s) => s.pattern3dTool);
   const mirror3dTool = useStore((s) => s.mirror3dTool);
   const faceToGroundTool = useStore((s) => s.faceToGroundTool);
-  // Tools that pick faces of a selected body: Shell only starts on one.
-  const pickingFaces = useStore(
+  // Tools that pick faces or edges of a selected body: Shell only starts on
+  // one.
+  const pickingOnBody = useStore(
     (s) =>
       !!(
         s.deleteFacesTool ||
@@ -127,7 +128,8 @@ export function useSceneSync({
         s.holeTool ||
         s.embossTool ||
         s.textureTool ||
-        s.pushPullSelectMode
+        s.pushPullSelectMode ||
+        s.chamferSelectMode
       ),
   );
   const theme = useStore((s) => s.theme);
@@ -495,15 +497,15 @@ export function useSceneSync({
     // entirely while one of those dialogs is open.  Face to Ground too: its
     // face pick selects the body, and the gizmo that then appears covers the
     // faces, so a click meant for a face grabbed a handle instead.  The
-    // Modify tools that pick faces the same: their body is often selected,
-    // and its handles covered a fifth of a cube's faces.
+    // Modify tools that pick faces or edges the same: their body is often
+    // selected, and its handles covered a fifth of a cube's faces.
     if (
       !selectedId ||
       booleanTool ||
       pattern3dTool ||
       mirror3dTool ||
       faceToGroundTool ||
-      pickingFaces
+      pickingOnBody
     )
       return;
 
@@ -564,7 +566,7 @@ export function useSceneSync({
     pattern3dTool,
     mirror3dTool,
     !!faceToGroundTool,
-    pickingFaces,
+    pickingOnBody,
     theme,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 

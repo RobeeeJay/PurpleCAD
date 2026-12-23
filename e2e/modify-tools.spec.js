@@ -444,7 +444,7 @@ test.describe.serial("modify tools through their dialogs", () => {
   // picked -- and a press on a handle starts a drag before any tool sees the
   // click.  Sample the visible faces of a selected cube with each tool open
   // and count the points a press would hand to the gizmo instead.
-  test("no face-picking tool leaves the transform gizmo over the faces it picks", async () => {
+  test("no face- or edge-picking tool leaves the transform gizmo over what it picks", async () => {
     await page.evaluate(() =>
       window.__store.getState().addItem({
         id: 50,
@@ -468,8 +468,17 @@ test.describe.serial("modify tools through their dialogs", () => {
           .querySelector(".viewport canvas")
           .getBoundingClientRect();
         const centre = new V(0, 1, 12);
-        let hits = 0;
-        let total = 0;
+        const grabs = (p) => {
+          const q = new V(...p).project(cam);
+          return cc.handleAt(
+            r.left + ((q.x + 1) / 2) * r.width,
+            r.top + ((1 - q.y) / 2) * r.height,
+          );
+        };
+        const steps = [-0.8, -0.4, 0, 0.4, 0.8];
+        const facePoints = [];
+        // Keyed by position: two visible faces share an edge.
+        const edgePoints = new Map();
         for (const n of [
           [1, 0, 0],
           [-1, 0, 0],
@@ -483,23 +492,21 @@ test.describe.serial("modify tools through their dialogs", () => {
           // Only the faces turned towards the camera can be clicked.
           if (cam.position.clone().sub(onFace).dot(normal) <= 0) continue;
           const [u, v] = [0, 1, 2].filter((k) => n[k] === 0);
-          for (const a of [-0.8, -0.4, 0, 0.4, 0.8])
-            for (const b of [-0.8, -0.4, 0, 0.4, 0.8]) {
-              const p = onFace.toArray();
-              p[u] += a;
-              p[v] += b;
-              const q = new V(...p).project(cam);
-              total++;
-              if (
-                cc.handleAt(
-                  r.left + ((q.x + 1) / 2) * r.width,
-                  r.top + ((1 - q.y) / 2) * r.height,
-                )
-              )
-                hits++;
-            }
+          const at = (a, b) => {
+            const p = onFace.toArray();
+            p[u] += a;
+            p[v] += b;
+            return p;
+          };
+          for (const a of steps) {
+            for (const b of steps) facePoints.push(at(a, b));
+            for (const side of [-1, 1])
+              for (const p of [at(a, side), at(side, a)])
+                edgePoints.set(p.map((c) => c.toFixed(3)).join(), p);
+          }
         }
-        return `${hits} of ${total}`;
+        const edges = [...edgePoints.values()];
+        return `faces ${facePoints.filter(grabs).length} of ${facePoints.length}, edges ${edges.filter(grabs).length} of ${edges.length}`;
       });
     const select = () =>
       page.evaluate(() =>
@@ -509,7 +516,7 @@ test.describe.serial("modify tools through their dialogs", () => {
     await select();
     await expect
       .poll(covered, { message: "the gizmo is drawn over the selected cube" })
-      .not.toMatch(/^0 of/);
+      .not.toMatch(/faces 0 of/);
 
     for (const [name, open, close] of [
       [
@@ -559,6 +566,16 @@ test.describe.serial("modify tools through their dialogs", () => {
         () => page.locator(tip("Push/Pull — select", { exact: false })).click(),
         () => window.__store.getState().setPushPullSelectMode(null),
       ],
+      [
+        "Chamfer",
+        () => page.locator(tip("Chamfer — select", { exact: false })).click(),
+        () => window.__store.getState().setChamferSelectMode(null),
+      ],
+      [
+        "Bevel",
+        () => page.locator(tip("Bevel — select", { exact: false })).click(),
+        () => window.__store.getState().setChamferSelectMode(null),
+      ],
     ]) {
       await select();
       await open();
@@ -571,11 +588,11 @@ test.describe.serial("modify tools through their dialogs", () => {
       await expect
         .configure({ soft: true })
         .poll(covered, {
-          message: `${name}: face points a press would give the gizmo`,
+          message: `${name}: points a press would give the gizmo`,
           // Short, so every tool failing still fits in the test's minute.
           timeout: 3000,
         })
-        .toMatch(/^0 of/);
+        .toMatch(/faces 0 of \d+, edges 0 of/);
       await page.evaluate(close);
     }
   });
