@@ -119,7 +119,16 @@ export function useSceneSync({
   const faceToGroundTool = useStore((s) => s.faceToGroundTool);
   // Tools that pick faces of a selected body: Shell only starts on one.
   const pickingFaces = useStore(
-    (s) => !!(s.deleteFacesTool || s.shellTarget || s.draftTool),
+    (s) =>
+      !!(
+        s.deleteFacesTool ||
+        s.shellTarget ||
+        s.draftTool ||
+        s.holeTool ||
+        s.embossTool ||
+        s.textureTool ||
+        s.pushPullSelectMode
+      ),
   );
   const theme = useStore((s) => s.theme);
   // Tracks whether the path tracer was ever started, so unmount can tear down
@@ -485,9 +494,9 @@ export function useSceneSync({
     // bounding box jumps around as the picked object changes), so suppress it
     // entirely while one of those dialogs is open.  Face to Ground too: its
     // face pick selects the body, and the gizmo that then appears covers the
-    // faces, so a click meant for a face grabbed a handle instead.  Delete
-    // Face, Shell and Draft the same: their body is usually selected, and
-    // its handles covered a fifth of a cube's faces.
+    // faces, so a click meant for a face grabbed a handle instead.  The
+    // Modify tools that pick faces the same: their body is often selected,
+    // and its handles covered a fifth of a cube's faces.
     if (
       !selectedId ||
       booleanTool ||
