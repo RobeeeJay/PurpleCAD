@@ -2754,6 +2754,82 @@ describe("executeFusionPlan", () => {
     check("after a full recalculation");
   }, 60000);
 
+  // A Combine into a new component leaves its target as it was and makes the
+  // result a body of its own.  Without the copy the plate itself would be cut
+  // and the new body missing.
+  it("cuts a copy of the target when a Combine makes a new component", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const body = (...names) => ({
+      count: names.length,
+      items: names.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+    });
+    probe.timeline.push(
+      {
+        name: "Copy",
+        entityType: "adsk::fusion::CopyPasteBody",
+        entity: { sourceBody: body("Plate"), bodies: body("Tool") },
+      },
+      {
+        name: "Turn",
+        entityType: "adsk::fusion::MoveFeature",
+        entity: { bodies: body("Tool") },
+        inputs: {
+          inputEntities: body("Tool"),
+          definition: {
+            type: "adsk::fusion::MoveFeatureRotateDefinition",
+            angle: { value: Math.PI / 2 },
+            axisEntity: {
+              geometry: {
+                origin: { array: [0.5, 0, 0] },
+                direction: { array: [0, 0, 1] },
+              },
+            },
+          },
+        },
+      },
+      {
+        name: "Cut",
+        component: "Component1",
+        entityType: "adsk::fusion::CombineFeature",
+        entity: {
+          operation: 1,
+          isNewComponent: true,
+          isKeepToolBodies: true,
+          bodies: body("Plate", "Result", "Tool"),
+        },
+        inputs: {
+          targetBody: { type: "adsk::fusion::BRepBody", name: "Plate" },
+          toolBodies: body("Tool"),
+        },
+      },
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    // The tool takes the plate's 5 x 10 x 5 mm end, less the half of the
+    // plate's own 4 mm hole that lies in it, and less the quarter of the
+    // tool's hole that turned onto the plate's corner.
+    const taken = 250 - Math.PI * 4 * 5 * (1 / 2 + 1 / 4);
+    const check = (when) => {
+      const volume = (name) => {
+        const all = useStore
+          .getState()
+          .items.filter((i) => i.name === name && i.visible !== false);
+        expect(all.length, `visible bodies called ${name} ${when}`).toBe(1);
+        return measure(all[0]).volume;
+      };
+      const [plate, tool, made] = ["Plate", "Tool", "Result"].map(volume);
+      const said = `Plate ${plate}, Tool ${tool}, Result ${made} ${when}`;
+      expect(Math.abs(plate - tool), said).toBeLessThan(1e-3);
+      expect(Math.abs(plate - made - taken), said).toBeLessThan(0.5);
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
   // A circular pattern of the plate, as Fusion's probe writes one (see
   // plan.test.js): its copies are one body, beside the plate.  Four over a
   // full turn about the Z axis put the 20 x 10 mm plate's copies at 90, 180

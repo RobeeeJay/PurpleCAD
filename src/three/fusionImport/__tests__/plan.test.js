@@ -85,6 +85,37 @@ describe("probe version note", () => {
 });
 
 describe("planFromProbe", () => {
+  // An intersect can leave two pieces, which Fusion names apart; nothing here
+  // says which is which.
+  it("skips a Combine that puts several bodies in a new component", () => {
+    const probe = read("fusion-block-probe.json");
+    const block = planFromProbe(probe).steps.at(-1).bodyName;
+    const body = (...names) => ({
+      items: names.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+    });
+    probe.timeline.push(
+      {
+        name: "Copy",
+        entityType: "adsk::fusion::CopyPasteBody",
+        entity: { sourceBody: body(block), bodies: body("Tool") },
+      },
+      {
+        name: "Both",
+        entityType: "adsk::fusion::CombineFeature",
+        entity: {
+          operation: 2,
+          isNewComponent: true,
+          isKeepToolBodies: true,
+          bodies: body(block, "Left", "Right", "Tool"),
+        },
+        inputs: { targetBody: { name: block }, toolBodies: body("Tool") },
+      },
+    );
+    expect(planFromProbe(probe).report).toContain(
+      "Both: not imported yet, because it puts 2 bodies in a new component, not one",
+    );
+  });
+
   // Fusion's CopyPasteBody names its source and its copy; with more than one
   // body nothing pairs them up, so that is skipped rather than guessed.
   it("plans a copied body from its source, and skips a copy of several", () => {

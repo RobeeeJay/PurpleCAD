@@ -195,16 +195,15 @@ export function moveStep(entry, bodies, toScene, report) {
 // feature back").
 const COMBINE_OPERATIONS = { 0: "union", 1: "difference", 2: "intersection" };
 
-export function combineStep(entry, bodies, report) {
+export function combineSteps(entry, bodies, report) {
   const f = { ...entry.entity, ...entry.inputs };
   const name = entry.name;
   const skip = (why) => {
     report.push(`${name}: not imported yet, because ${why}`);
-    return null;
+    return [];
   };
   const cut = shortOf(f.toolBodies, "tool bodies");
   if (cut) return skip(cut);
-  if (f.isNewComponent) return skip("it puts its result in a new component");
   const op = COMBINE_OPERATIONS[f.operation];
   if (!op)
     return skip(
@@ -217,16 +216,35 @@ export function combineStep(entry, bodies, report) {
   const missing = [target, ...tools].filter((b) => !bodies.has(b));
   if (missing.length)
     return skip(`its body ${missing.join(", ")} was not imported`);
+  // Into a new component, Fusion leaves the target as it was and makes the
+  // result a body of its own: the one of the step's bodies it wasn't given.
+  let made = target;
+  if (f.isNewComponent) {
+    const own = items(entry.entity.bodies)
+      .map((b) => b.name)
+      .filter((b) => b !== target && !tools.includes(b));
+    if (own.length !== 1)
+      return skip(
+        `it puts ${own.length || "no"} bodies in a new component, not one`,
+      );
+    [made] = own;
+    bodies.add(made);
+  }
   // Tools that aren't kept are gone in Fusion from here on.
   if (!f.isKeepToolBodies) for (const t of tools) bodies.delete(t);
-  return {
-    kind: "combine",
-    name,
-    op,
-    target,
-    tools,
-    keepTools: !!f.isKeepToolBodies,
-  };
+  return [
+    ...(made === target
+      ? []
+      : [{ kind: "copy", name, from: target, to: made }]),
+    {
+      kind: "combine",
+      name,
+      op,
+      target: made,
+      tools,
+      keepTools: !!f.isKeepToolBodies,
+    },
+  ];
 }
 
 // A copied body: Fusion's CopyPasteBody names its source (sourceBody) and

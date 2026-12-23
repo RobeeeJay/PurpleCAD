@@ -38,7 +38,7 @@ import { broughtSteps, finishedSteps } from "./solids.js";
 import { sketchLevel, sketchStep } from "./sketchPlan.js";
 import {
   bevelSteps,
-  combineStep,
+  combineSteps,
   copyStep,
   offsetFacesStep,
   deleteFacesStep,
@@ -499,7 +499,7 @@ export function planFromProbe(probe, { up } = {}) {
     else if (k === "ChamferFeature")
       planned = bevelSteps(entry, bodies, here, report, true);
     else if (k === "CombineFeature")
-      planned = [combineStep(entry, bodies, report)];
+      planned = combineSteps(entry, bodies, report);
     else if (k === "CopyPasteBody") planned = [copyStep(entry, bodies, report)];
     else if (k === "OffsetFacesFeature")
       planned = [offsetFacesStep(entry, bodies, here, report)];
