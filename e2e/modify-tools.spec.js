@@ -439,6 +439,114 @@ test.describe.serial("modify tools through their dialogs", () => {
     );
   });
 
+  // Shell only starts on a selected body, and Draft and Delete Face often do,
+  // so the body's transform gizmo is drawn while their faces are being
+  // picked -- and a press on a handle starts a drag before any tool sees the
+  // click.  Sample the visible faces of a selected cube with each tool open
+  // and count the points a press would hand to the gizmo instead.
+  test("no face-picking tool leaves the transform gizmo over the faces it picks", async () => {
+    await page.evaluate(() =>
+      window.__store.getState().addItem({
+        id: 50,
+        name: "Cube 50",
+        type: "cube",
+        children: [],
+        position: { x: 0, y: 1, z: 12 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+      }),
+    );
+    await page.locator(".home-button").click();
+    await page.waitForTimeout(600);
+    const covered = () =>
+      page.evaluate(() => {
+        const cc = window.__store.getState()._cameraControls;
+        const { cam } = cc.getOrbitIndicator();
+        cam.updateMatrixWorld();
+        const V = cam.position.constructor;
+        const r = document
+          .querySelector(".viewport canvas")
+          .getBoundingClientRect();
+        const centre = new V(0, 1, 12);
+        let hits = 0;
+        let total = 0;
+        for (const n of [
+          [1, 0, 0],
+          [-1, 0, 0],
+          [0, 1, 0],
+          [0, -1, 0],
+          [0, 0, 1],
+          [0, 0, -1],
+        ]) {
+          const normal = new V(...n);
+          const onFace = centre.clone().add(normal);
+          // Only the faces turned towards the camera can be clicked.
+          if (cam.position.clone().sub(onFace).dot(normal) <= 0) continue;
+          const [u, v] = [0, 1, 2].filter((k) => n[k] === 0);
+          for (const a of [-0.8, -0.4, 0, 0.4, 0.8])
+            for (const b of [-0.8, -0.4, 0, 0.4, 0.8]) {
+              const p = onFace.toArray();
+              p[u] += a;
+              p[v] += b;
+              const q = new V(...p).project(cam);
+              total++;
+              if (
+                cc.handleAt(
+                  r.left + ((q.x + 1) / 2) * r.width,
+                  r.top + ((1 - q.y) / 2) * r.height,
+                )
+              )
+                hits++;
+            }
+        }
+        return `${hits} of ${total}`;
+      });
+    const select = () =>
+      page.evaluate(() =>
+        window.__store.setState({ selectedId: 50, selectedIds: [50] }),
+      );
+    // The control: with no tool open, the gizmo is there and covers faces.
+    await select();
+    await expect
+      .poll(covered, { message: "the gizmo is drawn over the selected cube" })
+      .not.toMatch(/^0 of/);
+
+    for (const [name, open, close] of [
+      [
+        "Shell",
+        async () => {
+          await page.locator(tip("Shell — hollow", { exact: false })).click();
+          await page
+            .locator(".sketch-distance-input-overlay .shell-pick-faces")
+            .click();
+        },
+        () => window.__store.getState().setShellTarget(null),
+      ],
+      [
+        "Draft",
+        () => page.locator(tip("Draft — taper", { exact: false })).click(),
+        () => window.__store.getState().cancelDraftTool(),
+      ],
+      [
+        "Delete Face",
+        () =>
+          page.locator(tip("Delete Face — remove", { exact: false })).click(),
+        () => window.__store.getState().cancelDeleteFacesTool(),
+      ],
+    ]) {
+      await select();
+      await open();
+      // Soft, so every tool is measured even when one fails.
+      await expect
+        .configure({ soft: true })
+        .poll(covered, {
+          message: `${name}: face points a press would give the gizmo`,
+        })
+        .toMatch(/^0 of/);
+      await page.evaluate(close);
+    }
+  });
+
   test("material dialog applies a colour to the selected body", async () => {
     await addCube(15, -10);
     await page.evaluate(() => window.__store.getState().selectItem(15));
