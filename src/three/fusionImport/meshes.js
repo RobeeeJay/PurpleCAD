@@ -54,7 +54,12 @@ export function meshSteps(entry, meshes, bodies, frameOf, report) {
       meshName: b.name,
       replaces: meshes.has(b.name),
       file: b.file,
-      volume: b.isClosed ? b.volume : null,
+      // Fusion gives a mesh whose triangles don't agree which way is out a
+      // volume of 0.
+      volume: b.isClosed && b.isOriented !== false ? b.volume : null,
+      // Fusion's triangle list already has its quads in it, and version 18
+      // added each again as two triangles at the end of the file.
+      repeated: 2 * (b.split?.quads ?? 0),
       frame: frameOf(b.component).elements.slice(),
     });
     meshes.set(b.name, b.file);
@@ -100,6 +105,7 @@ function convertStep(entry, meshes, bodies, frameOf, report) {
     bodyName: made[0],
     file: mesh.file,
     volume: mesh.volume,
+    repeated: 2 * (mesh.split?.quads ?? 0),
     frame: frameOf(mesh.component).elements.slice(),
   };
 }
@@ -157,7 +163,8 @@ async function readMesh(step, meshFiles) {
           bytes.byteOffset,
           bytes.byteOffset + bytes.byteLength,
         );
-  const raw = new STLLoader().parse(buffer).attributes.position.array;
+  const read = new STLLoader().parse(buffer).attributes.position.array;
+  const raw = read.subarray(0, read.length - 9 * (step.repeated ?? 0));
   const m = new THREE.Matrix4().fromArray(step.frame);
   const v = new THREE.Vector3();
   const box = new THREE.Box3();
