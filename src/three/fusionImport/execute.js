@@ -34,6 +34,7 @@ import { duplicateBody, patternBody } from "../duplicateBody.js";
 import { addLoft, addRevolve, addSweep } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
 import { addSolids } from "./solids.js";
+import { taperBody } from "./taper.js";
 import { moveBody, placeComponents } from "./components.js";
 import { commitBoolean } from "../booleanCommit.js";
 import {
@@ -266,7 +267,23 @@ async function addExtrude(
     bodies.set(name, id);
   };
 
-  if (step.op === "new" && profiles.length === 1) {
+  if (step.taperDeg) {
+    // As a body of its own first, under the step's name when it is a tool.
+    const maxId = maxItemId(store.history);
+    const id = maxId + 1;
+    const name = shown(step.op === "new" ? step.bodyNames[0] : step.name);
+    if (profiles.length === 1) store.addItem({ ...defsFrom(id)[0], name });
+    else {
+      await runExtrudeUnion(defsFrom(maxId + 2), [], id);
+      if (!itemExists(id))
+        throw new Error(`${step.name}: its profiles don't make one body`);
+      useStore.getState().renameItem(id, name);
+    }
+    const [def] = defsFrom(0);
+    const vars = variablesToMap(useStore.getState().variables);
+    const depth = resolveItemDepth(def, vars);
+    await taperBody(step, id, { def, regions, depth }, bodies);
+  } else if (step.op === "new" && profiles.length === 1) {
     const id = maxItemId(store.history) + 1;
     store.addItem({ ...defsFrom(id)[0], name: shown(step.bodyNames[0]) });
     bodies.set(step.bodyNames[0], id);

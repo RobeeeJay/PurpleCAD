@@ -32,32 +32,43 @@ export function buildDraftRecipe(items, printPrecision) {
 }
 
 export async function commitDraft({ items, printPrecision }) {
-  const { draftItem, withCommitGuard } = await import("../occClient.js");
   const recipe = buildDraftRecipe(items, printPrecision);
   if (!recipe) return false;
-  const { item, source, neutral, faces, angleDeg, flip } = recipe;
-  let result;
+  const editEntryId = useStore.getState().draftTool?.editEntryId;
   try {
-    result = await withCommitGuard(() =>
-      draftItem({
-        source,
-        neutral,
-        faces,
-        angleDeg,
-        flip,
-        allItems: items,
-        printPrecision,
-      }),
-    );
+    if (!(await commitDraftRecipe(recipe, items, printPrecision, editEntryId)))
+      return false;
   } catch (e) {
     useStore.getState().setToolError(e?.message || "Draft failed.");
     return false;
   }
+  useStore.getState().cancelDraftTool();
+  return true;
+}
+
+// The draft itself, as a new step or in place of `editEntryId`'s.
+export async function commitDraftRecipe(
+  { item, source, neutral, faces, angleDeg, flip },
+  items,
+  printPrecision,
+  editEntryId = null,
+) {
+  const { draftItem, withCommitGuard } = await import("../occClient.js");
+  const result = await withCommitGuard(() =>
+    draftItem({
+      source,
+      neutral,
+      faces,
+      angleDeg,
+      flip,
+      allItems: items,
+      printPrecision,
+    }),
+  );
   if (!result) return false;
   const { geometryData, centerOffset } = result;
   const { position, basePos } = chamferResultTransform(source, centerOffset);
   const store = useStore.getState();
-  const editEntryId = store.draftTool?.editEntryId;
   store._cameraControls?.clearDraftPreview?.();
   const regenerator = {
     kind: "draft",
@@ -94,7 +105,6 @@ export async function commitDraft({ items, printPrecision }) {
       "Draft",
     );
   }
-  store.cancelDraftTool();
   return true;
 }
 

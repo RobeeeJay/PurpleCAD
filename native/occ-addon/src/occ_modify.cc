@@ -190,8 +190,14 @@ Val DraftFaces(Js& js) {
     bool any = false;
     for (const auto& face : faces) {
       draft.Add(face, pullDir, angle, neutralPlane);
-      if (draft.AddDone()) any = true;
-      else draft.Remove(face);  // skip a face the draft can't take
+      if (draft.AddDone()) {
+        any = true;
+        continue;
+      }
+      // Faces known to be the ones meant (a Fusion taper's) go together or not
+      // at all: one left upright is a different body, with nothing said.
+      if (spec.faces.front().onFace) return js.makeNumber(0);
+      draft.Remove(face);  // skip a face the draft can't take
     }
     if (!any) return js.makeNumber(0);
     draft.Build(CancelRange());

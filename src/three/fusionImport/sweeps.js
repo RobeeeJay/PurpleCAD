@@ -71,7 +71,7 @@ function sectionSource(sketch, section, name) {
 // A body a sweep made, named and joined or cut as its step says.  The sweep
 // tools only make new bodies, so a join or a cut is a Boolean step after
 // it, as a person would do it.  Returns the ids it built, in order.
-async function finishBody(step, id, bodies) {
+export async function finishBody(step, id, bodies) {
   await waitForSettled();
   if (step.op === "new") {
     bodies.set(step.bodyNames[0], id);
