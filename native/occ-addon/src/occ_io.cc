@@ -1,5 +1,6 @@
 #include "occ_core.h"
 #include <Standard_ErrorHandler.hxx>
+#include <TopTools_MapOfShape.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
 #include <Geom_BSplineCurve.hxx>
@@ -430,6 +431,16 @@ Val MakeSolidFromMesh(Js& js) {
       js.argc() > 2 && js.isBoolean(js[2]) && js.boolean(js[2]);
   const bool fastSew =
       js.argc() > 3 && js.isBoolean(js[3]) && js.boolean(js[3]);
+  // keepApart -- points with normals (x, y, z, nx, ny, nz each): every
+  // triangle a point lies on, facing that way, stays a face of its own
+  // through the coplanar merge.  A Fusion Delete Face on a faceted body
+  // removes ONE triangle, and merged into its flat neighbours it would take
+  // them all with it.
+  std::vector<double> keepPicks;
+  if (js.argc() > 4 && js.isTypedArray(js[4])) {
+    F64 k = js.f64(js[4]);
+    keepPicks.assign(k.Data(), k.Data() + k.ElementLength());
+  }
 
   // Sewing then unifying a very dense mesh is itself slow, so bail before that.
   const size_t kMaxTris = 50000;
@@ -446,6 +457,32 @@ Val MakeSolidFromMesh(Js& js) {
   // gives it -- see adoptWinding below.
   std::vector<TopoDS_Face> addedFaces;
   std::vector<gp_Dir> addedNormals;
+  std::vector<TopoDS_Face> keptFaces;
+  // Whether a pick lies on triangle abc and faces as it does.  The mesh is
+  // float32 data, so a point is on the triangle within 1e-5 of its plane.
+  auto picked = [&](const gp_Pnt& a, const gp_Pnt& b, const gp_Pnt& c,
+                    const gp_Vec& n) {
+    const double len = n.Magnitude();
+    if (len <= 0) return false;
+    const gp_Vec u = n / len;
+    for (size_t i = 0; i + 5 < keepPicks.size(); i += 6) {
+      const gp_Pnt q(keepPicks[i], keepPicks[i + 1], keepPicks[i + 2]);
+      const gp_Vec qn(keepPicks[i + 3], keepPicks[i + 4], keepPicks[i + 5]);
+      if (qn.Magnitude() <= 0 || u.Dot(qn) / qn.Magnitude() < 0.999) continue;
+      if (std::abs(gp_Vec(a, q).Dot(u)) > 1e-5) continue;
+      // Inside: q is on the inner side of each edge, within 1e-5.
+      const gp_Pnt v[3] = {a, b, c};
+      bool inside = true;
+      for (int k = 0; k < 3 && inside; k++) {
+        const gp_Vec e(v[k], v[(k + 1) % 3]);
+        const gp_Vec side = u.Crossed(e);
+        if (gp_Vec(v[k], q).Dot(side) / side.Magnitude() < -1e-5)
+          inside = false;
+      }
+      if (inside) return true;
+    }
+    return false;
+  };
   // Add every (non-degenerate) triangle as a face to a sewing pass, polling
   // the cancel flag periodically.  Reusable so we can try a fast pass then a
   // thorough fallback.
@@ -467,9 +504,12 @@ Val MakeSolidFromMesh(Js& js) {
         addedFaces.push_back(face.Face());
         addedNormals.push_back(gp_Dir(n));
       }
+      if (!keepPicks.empty() && picked(a, b, c, n))
+        keptFaces.push_back(face.Face());
     };
     addedFaces.clear();
     addedNormals.clear();
+    keptFaces.clear();
     if (hasIdx) {
       U32 idx = js.u32(js[1]);
       for (size_t i = 0; i + 2 < idx.ElementLength(); i += 3) {
@@ -594,6 +634,18 @@ Val MakeSolidFromMesh(Js& js) {
     return out;
   };
 
+  // The sewn edges round each kept triangle, which the merge must not cross.
+  TopTools_MapOfShape keptEdges;
+  auto noteKept = [&](BRepBuilderAPI_Sewing& sew) {
+    keptEdges.Clear();
+    for (const TopoDS_Face& f : keptFaces) {
+      const TopoDS_Shape m = sew.IsModified(f) ? sew.Modified(f)
+                                               : TopoDS_Shape(f);
+      for (TopExp_Explorer ex(m, TopAbs_EDGE); ex.More(); ex.Next())
+        keptEdges.Add(ex.Current());
+    }
+  };
+
   TopoDS_Shape sewn;
   if (fastSew) {
     BRepBuilderAPI_Sewing sew(1.0e-6, Standard_True, Standard_True,
@@ -601,6 +653,7 @@ Val MakeSolidFromMesh(Js& js) {
     fillSew(sew);
     sew.Perform(CancelRange());
     sewn = sew.SewedShape();
+    noteKept(sew);
     if (!sewn.IsNull() && windingConsistent) sewn = adoptWinding(sew, sewn);
     if (sewn.IsNull()) {
       // Fast pass produced nothing (a mesh that needs cutting) — retry full.
@@ -608,6 +661,7 @@ Val MakeSolidFromMesh(Js& js) {
       fillSew(sewFull);
       sewFull.Perform(CancelRange());
       sewn = sewFull.SewedShape();
+      noteKept(sewFull);
       if (!sewn.IsNull() && windingConsistent)
         sewn = adoptWinding(sewFull, sewn);
     }
@@ -616,6 +670,7 @@ Val MakeSolidFromMesh(Js& js) {
     fillSew(sew);
     sew.Perform(CancelRange());
     sewn = sew.SewedShape();
+    noteKept(sew);
     if (!sewn.IsNull() && windingConsistent) sewn = adoptWinding(sew, sewn);
   }
   if (sewn.IsNull()) throw std::runtime_error("mesh sewing produced nothing");
@@ -677,6 +732,7 @@ Val MakeSolidFromMesh(Js& js) {
     try {
       ShapeUpgrade_UnifySameDomain unify(result, Standard_True, Standard_True,
                                          Standard_False);
+      if (!keptEdges.IsEmpty()) unify.KeepShapes(keptEdges);
       unify.Build();
       if (!unify.Shape().IsNull()) result = unify.Shape();
     } catch (const std::exception&) {

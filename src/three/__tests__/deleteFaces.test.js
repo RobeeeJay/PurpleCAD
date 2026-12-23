@@ -77,6 +77,164 @@ function pyramidMesh() {
   return { pos: new Float64Array(P), idx: new Uint32Array(T), faces };
 }
 
+// A faceted 4 x 4 x 1 block with a wedge 0.5 high along its +x edge, its end
+// wall flush with the block's side. `picks` are the wedge's triangles, as
+// keepApart takes them, and `faces` the same triangles as face picks.
+function flushWedgeMesh() {
+  const polys = [
+    [
+      [0, 0, -1],
+      [
+        [-2, -2, 0],
+        [-2, 2, 0],
+        [2, 2, 0],
+        [2, -2, 0],
+      ],
+    ],
+    [
+      [-1, 0, 0],
+      [
+        [-2, -2, 0],
+        [-2, -2, 1],
+        [-2, 2, 1],
+        [-2, 2, 0],
+      ],
+    ],
+    [
+      [0, -1, 0],
+      [
+        [-2, -2, 0],
+        [2, -2, 0],
+        [2, -2, 1],
+        [1.5, -2, 1],
+        [-2, -2, 1],
+      ],
+    ],
+    [
+      [0, 1, 0],
+      [
+        [-2, 2, 0],
+        [-2, 2, 1],
+        [1.5, 2, 1],
+        [2, 2, 1],
+        [2, 2, 0],
+      ],
+    ],
+    [
+      [1, 0, 0],
+      [
+        [2, -2, 0],
+        [2, 2, 0],
+        [2, 2, 1],
+        [2, 1, 1],
+        [2, -1, 1],
+        [2, -2, 1],
+      ],
+    ],
+    [
+      [0, 0, 1],
+      [
+        [-2, -2, 1],
+        [1.5, -2, 1],
+        [1.5, -1, 1],
+        [1.5, 1, 1],
+        [1.5, 2, 1],
+        [-2, 2, 1],
+      ],
+    ],
+    [
+      [0, 0, 1],
+      [
+        [1.5, -2, 1],
+        [2, -2, 1],
+        [2, -1, 1],
+        [1.5, -1, 1],
+      ],
+    ],
+    [
+      [0, 0, 1],
+      [
+        [1.5, 1, 1],
+        [2, 1, 1],
+        [2, 2, 1],
+        [1.5, 2, 1],
+      ],
+    ],
+    [
+      [1, 0, 0],
+      [
+        [2, -1, 1],
+        [2, 1, 1],
+        [2, 1, 1.5],
+        [2, -1, 1.5],
+      ],
+      true,
+    ],
+    [
+      [-1, 0, 1],
+      [
+        [1.5, -1, 1],
+        [2, -1, 1.5],
+        [2, 1, 1.5],
+        [1.5, 1, 1],
+      ],
+      true,
+    ],
+    [
+      [0, -1, 0],
+      [
+        [1.5, -1, 1],
+        [2, -1, 1],
+        [2, -1, 1.5],
+      ],
+      true,
+    ],
+    [
+      [0, 1, 0],
+      [
+        [1.5, 1, 1],
+        [2, 1, 1.5],
+        [2, 1, 1],
+      ],
+      true,
+    ],
+  ];
+  const sub = (a, b) => a.map((x, i) => x - b[i]);
+  const cross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const P = [];
+  const T = [];
+  const picks = [];
+  const faces = [];
+  for (const [n, pts, wedge] of polys) {
+    const l = Math.hypot(...n);
+    const u = n.map((x) => x / l);
+    for (let k = 1; k + 1 < pts.length; k++) {
+      let tri = [pts[0], pts[k], pts[k + 1]];
+      const c = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+      const d = c[0] * n[0] + c[1] * n[1] + c[2] * n[2];
+      if (Math.abs(d) < 1e-12) continue;
+      if (d < 0) tri = [tri[0], tri[2], tri[1]];
+      for (const p of tri) T.push(P.push(...p) / 3 - 1);
+      if (!wedge) continue;
+      const [cx, cy, cz] = [0, 1, 2].map(
+        (j) => (tri[0][j] + tri[1][j] + tri[2][j]) / 3,
+      );
+      picks.push(cx, cy, cz, ...u);
+      faces.push({ cx, cy, cz, nx: u[0], ny: u[1], nz: u[2], onFace: true });
+    }
+  }
+  return {
+    pos: new Float64Array(P),
+    idx: new Uint32Array(T),
+    picks: new Float64Array(picks),
+    faces,
+  };
+}
+
 describe("deleteFaces", () => {
   it("deleting every face of a boss leaves the block it stood on", () => {
     const out = addon.deleteFaces(blockWithBoss(), { faces: bossFaces });
@@ -100,6 +258,34 @@ describe("deleteFaces", () => {
     // the body with the pyramid still on it.
     const m = pyramidMesh();
     const body = addon.makeSolidFromMesh(m.pos, m.idx, true, true);
+    let result;
+    try {
+      const out = addon.deleteFaces(body, { faces: m.faces });
+      result = `returned a body of volume ${addon.shapeVolume(out)}`;
+    } catch (err) {
+      result = err.message;
+    }
+    expect(result).toMatch(/can't be extended to close the gap/);
+  });
+
+  it("deletes triangles flush with a flat face when the sew keeps them apart", () => {
+    // The wedge's end wall lies in the block's side. Merged by the import
+    // sew, it becomes part of that side, and deleting it means deleting the
+    // whole side; kept apart, it goes alone and the block is left.
+    const m = flushWedgeMesh();
+    const body = addon.makeSolidFromMesh(m.pos, m.idx, true, false, m.picks);
+    const before = addon.shapeVolume(body);
+    expect(before, `volume ${before}`).toBeCloseTo(16.25, 9);
+    const out = addon.deleteFaces(body, { faces: m.faces });
+    const v = addon.shapeVolume(out);
+    expect(v, `volume ${v}`).toBeCloseTo(16, 9);
+  });
+
+  it("can't delete a flush triangle the sew merged into its neighbour", () => {
+    // Why keepApart exists: without it the pick on the end wall names the
+    // block's whole side.
+    const m = flushWedgeMesh();
+    const body = addon.makeSolidFromMesh(m.pos, m.idx, true, false);
     let result;
     try {
       const out = addon.deleteFaces(body, { faces: m.faces });
