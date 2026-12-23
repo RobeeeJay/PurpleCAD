@@ -16,6 +16,7 @@ import {
   shellItem,
   holeItem,
   draftItem,
+  deleteFacesItem,
   simplifyMesh,
   rebuildSurfaces,
 } from "../occClient.js";
@@ -336,6 +337,53 @@ export async function regenerateShell(
     centerOffset: result.centerOffset,
     // Present only when the caller passed retainResult (timeline solid cache);
     // undefined on the live-preview path, which releases its result as before.
+    shapeId: result.shapeId,
+  };
+}
+
+// Rebuild a Delete Face from its live source.  Mirrors regenerateShell.
+export async function regenerateDeleteFaces(
+  regenerator,
+  accumulatedItems,
+  printPrecision,
+  currentPosition,
+  solidOpts = null,
+) {
+  const liveItems = accumulatedItems.map((i) =>
+    withLivePolygons(i, accumulatedItems, printPrecision),
+  );
+  const source = withLivePolygons(
+    regenerator.source,
+    liveItems,
+    printPrecision,
+  );
+  let result;
+  try {
+    result = await deleteFacesItem({
+      source,
+      faces: regenerator.faces,
+      allItems: liveItems,
+      printPrecision,
+      ...(solidOpts || {}),
+    });
+  } catch (err) {
+    console.warn(
+      `Delete Face regen failed (${err.message}); keeping previous geometry.`,
+    );
+    return null;
+  }
+  if (!result) return null;
+  const { position, base: basePosition } = placeRebuilt(
+    regenerator,
+    source,
+    result.centerOffset,
+    currentPosition,
+  );
+  return {
+    position,
+    basePosition,
+    geometryData: result.geometryData,
+    centerOffset: result.centerOffset,
     shapeId: result.shapeId,
   };
 }

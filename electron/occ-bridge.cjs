@@ -846,6 +846,9 @@ function buildItemShapeLocal(item, allItems, precision) {
     const positions = new Float64Array(g.positions);
     const indices =
       g.indices && g.indices.length ? new Uint32Array(g.indices) : null;
+    // Mirrors occOps.js: triangles a later Delete Face removes stay faces.
+    if (item.keepTriangles?.length)
+      return occ.makeSolidFromMesh(positions, indices, false, false, new Float64Array(item.keepTriangles));
     return occ.makeSolidFromMesh(positions, indices);
   }
 
@@ -1005,6 +1008,25 @@ function buildItemShapeLocal(item, allItems, precision) {
       let resultId;
       try {
         resultId = occ.makeShell(sourceId, regen.thickness ?? 0, stretchSelection({ faces: regen.openFaces || [] }, s));
+      } finally {
+        occ.releaseShape(sourceId);
+      }
+      if (!resultId) return null;
+      const off = resultCenterOffset(regen, item);
+      if (off) {
+        const corrected = occ.transformShape(resultId, -off.cx, -off.cy, -off.cz, 0, 0, 0);
+        occ.releaseShape(resultId);
+        return corrected;
+      }
+      return resultId;
+    }
+
+    if (regen.kind === "deleteFaces") {
+      const { id: sourceId, s } = recipeSource(regen, allItems, precision);
+      if (sourceId == null) return null;
+      let resultId;
+      try {
+        resultId = occ.deleteFaces(sourceId, stretchSelection({ faces: regen.faces || [] }, s));
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -1463,6 +1485,26 @@ function shellItem({ source, sourceShapeId, retainResult, thickness, openFaces, 
     );
   }
 
+  return finishSolidResult(resultId, printPrecision, retainResult);
+}
+
+// Mirrors occOps.js#deleteFacesItem — delete faces, extend the faces round
+// them over the gap, then bbox-centre.
+function deleteFacesItem({ source, sourceShapeId, retainResult, faces, allItems, printPrecision }) {
+  const cached = source?.keepTriangles?.length ? null : sourceShapeId;
+  const { id: sourceId, owns, s } = drawnSourceSolid(cached, source, allItems, printPrecision);
+  if (sourceId == null) {
+    throw new Error(
+      "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs."
+    );
+  }
+  let resultId;
+  try {
+    resultId = occ.deleteFaces(sourceId, stretchSelection({ faces: faces || [] }, s));
+  } finally {
+    if (owns) occ.releaseShape(sourceId);
+  }
+  if (!resultId) throw new Error("Delete Face found none of its faces.");
   return finishSolidResult(resultId, printPrecision, retainResult);
 }
 
@@ -2553,6 +2595,6 @@ function setCancelBuffer(view) {
 }
 
 module.exports = {
-  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, releaseShape, solidFromMesh, tessellateItem, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
+  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, deleteFacesItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, releaseShape, solidFromMesh, tessellateItem, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
 // Internals the unit tests check against occOps.js's copies.
 module.exports.__test = { embossVolumeHolds };
