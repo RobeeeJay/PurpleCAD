@@ -2329,6 +2329,95 @@ describe("offsets and points on circles", () => {
     );
   });
 
+  // Fusion lists the body whose face an extrude took along with the ones it
+  // made, so a boss off a block read as two bodies from one face and was
+  // skipped, with every step on the boss after it.
+  describe("a new body extruded from a body's face", () => {
+    const body = (name) => ({ type: "adsk::fusion::BRepBody", name });
+    const bodies = (...names) => ({
+      count: names.length,
+      items: names.map(body),
+    });
+    const boss = (profile, listed, sides) => ({
+      name: "Boss",
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation: 3,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne: {
+          type: "adsk::fusion::DistanceExtentDefinition",
+          distance: { value: 1, expression: "10 mm" },
+        },
+        taperAngleOne: { value: 0 },
+        profile: { count: 1, items: [profile] },
+        bodies: listed,
+        startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+      },
+      ...(sides && { sides }),
+    });
+    const face = {
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      area: 4,
+      point: [3, 2, 1],
+      normal: [0, 0, 1],
+    };
+    const profile = {
+      type: "adsk::fusion::Profile",
+      sketch: "Sketch1",
+      centroid: [1, 1, 0],
+      area: Math.PI * 0.16,
+    };
+    const planOf = (...entries) => {
+      const probe = probeOf(
+        [
+          circle("ball", { token: "c", xyz: [1, 1, 0] }, 0.4),
+          circle("post", { token: "d", xyz: [5, 1, 0] }, 0.4),
+        ],
+        [],
+        [],
+      );
+      probe.timeline.push(...entries);
+      const plan = planFromProbe(probe);
+      return {
+        report: plan.report.join("\n"),
+        made: plan.steps.find((s) => s.name === "Boss")?.bodyNames,
+      };
+    };
+    const block = { ...boss(profile, bodies("Block")), name: "Base" };
+
+    it("isn't given the name of a body an earlier step made", () => {
+      const { report, made } = planOf(
+        block,
+        boss(face, bodies("Post", "Block")),
+      );
+      expect(made, report).toEqual(["Post"]);
+    });
+
+    // A body from a step the probe couldn't read is on no earlier list.
+    it("isn't given the name of a body the probe saw before the step", () => {
+      const { report, made } = planOf(
+        boss(face, bodies("Post", "Block"), {
+          faces: [{ samples: [{ before: { Block: 1 }, after: { Post: 0 } }] }],
+        }),
+      );
+      expect(made, report).toEqual(["Post"]);
+    });
+
+    // A sketch profile brings no body along, so every body listed is one it
+    // made, even under a name an earlier step's list has too.
+    it("keeps every body of a sketch's extrude", () => {
+      const pair = boss(profile, bodies("Block", "Post"));
+      pair.entity.profile = {
+        count: 2,
+        items: [profile, { ...profile, centroid: [5, 1, 0] }],
+      };
+      const { report, made } = planOf(block, pair);
+      expect(made, report).toEqual(["Block", "Post"]);
+    });
+  });
+
   // Up to a vertex or a construction plane is the same as starting from one:
   // the plane through the vertex parallel to the sketch, or the plane itself.
   it("runs an extrude up to a vertex or a construction plane", () => {

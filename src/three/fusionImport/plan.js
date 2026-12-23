@@ -22,7 +22,15 @@ import {
 } from "./placement.js";
 import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
-import { extrudeStep, kind, loftStep, revolveStep } from "./features.js";
+import {
+  OPERATIONS,
+  extrudeStep,
+  items,
+  kind,
+  loftStep,
+  revolveStep,
+  shortOf,
+} from "./features.js";
 import { pipeSteps, sweepStep } from "./sweepPlan.js";
 import { primitiveStep } from "./primitivePlan.js";
 import { keepDeletedTriangles, meshStepIO, meshSteps } from "./meshes.js";
@@ -177,6 +185,40 @@ function splitPattern(step, patterns) {
   return null;
 }
 
+// A new-body extrude of faces with only the bodies it made in its list.
+// Fusion's list also names the body whose face it took (an LCR meter's
+// Extrude13 makes Body9 off the LCR Meter), and the step then seems to make
+// two bodies from one face.  A body an earlier step listed was there already,
+// and so was one the probe found before the step (`sides`, version 11).
+function withBodiesItMade(entry, listed) {
+  const f = entry.entity;
+  const op = entry.inputs?.operation ?? f?.operation;
+  if (OPERATIONS[op] !== "new" || shortOf(f.bodies, "bodies")) return entry;
+  // Only a picked face brings its body along.  A sketch's extrude can share a
+  // name with an earlier step that is a body moved in from elsewhere since.
+  const faces = items(entry.inputs?.profile ?? f.profile);
+  if (!faces.some((p) => kind(p.type) === "BRepFace")) return entry;
+  const all = items(f.bodies);
+  const before = new Set(
+    (entry.sides?.faces ?? []).flatMap((x) =>
+      (x.samples ?? []).flatMap((s) => Object.keys(s.before ?? {})),
+    ),
+  );
+  // The samples go by Fusion's own names, so one that two of these share
+  // tells neither.
+  const own = (b) => b.fusionName ?? b.name;
+  const made = all.filter(
+    (b) =>
+      !listed.has(b.name) &&
+      !(before.has(own(b)) && all.filter((x) => own(x) === own(b)).length < 2),
+  );
+  if (!made.length || made.length === all.length) return entry;
+  return {
+    ...entry,
+    entity: { ...f, bodies: { ...f.bodies, count: made.length, items: made } },
+  };
+}
+
 // The same for a Combine that cuts or intersects a pattern's copies with
 // each other: Fusion keeps the target copy apart from the ones it takes, and
 // here there is nothing to keep apart.
@@ -312,7 +354,11 @@ export function planFromProbe(probe, { up } = {}) {
     const f = frames.get(component);
     return f ? toScene.clone().multiply(f) : toScene;
   };
-  for (const entry of probe.timeline ?? []) {
+  // Every body a step so far has listed as its own, imported or not.
+  const listed = new Set();
+  for (const read of probe.timeline ?? []) {
+    const entry = withBodiesItMade(read, listed);
+    for (const b of items(read.entity?.bodies)) listed.add(b.name);
     // Probes before version 7 didn't write a group's features at all, and
     // nothing else in the dump says what they were.
     if (entry.isGroup && (probe.version ?? 0) < 7)
