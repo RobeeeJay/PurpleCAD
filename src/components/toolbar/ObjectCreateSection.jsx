@@ -1,5 +1,3 @@
-import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { useStore } from "../../store";
 import ToolbarSection from "./ToolbarSection";
 import ToolbarDropdown from "./ToolbarDropdown";
@@ -33,31 +31,6 @@ const ObjectCreateSection = () => {
   const placingSketch = useStore((s) => s.sketchPlacementMode || !!s.planeTool);
 
   const hasFaceSelected = (selectedSubGeometry?.faces?.length ?? 0) > 0;
-
-  // Primitive-create dropdown (Box / Sphere / Cylinder / Cone / Torus).
-  const primBtnRef = useRef(null);
-  const primMenuRef = useRef(null);
-  const [primMenuOpen, setPrimMenuOpen] = useState(false);
-  const [primMenuPos, setPrimMenuPos] = useState(null);
-  useEffect(() => {
-    if (!primMenuOpen) return;
-    const rect = primBtnRef.current?.getBoundingClientRect();
-    if (rect) setPrimMenuPos({ top: rect.bottom + 4, left: rect.left });
-    const onPointerDown = (e) => {
-      if (
-        !primMenuRef.current?.contains(e.target) &&
-        !primBtnRef.current?.contains(e.target)
-      )
-        setPrimMenuOpen(false);
-    };
-    const onKeyDown = (e) => e.key === "Escape" && setPrimMenuOpen(false);
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [primMenuOpen]);
 
   // Open the Plane dialog seeded from the selected sketch's plane, else world
   // XY.  The dialog also offers axis-plane bases and "Pick 3 points".
@@ -126,42 +99,17 @@ const ObjectCreateSection = () => {
           },
         ]}
       />
-      <button
-        ref={primBtnRef}
-        className={`toolbar-btn ${primMenuOpen ? "active" : ""}`}
-        data-tooltip="Create a primitive — Box / Sphere / Cylinder / Cone / Torus"
-        aria-label="Create a primitive — Box / Sphere / Cylinder / Cone / Torus"
-        onClick={() => setPrimMenuOpen((o) => !o)}
-      >
-        <SvgIcon name="sphere" size={20} />
-      </button>
-      {primMenuOpen &&
-        primMenuPos &&
-        createPortal(
-          <div
-            className="toolbar-dropdown-menu"
-            ref={primMenuRef}
-            style={{ top: primMenuPos.top, left: primMenuPos.left }}
-          >
-            {PRIMITIVES.map((p) => (
-              <button
-                key={p.type}
-                className="toolbar-dropdown-item"
-                data-tooltip={`Add a ${p.label.toLowerCase()} to the scene`}
-                onClick={() => {
-                  setPrimMenuOpen(false);
-                  createItem(p.type);
-                }}
-              >
-                <span className="toolbar-dropdown-icon">
-                  <p.Icon />
-                </span>
-                {p.label}
-              </button>
-            ))}
-          </div>,
-          document.body,
-        )}
+      <ToolbarDropdown
+        trigger={<SvgIcon name="sphere" size={20} />}
+        title="Create a primitive — Box / Sphere / Cylinder / Cone / Torus"
+        items={PRIMITIVES.map((p) => ({
+          key: p.type,
+          label: p.label,
+          title: `Add a ${p.label.toLowerCase()} to the scene`,
+          icon: <p.Icon />,
+          onClick: () => createItem(p.type),
+        }))}
+      />
       <button
         className={`toolbar-btn ${extrudeSelectMode ? "active" : ""}`}
         data-tooltip={
