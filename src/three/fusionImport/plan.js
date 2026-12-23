@@ -25,13 +25,14 @@ import { angleFormula, lengthFormula } from "./expressions.js";
 import { extrudeStep, kind, loftStep, revolveStep } from "./features.js";
 import { pipeSteps, sweepStep } from "./sweepPlan.js";
 import { primitiveStep } from "./primitivePlan.js";
-import { meshStepIO, meshSteps } from "./meshes.js";
+import { keepDeletedTriangles, meshStepIO, meshSteps } from "./meshes.js";
 import { sketchLevel, sketchStep } from "./sketchPlan.js";
 import {
   bevelSteps,
   combineStep,
   copyStep,
   offsetFacesStep,
+  deleteFacesStep,
   moveStep,
   removeStep,
   splitStep,
@@ -142,6 +143,7 @@ export function stepIO(step) {
         writes: bodies([step.bodyName]),
       };
     case "pushpull":
+    case "deleteFaces":
     case "fillet":
     case "chamfer":
       return {
@@ -449,6 +451,8 @@ export function planFromProbe(probe, { up } = {}) {
     else if (k === "CopyPasteBody") planned = [copyStep(entry, bodies, report)];
     else if (k === "OffsetFacesFeature")
       planned = [offsetFacesStep(entry, bodies, here, report)];
+    else if (k === "DeleteFaceFeature")
+      planned = [deleteFacesStep(entry, bodies, here, report)];
     else if (k === "MoveFeature")
       planned = [moveStep(entry, bodies, here, report)];
     else if (k === "SplitBodyFeature")
@@ -507,6 +511,7 @@ export function planFromProbe(probe, { up } = {}) {
   // go from the back so earlier positions stay put.
   for (const c of canvases.reverse())
     placeCanvas(c, steps, sketchWorld, toScene, report);
+  keepDeletedTriangles(steps);
   const finished = steps.map((s) => ({ ...s, ...stepIO(s) }));
   const builtIn = builtFrames(finished, frames);
   // Where Fusion's finished bodies sit, to tell apart the bodies one extrude

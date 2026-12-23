@@ -434,6 +434,10 @@ export function draftItem(args) {
   return runOp("draftItem", args);
 }
 
+export function deleteFacesItem(args) {
+  return runOp("deleteFacesItem", args);
+}
+
 export function revolveItem(args) {
   return runOp("revolveItem", args);
 }

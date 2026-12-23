@@ -758,6 +758,16 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
     const positions = new Float64Array(g.positions);
     const indices =
       g.indices && g.indices.length ? new Uint32Array(g.indices) : null;
+    // Triangles a later Delete Face removes one by one (a Fusion import),
+    // kept out of the coplanar merge so each is still a face to delete.
+    if (item.keepTriangles?.length)
+      return occ.makeSolidFromMesh(
+        positions,
+        indices,
+        false,
+        false,
+        new Float64Array(item.keepTriangles),
+      );
     return occ.makeSolidFromMesh(positions, indices);
   }
 
@@ -954,6 +964,41 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
           sourceId,
           r.thickness ?? 0,
           stretchSelection({ faces: r.openFaces || [] }, s),
+        );
+      } finally {
+        occ.releaseShape(sourceId);
+      }
+      if (!resultId) return null;
+      const offset = chamferCenterOffset(r, item);
+      if (
+        offset &&
+        (Math.abs(offset.x) > 1e-9 ||
+          Math.abs(offset.y) > 1e-9 ||
+          Math.abs(offset.z) > 1e-9)
+      ) {
+        const corrected = occ.transformShape(
+          resultId,
+          -offset.x,
+          -offset.y,
+          -offset.z,
+          0,
+          0,
+          0,
+        );
+        occ.releaseShape(resultId);
+        return corrected;
+      }
+      return resultId;
+    }
+
+    if (r.kind === "deleteFaces") {
+      const { id: sourceId, s } = recipeSource(r, allItems, precision);
+      if (sourceId == null) return null;
+      let resultId;
+      try {
+        resultId = occ.deleteFaces(
+          sourceId,
+          stretchSelection({ faces: r.faces || [] }, s),
         );
       } finally {
         occ.releaseShape(sourceId);
@@ -1646,6 +1691,42 @@ async function shellItem({
     );
   }
 
+  return finishSolidResult(resultId, printPrecision, retainResult);
+}
+
+// Delete faces and extend the faces round them over the gap, as Fusion's
+// Delete Face does on a solid.  Mirrors shellItem.
+async function deleteFacesItem({
+  source,
+  sourceShapeId,
+  retainResult,
+  faces,
+  allItems,
+  printPrecision,
+}) {
+  // A mesh body that keeps triangles apart is sewn here: a cached input was
+  // sewn without them, merged into the faces round them.
+  const cached = source?.keepTriangles?.length ? null : sourceShapeId;
+  const {
+    id: sourceId,
+    owns,
+    s,
+  } = drawnSourceSolid(cached, source, allItems, printPrecision);
+  if (sourceId == null) {
+    throw new Error(
+      "Could not rebuild the source shape — the item's recipe is missing or references deleted inputs.",
+    );
+  }
+  let resultId;
+  try {
+    resultId = occ.deleteFaces(
+      sourceId,
+      stretchSelection({ faces: faces || [] }, s),
+    );
+  } finally {
+    if (owns) occ.releaseShape(sourceId);
+  }
+  if (!resultId) throw new Error("Delete Face found none of its faces.");
   return finishSolidResult(resultId, printPrecision, retainResult);
 }
 
@@ -3210,6 +3291,7 @@ export const ops = {
   holeItem,
   embossItem,
   draftItem,
+  deleteFacesItem,
   revolveItem,
   pipeItem,
   loftItem,

@@ -9,6 +9,7 @@ import {
   commitChamferResult,
 } from "../cameraControls/chamferCommit.js";
 import { commitPushPull } from "../cameraControls/pushPull.js";
+import { commitDeleteFaces } from "../cameraControls/deleteFaces.js";
 import { commitEmboss } from "../cameraControls/emboss.js";
 import {
   chamferOrFilletItem,
@@ -306,6 +307,22 @@ export async function addPushPull(step, itemId) {
     printPrecision: activePrecision(),
   });
   if (!done) throw new Error(`${step.name}: the push/pull was refused`);
+  await waitForSettled();
+}
+
+// Delete Face, onFace for the same reason as Offset Faces.  OCC's refusal
+// (the faces round them can't be extended) is the step's reason.
+export async function addDeleteFaces(step, itemId) {
+  const state = useStore.getState();
+  const item = state.items.find((i) => i.id === itemId);
+  const picks = localSelection(item, { edges: [], faces: step.faces });
+  const done = await commitDeleteFaces({
+    item,
+    items: state.items,
+    faces: picks.faces.map((x) => ({ ...x, onFace: true })),
+    printPrecision: activePrecision(),
+  });
+  if (!done) throw new Error(`${step.name}: the Delete Face was refused`);
   await waitForSettled();
 }
 

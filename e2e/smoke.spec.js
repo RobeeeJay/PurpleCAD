@@ -97,6 +97,34 @@ test("every toolbar button and dropdown item has a hover tooltip", async () => {
   }
 });
 
+// Sketch and Plane share one dropdown in Create; each item must still start
+// its own tool, and a sketch is one click further away than it was.
+test("the Create group's Sketch dropdown starts a sketch or a reference plane", async () => {
+  const trigger = page.locator(tip("Sketch — a new sketch", { exact: false }));
+  const pick = async (label) => {
+    await trigger.click();
+    const items = page.locator(".toolbar-dropdown-item");
+    await expect(items).toHaveText(["Sketch", "Plane"]);
+    await items.filter({ hasText: label }).click();
+  };
+
+  await pick("Sketch");
+  expect(
+    await page.evaluate(() => window.__store.getState().sketchPlacementMode),
+    "Sketch arms sketch placement",
+  ).toBe(true);
+  await page.evaluate(() =>
+    window.__store.getState().setSketchPlacementMode(false),
+  );
+
+  await pick("Plane");
+  expect(
+    await page.evaluate(() => !!window.__store.getState().planeTool),
+    "Plane opens the plane dialog",
+  ).toBe(true);
+  await page.evaluate(() => window.__store.getState().cancelPlaneTool());
+});
+
 test("hovering a toolbar button displays the app tooltip", async () => {
   for (const name of ["Chamfer", "Bevel"]) {
     const btn = page.locator(tip(name, { exact: false })).first();

@@ -20,6 +20,7 @@ import {
   addBevel,
   addEmboss,
   addPushPull,
+  addDeleteFaces,
   addSplit,
   localSelection,
 } from "./bodyEdits.js";
@@ -767,6 +768,10 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
       } else if (step.kind === "pushpull") {
         const id = bodies.get(step.bodyName);
         await addPushPull(step, id);
+        built.push({ step: step.name, id });
+      } else if (step.kind === "deleteFaces") {
+        const id = bodies.get(step.bodyName);
+        await addDeleteFaces(step, id);
         built.push({ step: step.name, id });
       } else if (step.kind === "emboss") {
         const id = bodies.get(step.bodyName);

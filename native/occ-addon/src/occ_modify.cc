@@ -1,5 +1,7 @@
 #include "occ_core.h"
 #include <TopoDS_Iterator.hxx>
+#include <BRepAlgoAPI_Defeaturing.hxx>
+#include <functional>
 
 namespace occ {
 
@@ -608,6 +610,115 @@ Val EnrichSubGeo(Js& js) {
   js.set(out, "edges", outEdges);
   js.set(out, "faces", outFaces);
   return out;
+}
+
+
+// The picked faces less every connected group of them lying in one plane
+// beside a face that stays in that plane: extending that face over the gap
+// gives the body back as it was, which is Fusion's result (a faceted body's
+// flat triangles deleted from a flat top keep its volume), but OCC's
+// defeaturing refuses it with a warning.
+static std::vector<TopoDS_Face> WithoutFlatGroups(
+    const TopoDS_Shape& shape, const std::vector<TopoDS_Face>& faces) {
+  auto planeOf = [](const TopoDS_Face& f, gp_Pln& p) {
+    BRepAdaptor_Surface s(f, false);
+    if (s.GetType() != GeomAbs_Plane) return false;
+    p = s.Plane();
+    return true;
+  };
+  // Same plane as the import sew's merge would find: normals within about
+  // 1.4e-5 rad, and each plane's origin within 1e-6 of the other.
+  auto samePlane = [](const gp_Pln& a, const gp_Pln& b) {
+    return std::abs(a.Axis().Direction().Dot(b.Axis().Direction())) >
+               1.0 - 1e-10 &&
+           a.Distance(b.Location()) < 1e-6 && b.Distance(a.Location()) < 1e-6;
+  };
+  TopTools_IndexedMapOfShape picked;
+  for (const auto& f : faces) picked.Add(f);
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  const int n = picked.Extent();
+  std::vector<int> parent(n + 1);
+  for (int i = 0; i <= n; i++) parent[i] = i;
+  std::function<int(int)> root = [&](int i) {
+    return parent[i] == i ? i : parent[i] = root(parent[i]);
+  };
+  for (int e = 1; e <= edgeFaces.Extent(); e++) {
+    int first = 0;
+    for (const auto& f : edgeFaces(e)) {
+      const int k = picked.FindIndex(f);
+      if (!k) continue;
+      if (first) parent[root(k)] = root(first);
+      else first = k;
+    }
+  }
+  std::map<int, std::vector<int>> groups;
+  for (int i = 1; i <= n; i++) groups[root(i)].push_back(i);
+  std::vector<bool> drop(n + 1, false);
+  for (const auto& [r, members] : groups) {
+    gp_Pln plane, p;
+    if (!planeOf(TopoDS::Face(picked(members[0])), plane)) continue;
+    bool flat = true;
+    for (int k : members)
+      if (!planeOf(TopoDS::Face(picked(k)), p) || !samePlane(plane, p)) {
+        flat = false;
+        break;
+      }
+    if (!flat) continue;
+    bool besideKept = false;
+    for (int k : members) {
+      for (TopExp_Explorer ex(picked(k), TopAbs_EDGE); ex.More() && !besideKept;
+           ex.Next()) {
+        const int e = edgeFaces.FindIndex(ex.Current());
+        if (!e) continue;
+        for (const auto& g : edgeFaces(e))
+          if (!picked.Contains(g) && planeOf(TopoDS::Face(g), p) &&
+              samePlane(plane, p)) {
+            besideKept = true;
+            break;
+          }
+      }
+      if (besideKept) break;
+    }
+    if (besideKept)
+      for (int k : members) drop[k] = true;
+  }
+  std::vector<TopoDS_Face> out;
+  for (int i = 1; i <= n; i++)
+    if (!drop[i]) out.push_back(TopoDS::Face(picked(i)));
+  return out;
+}
+
+// Delete faces and close the gap by extending the faces around them, as
+// Fusion's Delete Face does on a solid: the result is a solid or the op fails.
+Val DeleteFaces(Js& js) {
+  int id = js.int32(js[0]);
+  ShapeRecord rec = FetchRecord(id);
+  const TopoDS_Shape& shape = rec.shape;
+  EdgeFaceSpec spec = ParseSubGeo(js, js[1]);
+  if (spec.faces.empty()) return js.makeNumber(StoreShape(shape));
+  auto faces = SelectSubGeoFaces(shape, spec, &rec.faces);
+  if (faces.empty()) return js.makeNumber(0);
+  faces = WithoutFlatGroups(shape, faces);
+  if (faces.empty()) return js.makeNumber(StoreShape(shape));
+
+  BRepAlgoAPI_Defeaturing defeature;
+  defeature.SetShape(shape);
+  for (const auto& f : faces) defeature.AddFaceToRemove(f);
+  defeature.SetRunParallel(false);
+  defeature.SetToFillHistory(false);
+  defeature.Build(CancelRange());
+  // A face whose neighbours can't be extended over it is a WARNING
+  // (BOPAlgo_AlertUnableToRemoveTheFeature), and the algorithm keeps it and
+  // reports success, so a warning has to refuse too.
+  if (!defeature.IsDone() || defeature.HasErrors() || defeature.HasWarnings())
+    throw std::runtime_error(
+        "The faces around them can't be extended to close the gap");
+  TopoDS_Shape out = defeature.Shape();
+  if (out.IsNull() || !BRepCheck_Analyzer(out).IsValid())
+    throw std::runtime_error(
+        "Deleting them left a broken body");
+  return js.makeNumber(StoreShape(out));
 }
 
 }  // namespace occ

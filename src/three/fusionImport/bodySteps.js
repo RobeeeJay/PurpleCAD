@@ -104,6 +104,47 @@ export function offsetFacesStep(entry, bodies, toScene, report) {
   };
 }
 
+// Fusion's Delete Face, which removes faces and extends the faces round them
+// over the gap.  A flat face is picked at its centroid, which lies inside it:
+// Fusion's point on a face can be one of its vertices, and on a faceted body
+// a vertex lies on the flat triangles beside it too.  The entity's own list
+// can't be read once the feature is rolled back, so the dump's inputs are
+// used.
+export function deleteFacesStep(entry, bodies, toScene, report) {
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const listed = entry.inputs?.deletedFaces;
+  const cut = shortOf(listed, "faces");
+  if (cut) return skip(cut);
+  const faces = items(listed);
+  if (
+    !faces.length ||
+    faces.some((x) => kind(x.type) !== "BRepFace" || !x.point || !x.normal)
+  )
+    return skip("the dump doesn't say where its faces are");
+  const after = items(entry.entity?.bodies).map((b) => b.name);
+  if (after.length !== 1)
+    return skip(`it deletes faces of ${after.length} bodies at once`);
+  const [bodyName] = after;
+  if (!bodies.has(bodyName))
+    return skip(`its body ${bodyName} was not imported`);
+  return {
+    kind: "deleteFaces",
+    name,
+    bodyName,
+    faces: faces.map((x) =>
+      facePick(
+        x.surface === "Plane" && x.centroid ? { ...x, point: x.centroid } : x,
+        toScene,
+      ),
+    ),
+    flat: faces.map((x) => x.surface === "Plane"),
+  };
+}
+
 // A Move of whole bodies, as the rigid motion it applies in the scene frame
 // (a Matrix4's elements).  A free move is Fusion's own matrix; a rotation is
 // built about its axis's line.  Anything else -- moving faces, a point-to-

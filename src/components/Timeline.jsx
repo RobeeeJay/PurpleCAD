@@ -22,6 +22,7 @@ import {
   ChamferIcon,
   FilletIcon,
   ShellIcon,
+  DeleteFacesIcon,
   SimplifyIcon,
   ConvertSurfacesIcon,
   HoleIcon,
@@ -97,6 +98,12 @@ const draftInfo = (entry) => {
   const inst = entry?.instruction;
   if (inst?.type !== "modify") return null;
   return inst.patches?.regenerator?.kind === "draft" ? {} : null;
+};
+
+const deleteFacesInfo = (entry) => {
+  const inst = entry?.instruction;
+  if (inst?.type !== "modify") return null;
+  return inst.patches?.regenerator?.kind === "deleteFaces" ? {} : null;
 };
 
 // Detect revolve (sweep) entries — a CREATE whose item carries a revolve recipe.
@@ -213,6 +220,7 @@ const entryIcon = (entry) => {
   if (embossInfo(entry)) return <EmbossIcon />;
   if (textureInfo(entry)) return <TextureIcon />;
   if (draftInfo(entry)) return <EmbossIcon />;
+  if (deleteFacesInfo(entry)) return <DeleteFacesIcon />;
 
   const inst = entry.instruction;
   if (entry.label === "Split") return <SplitIcon />;
@@ -257,6 +265,7 @@ const Timeline = () => {
   const beginEmbossEdit = useStore((state) => state.beginEmbossEdit);
   const beginTextureEdit = useStore((state) => state.beginTextureEdit);
   const beginDraftEdit = useStore((state) => state.beginDraftEdit);
+  const beginDeleteFacesEdit = useStore((state) => state.beginDeleteFacesEdit);
   const openBoxDialog = useStore((state) => state.openBoxDialog);
   const pushPullRetargetTarget = useStore(
     (state) => state.pushPullRetargetTarget,
@@ -690,6 +699,18 @@ const Timeline = () => {
                     e.stopPropagation();
                     restoreToHistory(entry.id);
                     beginDraftEdit(entry.id);
+                  }}
+                >
+                  <EditIcon />
+                </button>
+              )}
+              {deleteFacesInfo(entry) && (
+                <button
+                  className="timeline-action-btn"
+                  data-tooltip="Edit deleted faces — reopens the tool on the step before"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    beginDeleteFacesEdit(entry.id);
                   }}
                 >
                   <EditIcon />

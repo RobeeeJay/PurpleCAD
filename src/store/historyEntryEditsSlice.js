@@ -421,6 +421,45 @@ export const createHistoryEntryEditsSlice = (set) => ({
         withUndo(state),
       );
     }),
+  updateDeleteFacesEntry: (entryId, patch) =>
+    set((state) => {
+      const newHistory = state.history.map((entry) => {
+        if (entry.id !== entryId) return entry;
+        const inst = entry.instruction;
+        if (inst?.type !== "modify") return entry;
+        if (inst.patches?.regenerator?.kind !== "deleteFaces") return entry;
+        return {
+          ...entry,
+          instruction: {
+            ...inst,
+            patches: {
+              ...inst.patches,
+              position: patch.position,
+              // Rebuilt on the body as drawn (commitDeleteFaces), so drawn at 1.
+              scale: patch.scale,
+              geometryData: patch.geometryData,
+              regenerator: patch.regenerator,
+            },
+          },
+        };
+      });
+      // Editing an upstream op must re-point downstream sources (an emboss on a
+      // chamfer rebuilds against the edited chamfer, not its stale snapshot).
+      const relinked = commitEntryEdit(state.history, newHistory, entryId);
+      const activeIdx =
+        state.activeHistoryId != null
+          ? relinked.findIndex((h) => h.id === state.activeHistoryId)
+          : relinked.length - 1;
+      const items = replayUpTo(
+        relinked,
+        activeIdx !== -1 ? activeIdx : relinked.length - 1,
+      );
+      saveTimeline(relinked, state.activeHistoryId);
+      return Object.assign(
+        { items, history: withOrphanFlags(relinked) },
+        withUndo(state),
+      );
+    }),
   // Update an existing push/pull history entry's patches in place — used by
   // PushPullOverlay's retarget confirm (geometry already rebuilt against the
   // new face selection).

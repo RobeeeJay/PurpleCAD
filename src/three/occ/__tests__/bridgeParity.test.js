@@ -18,6 +18,7 @@ import { buildEmbossStamp } from "../../embossGeometry.js";
 import { regionsWithShapes } from "../../sceneObjects/closedLoops.js";
 import { applyEulerXYZ, buildBrushTransform } from "../../csgUtils.js";
 import { budget } from "../../../testBudget.js";
+import { flushWedgeMesh } from "./fixtures/flushWedge.js";
 
 const bridge = createRequire(import.meta.url)(
   "../../../../electron/occ-bridge.cjs",
@@ -932,6 +933,79 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
       allItems: [c],
       printPrecision: 0.1,
     });
+  }, 30000);
+
+  // A Fusion Delete Face on a faceted body: the mesh body is sewn with the
+  // deleted triangles kept apart in both implementations (without it the
+  // wedge's flush wall merges into the block's side and the op is refused),
+  // and the result rebuilds through its recipe in both.
+  it("deleteFaces on a mesh body that keeps its triangles apart", async () => {
+    const clone = (v) => JSON.parse(JSON.stringify(v));
+    const m = flushWedgeMesh();
+    const mesh = {
+      id: 50,
+      type: "csg",
+      children: [],
+      position: { x: 0.7, y: -0.3, z: 0.4 },
+      rotation: O,
+      scale: S,
+      geometryData: {
+        positions: Array.from(m.pos),
+        indices: Array.from(m.idx),
+      },
+      keepTriangles: Array.from(m.picks),
+    };
+    const args = {
+      source: mesh,
+      faces: m.faces,
+      allItems: [mesh],
+      printPrecision: 0.1,
+    };
+    const a = await parity("deleteFacesItem", args);
+    const height = (g) => summarize(g).bbox[5] - summarize(g).bbox[2];
+    expect(height(a.geometryData), "the wedge is gone").toBeCloseTo(1, 6);
+    const merged = { ...mesh, keepTriangles: undefined };
+    for (const [name, impl] of [
+      ["occOps", ops],
+      ["bridge", bridge],
+    ]) {
+      let threw = null;
+      try {
+        await impl.deleteFacesItem({ ...clone(args), source: clone(merged) });
+      } catch (err) {
+        threw = err.message;
+      }
+      expect(threw, `${name} without keepTriangles`).toMatch(
+        /can't be extended/,
+      );
+    }
+    const deleted = {
+      id: 50,
+      type: "csg",
+      children: [],
+      position: mesh.position,
+      rotation: O,
+      scale: S,
+      geometryData: a.geometryData,
+      regenerator: {
+        kind: "deleteFaces",
+        drawnScale: true,
+        source: mesh,
+        faces: m.faces,
+        centerOffset: a.centerOffset,
+      },
+    };
+    const rebuild = {
+      source: deleted,
+      allItems: [deleted],
+      printPrecision: 0.1,
+    };
+    const ra = await ops.tessellateItem(clone(rebuild));
+    const rb = bridge.tessellateItem(clone(rebuild));
+    expect(summarize(rb.geometryData)).toEqual(summarize(ra.geometryData));
+    expect(summarize(ra.geometryData).bbox).toEqual(
+      summarize(a.geometryData).bbox,
+    );
   }, 30000);
 
   // Each op builds a scaled body as it is drawn and carries its picks onto

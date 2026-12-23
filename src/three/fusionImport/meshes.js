@@ -104,6 +104,32 @@ function convertStep(entry, meshes, bodies, frameOf, report) {
   };
 }
 
+// A Delete Face on a faceted body removes single triangles, and the sew
+// merges a triangle into the flat faces beside it, so the pick would name
+// them all (occ_io.cc#MakeSolidFromMesh, keepApart).  Each step that makes
+// such a body from a mesh is given the flat faces deleted from it later, as
+// points and normals in the scene frame.
+export function keepDeletedTriangles(steps) {
+  const fromMesh = new Map();
+  const bodyMakers = new Map();
+  for (const s of steps) {
+    if (s.kind === "mesh")
+      fromMesh.set(s.meshName, [
+        ...((s.replaces && fromMesh.get(s.meshName)) || []),
+        s,
+      ]);
+    else if (s.kind === "meshConvert")
+      bodyMakers.set(s.bodyName, [...(fromMesh.get(s.meshName) ?? []), s]);
+    else if (s.kind === "deleteFaces" && bodyMakers.has(s.bodyName)) {
+      const picks = s.faces
+        .filter((_, k) => s.flat[k])
+        .flatMap((f) => [...f.point, ...f.normal]);
+      for (const m of bodyMakers.get(s.bodyName))
+        m.keepApart = [...(m.keepApart ?? []), ...picks];
+    }
+  }
+}
+
 export function meshStepIO(step) {
   if (step.kind === "mesh")
     return {
@@ -191,12 +217,17 @@ async function addMeshBody(step, name, meshFiles, notes) {
     );
   const s = useStore.getState();
   const id = maxItemId(s.history) + 1;
+  // The mesh is centred on `centre`, so the picks are moved with it.
+  const keepTriangles = step.keepApart?.map((v, i) =>
+    i % 6 < 3 ? v - centre.getComponent(i % 6) : v,
+  );
   s.addItem({
     id,
     name,
     type: "csg",
     children: [],
     geometryData,
+    ...(keepTriangles?.length && { keepTriangles }),
     position: { x: centre.x, y: centre.y, z: centre.z },
     rotation: { x: 0, y: 0, z: 0 },
     scale: { x: 1, y: 1, z: 1 },

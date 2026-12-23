@@ -39,6 +39,7 @@ export const ChamferIcon = () => <SvgIcon name="step-chamfer" size={14} />;
 export const SimplifyIcon = () => <SvgIcon name="step-simplify" size={14} />;
 
 export const ShellIcon = () => <SvgIcon name="step-shell" size={14} />;
+export const DeleteFacesIcon = () => <SvgIcon name="delete-face" size={14} />;
 
 export const TextureIcon = () => <SvgIcon name="step-texture" size={14} />;
 

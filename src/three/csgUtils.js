@@ -123,6 +123,7 @@ export const DRAWN_SCALE_KINDS = new Set([
   "pushpull",
   "shell",
   "draft",
+  "deleteFaces",
   "hole",
 ]);
 export const UNIT_SCALE = Object.freeze({ x: 1, y: 1, z: 1 });

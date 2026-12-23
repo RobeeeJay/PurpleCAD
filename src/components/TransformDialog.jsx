@@ -40,6 +40,7 @@ const TransformDialog = () => {
         s.embossTool ||
         s.textureTool ||
         s.draftTool ||
+        s.deleteFacesTool ||
         s.planeTool ||
         s.sweepSelectMode ||
         s.chamferSelectMode ||

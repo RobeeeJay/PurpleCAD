@@ -135,6 +135,7 @@ try {
     "holeItem",
     "embossItem",
     "draftItem",
+    "deleteFacesItem",
     "revolveItem",
     "pipeItem",
     "loftItem",

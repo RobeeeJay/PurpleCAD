@@ -180,11 +180,17 @@ export function createViewInteraction(
   let lastHoverType = null;
 
   // While the Shell tool picks faces to leave open, only the shelled body can
-  // be hovered or clicked: a body in front no longer blocks its faces.
+  // be hovered or clicked: a body in front no longer blocks its faces.  Delete
+  // Face does the same once its first face has named the body.
   const onlyPickable = (meshes) => {
-    const shell = useStore.getState().shellTarget;
-    return shell?.picking
-      ? meshes.filter((m) => m.userData.itemId === shell.itemId)
+    const { shellTarget: shell, deleteFacesTool: del } = useStore.getState();
+    const only = shell?.picking
+      ? shell.itemId
+      : del?.picking
+        ? del.itemId
+        : null;
+    return only != null
+      ? meshes.filter((m) => m.userData.itemId === only)
       : meshes;
   };
 
@@ -560,6 +566,35 @@ export function createViewInteraction(
             cy: lP.y,
             cz: lP.z,
           });
+        }
+        save();
+        return;
+      }
+
+      // Delete Face: each click toggles a face of the body, picked as draft's
+      // and shell's are.
+      const del = useStore.getState().deleteFacesTool;
+      if (del?.picking) {
+        const hit = intersects[0];
+        const mesh = hit?.object;
+        const it = mesh
+          ? itemsRef.current.find((i) => i.id === mesh.userData.itemId)
+          : null;
+        if (hit?.face && it && it.type !== "sketch") {
+          const lN = hit.face.normal
+            .clone()
+            .applyMatrix3(new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld))
+            .applyQuaternion(
+              mesh.getWorldQuaternion(new THREE.Quaternion()).invert(),
+            )
+            .normalize();
+          const lP = mesh.worldToLocal(hit.point.clone());
+          useStore
+            .getState()
+            .toggleDeleteFace(
+              { nx: lN.x, ny: lN.y, nz: lN.z, cx: lP.x, cy: lP.y, cz: lP.z },
+              it.id,
+            );
         }
         save();
         return;

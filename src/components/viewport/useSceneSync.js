@@ -117,6 +117,7 @@ export function useSceneSync({
   const pattern3dTool = useStore((s) => s.pattern3dTool);
   const mirror3dTool = useStore((s) => s.mirror3dTool);
   const faceToGroundTool = useStore((s) => s.faceToGroundTool);
+  const deletingFaces = useStore((s) => !!s.deleteFacesTool);
   const theme = useStore((s) => s.theme);
   // Tracks whether the path tracer was ever started, so unmount can tear down
   // its render loop without loading the (lazy) module when it was never used.
@@ -481,13 +482,16 @@ export function useSceneSync({
     // bounding box jumps around as the picked object changes), so suppress it
     // entirely while one of those dialogs is open.  Face to Ground too: its
     // face pick selects the body, and the gizmo that then appears covers the
-    // faces, so a click meant for a face grabbed a handle instead.
+    // faces, so a click meant for a face grabbed a handle instead.  Delete
+    // Face the same: a body just made (a union) is selected, and the gizmo's
+    // centre sat over the very face to be clicked.
     if (
       !selectedId ||
       booleanTool ||
       pattern3dTool ||
       mirror3dTool ||
-      faceToGroundTool
+      faceToGroundTool ||
+      deletingFaces
     )
       return;
 
@@ -548,6 +552,7 @@ export function useSceneSync({
     pattern3dTool,
     mirror3dTool,
     !!faceToGroundTool,
+    deletingFaces,
     theme,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 

@@ -79,6 +79,7 @@ const EXACT_KINDS = new Set([
   "shell",
   "hole",
   "draft",
+  "deleteFaces",
   "pushpull",
   "revolve",
   "pipe",
@@ -426,6 +427,7 @@ async function runRecalcPass(force = false) {
         it.regenerator.kind === "hole" ||
         it.regenerator.kind === "emboss" ||
         it.regenerator.kind === "draft" ||
+        it.regenerator.kind === "deleteFaces" ||
         it.regenerator.kind === "revolve";
       // A step whose source was relinked, or whose own parameters were
       // edited, carries a position that no longer places it (`reanchor`, set

@@ -27,6 +27,7 @@ import {
   regeneratePushPull,
   regenerateShell,
   regenerateDraft,
+  regenerateDeleteFaces,
   regenerateHole,
   regenerateSimplify,
   regenerateConvert,
@@ -162,6 +163,14 @@ export async function regenerateItemsForResolution(
           return regenerateTexture(r, out, printPrecision, item.position);
         case "draft":
           return regenerateDraft(r, out, printPrecision, item.position, opts);
+        case "deleteFaces":
+          return regenerateDeleteFaces(
+            r,
+            out,
+            printPrecision,
+            item.position,
+            opts,
+          );
         case "revolve":
           return regenerateRevolve(r, out, printPrecision, item.position);
         case "pipe":
@@ -237,6 +246,7 @@ export async function regenerateItemsForResolution(
         r.kind === "hole" ||
         r.kind === "emboss" ||
         r.kind === "draft" ||
+        r.kind === "deleteFaces" ||
         r.kind === "revolve" ||
         r.kind === "pipe" ||
         r.kind === "loft" ||
@@ -278,6 +288,7 @@ export async function regenerateItemsForResolution(
         r.kind === "hole" ||
         r.kind === "emboss" ||
         r.kind === "draft" ||
+        r.kind === "deleteFaces" ||
         r.kind === "revolve" ||
         r.kind === "pipe" ||
         r.kind === "loft" ||
