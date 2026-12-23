@@ -99,14 +99,25 @@ const ObjectCreateSection = () => {
 
   return (
     <ToolbarSection label="Create">
-      <button
-        className="toolbar-btn"
-        data-tooltip="Sketch Plane"
-        aria-label="Sketch Plane"
-        onClick={() => setSketchPlacementMode(true)}
-      >
-        <SvgIcon name="sketch-plane" size={20} />
-      </button>
+      {/* Sketch and Plane share one slot, a plane being where a sketch goes. */}
+      <div className="toolbar-stack">
+        <button
+          className="toolbar-btn half"
+          data-tooltip="Sketch Plane"
+          aria-label="Sketch Plane"
+          onClick={() => setSketchPlacementMode(true)}
+        >
+          <SvgIcon name="sketch-plane" size={13} />
+        </button>
+        <button
+          className="toolbar-btn half"
+          data-tooltip="Plane — a reference plane to sketch on (from the selected sketch, else pick 3 points)"
+          aria-label="Plane — a reference plane to sketch on (from the selected sketch, else pick 3 points)"
+          onClick={handlePlane}
+        >
+          <SvgIcon name="plane" size={13} />
+        </button>
+      </div>
       <button
         ref={primBtnRef}
         className={`toolbar-btn ${primMenuOpen ? "active" : ""}`}
@@ -158,14 +169,6 @@ const ObjectCreateSection = () => {
         onClick={handleExtrudeClick}
       >
         <SvgIcon name="prism" size={20} />
-      </button>
-      <button
-        className="toolbar-btn"
-        data-tooltip="Plane — a reference plane to sketch on (from the selected sketch, else pick 3 points)"
-        aria-label="Plane — a reference plane to sketch on (from the selected sketch, else pick 3 points)"
-        onClick={handlePlane}
-      >
-        <SvgIcon name="plane" size={20} />
       </button>
       {/* Sketch→solid sweeps (Revolve / Pipe / Loft) live here in Create. */}
       <SweepSection bare />
