@@ -241,6 +241,112 @@ describe("Fusion bodies with no timeline", () => {
     ).toEqual([["Base", [-1, -1, -1, 1, 1, 1]]]);
   }, 30000);
 
+  // The probe also brings the bodies after a step the import knows but
+  // couldn't build ("<dump>.wanted").  They stand in for the step, and what
+  // follows works on them instead of being left out with it.
+  describe("for a step that could have been rebuilt", () => {
+    const fillet = (point) => ({
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Base" }] },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+              radius: { value: 0.2, expression: "2 mm" },
+              edges: {
+                items: [
+                  {
+                    type: "adsk::fusion::BRepEdge",
+                    curve: "Line3D",
+                    start: point,
+                    end: [point[0], point[1], point[2] + 1],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    });
+    const bar = { min: [3, -1, 0], max: [7, 1, 2], volume: 16 };
+    const withBase = async (...entries) => {
+      const { probe, files } = await design();
+      const base = {
+        ...probe.bodies[0],
+        type: "adsk::fusion::BRepBody",
+        entityToken: probe.bodies[0].token,
+      };
+      const brought = (b) => ({
+        files: [
+          { component: "Clip v1", file: FILE, bodies: [{ ...base, ...b }] },
+        ],
+        gone: [],
+      });
+      probe.designType = 1;
+      probe.occurrences = [];
+      probe.bodies = [base];
+      probe.timeline = [
+        {
+          name: "Base Feature1",
+          entityType: "adsk::fusion::BaseFeature",
+          solids: brought({}),
+        },
+        ...entries.map(({ brings, ...e }) => ({
+          ...e,
+          ...(brings && { solids: brought(brings) }),
+        })),
+      ];
+      state().newDocument();
+      const plan = planFromProbe(probe);
+      const result = await executeFusionPlan(plan, { meshFiles: files });
+      const drawn = solids()
+        .filter((i) => i.visible !== false)
+        .map((i) => [i.name, drawnBounds(i)]);
+      return { plan, result, drawn, said: result.notes.join("\n") };
+    };
+    const asBar = [["Base", [3, 0, -1, 7, 2, 1]]];
+
+    it("stand in when it fails to build", async () => {
+      // No edge of the cylinder is there, so the fillet finds nothing.
+      const { plan, result, drawn, said } = await withBase({
+        ...fillet([9, 9, 9]),
+        brings: bar,
+      });
+      expect(plan.steps.map((s) => s.kind)).toEqual(["solids", "fillet"]);
+      expect(result.failed, said).toEqual([]);
+      expect(said).toMatch(
+        /Fillet1: taken from Fusion's result instead, because /,
+      );
+      expect(drawn, said).toEqual(asBar);
+      expect(result.unbuilt).toEqual([1]);
+    }, 30000);
+
+    it("stand in when it can't be planned, and mend what it left undone", async () => {
+      const split = {
+        name: "Split1",
+        entityType: "adsk::fusion::SplitBodyFeature",
+        entity: { bodies: { items: [] } },
+        inputs: { splitBodies: { items: [] } },
+      };
+      const { result, drawn, said } = await withBase(fillet([9, 9, 9]), {
+        ...split,
+        brings: bar,
+      });
+      expect(result.failed, said).toEqual(["Fillet1"]);
+      expect(said).toContain(
+        "Split1: not rebuilt, because it splits 0 bodies at once",
+      );
+      expect(drawn, said).toEqual(asBar);
+      expect(said).not.toContain("Not finished");
+      // Only the fillet still leaves something out.
+      expect(result.unbuilt).toEqual([1]);
+    }, 30000);
+  });
+
   it("names the STEP file when it wasn't chosen with the dump", async () => {
     state().newDocument();
     const { probe } = await design();

@@ -121,7 +121,7 @@ it.skipIf(!dump)(
       // The mesh files the probe wrote beside the dump, as the app is handed
       // them when they're chosen with it.
       const meshFiles = new Map();
-      for (const st of plan.steps)
+      for (const st of [...plan.steps, ...[...plan.fallbacks.values()].flat()])
         if (st.file && !meshFiles.has(st.file)) {
           const at = path.join(path.dirname(fs.realpathSync(dump)), st.file);
           if (fs.existsSync(at)) meshFiles.set(st.file, fs.readFileSync(at));
@@ -138,6 +138,12 @@ it.skipIf(!dump)(
     }
     record.ok = result.ok;
     record.failed = result.failed;
+    // By place in the timeline and Fusion's name, for scripts/fusion-wanted.mjs.
+    const raw = JSON.parse(fs.readFileSync(dump, "utf8")).timeline ?? [];
+    record.unbuilt = (result.unbuilt ?? []).map((index) => ({
+      index,
+      name: raw[index].name,
+    }));
     record.notes = result.notes.slice(plan.report.length);
     record.built = result.built.length;
     record.phase = "measure";

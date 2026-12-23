@@ -397,6 +397,25 @@ class BatchProbe(unittest.TestCase):
         self.assertIn("Already probed into this folder (1):\nHome/One v3", report, report)
         self.assertIn(os.path.join("Home", "Three v3-probe.json"), written)
 
+    def test_a_dump_is_probed_again_for_steps_the_import_could_not_build(self):
+        home = project("Home", Folder("root", [File("Asked"), File("Answered")]))
+        out = tempfile.mkdtemp()
+        os.makedirs(os.path.join(out, "Home"))
+        # The list is newer than one dump and older than the other, which was
+        # written from it: probing that again would bring nothing new.
+        for name, dumped, listed in (("Asked", 100, 200), ("Answered", 200, 100)):
+            path = os.path.join(out, "Home", name + " v3-probe")
+            for ext, data, at in (
+                (".json", {"format": "purplecad-fusion-probe", "version": FAKE_VERSION}, dumped),
+                (".wanted", {"steps": []}, listed),
+            ):
+                with open(path + ext, "w") as f:
+                    json.dump(data, f, indent=1)
+                os.utime(path + ext, (at, at))
+        _, report, app, _ = run_batch([home], home, Results.DialogNo, out=out)
+        opened = [d.name for d in app.documents.opened]
+        self.assertEqual(opened, ["Asked v3"], report)
+
     def test_a_dump_from_an_older_probe_is_probed_again_over_the_top(self):
         files = [File("Old"), File("Current"), File("Newer")]
         home = project("Home", Folder("root", files))
@@ -660,11 +679,17 @@ class BatchProbe(unittest.TestCase):
 
         def execute(options):
             # A hidden body has to be shown for Fusion to write it.
-            exported.append((*options, marker[-1], grown.isLightBulbOn))
+            shown = grown.isLightBulbOn, lid.isBodiesFolderLightBulbOn, placed.isLightBulbOn
+            exported.append((*options, marker[-1], *shown))
             return True
 
+        # Hidden by the folder and the occurrence as well as its own bulb.
+        lid.isBodiesFolderLightBulbOn = False
+        placed = types.SimpleNamespace(isLightBulbOn=False)
+        root.allOccurrencesByComponent = lambda c: Coll([placed] if c is lid else [])
         design = types.SimpleNamespace(
             allComponents=Coll([root, lid, away]),
+            rootComponent=root,
             exportManager=types.SimpleNamespace(
                 createSTEPExportOptions=lambda path, c: (os.path.basename(path), c.name),
                 execute=execute,
@@ -681,8 +706,9 @@ class BatchProbe(unittest.TestCase):
         self.assertEqual([(b["name"], b["volume"], b["shown"]) for b in f["bodies"]], [("Lid", 3, False)])
         # The body only moved to another component is neither new nor gone.
         self.assertEqual([b["name"] for b in entry["solids"]["gone"]], ["Used"])
-        self.assertEqual(exported, [("design-probe-solids-1.step", "Lid", False, True)])
-        self.assertFalse(grown.isLightBulbOn, "left shown")
+        self.assertEqual(exported, [("design-probe-solids-1.step", "Lid", False, True, True, True)])
+        left = grown.isLightBulbOn, lid.isBodiesFolderLightBulbOn, placed.isLightBulbOn
+        self.assertEqual(left, (False, False, False), "left shown")
 
     def test_the_bodies_of_a_step_the_import_rebuilds_are_not_exported(self):
         probe = batch.load_probe()
@@ -698,6 +724,41 @@ class BatchProbe(unittest.TestCase):
         entry = probe.timeline_entry(Item(), 0, object())
         self.assertNotIn("solids", entry)
         self.assertNotIn("solidsError", entry)
+
+        # Unless the import couldn't build this very step, by place and name:
+        # another step's place may be its own in a dump written since.
+        stem = os.path.join(tempfile.mkdtemp(), "design-probe")
+        with open(stem + ".wanted", "w") as f:
+            json.dump({"steps": [{"index": 4, "name": "Move1"}]}, f)
+        probe.read_wanted(stem)
+        asked = []
+        probe.brought_solids = lambda o, design: asked.append(o.name) or {"files": []}
+        self.assertNotIn("solids", probe.timeline_entry(Item(), 0, object()))
+        self.assertIn("solids", probe.timeline_entry(Item(), 4, object()))
+        self.assertEqual(asked, ["Move1"])
+        # The next design has no list, and this one's must not carry over.
+        probe.read_wanted(stem + " other")
+        self.assertNotIn("solids", probe.timeline_entry(Item(), 4, object()))
+
+    def test_the_probe_writes_what_each_body_measures_after_a_step(self):
+        probe = batch.load_probe()
+        body = lambda name, volume, solid: types.SimpleNamespace(
+            objectType="adsk::fusion::BRepBody", name=name, isSolid=solid, volume=volume
+        )
+
+        class Item:
+            name, isSuppressed, isGroup, parentGroup = "Move1", False, False, None
+            entity = types.SimpleNamespace(
+                objectType="adsk::fusion::MoveFeature",
+                bodies=Coll([body("Lid", 3, True), body("Skin", 0, False)]),
+            )
+
+            def rollTo(self, before):
+                return True
+
+        entry = probe.timeline_entry(Item(), 0)
+        got = [(v["name"], v["volume"]) for v in entry["volumes"]]
+        self.assertEqual(got, [("Lid", 3)], entry)
 
     def test_a_direct_modelling_design_is_probed_without_its_parameters(self):
         probe = batch.load_probe()
@@ -725,8 +786,6 @@ class BatchProbe(unittest.TestCase):
 
     def grouped_timeline(self, expanded):
         # Sketch1, then Group1 holding Sketch2 and Extrude1, then Extrude2.
-        # Collapsed, the timeline lists the group alone; expanded, it may list
-        # its features as well, after it.
         class Feature:
             objectType = "adsk::fusion::FakeFeature"
 
@@ -740,9 +799,19 @@ class BatchProbe(unittest.TestCase):
 
             def __init__(self, name, timeline):
                 self.name, self.timeline = name, timeline
-                self.entity = Feature(name)
+
+            # As Fusion has it: nothing of an item in a collapsed group works.
+            def in_timeline(self):
+                if self.parentGroup and self.parentGroup.isCollapsed:
+                    raise RuntimeError("3 : Associated feature is invalid.")
+
+            @property
+            def entity(self):
+                self.in_timeline()
+                return Feature(self.name)
 
             def rollTo(self, before):
+                self.in_timeline()
                 self.timeline.markerPosition = ("before " if before else "") + self.name
                 return True
 
@@ -758,21 +827,29 @@ class BatchProbe(unittest.TestCase):
                 for i in items:
                     i.parentGroup = self
 
-            def item(self, i):
-                # Reading a feature inside opens the group in Fusion's UI.
-                self.isCollapsed = False
-                return Coll.item(self, i)
-
-        class Timeline(Coll):
+        class Timeline:
             markerPosition = "end"
 
-        tl = Timeline([])
+            # A closed group is in the timeline without its items, an open
+            # one's items without the group.
+            def now(self):
+                return Coll([
+                    i for i in everything
+                    if (i.isCollapsed if i.isGroup
+                        else not (i.parentGroup and i.parentGroup.isCollapsed))
+                ])
+
+            @property
+            def count(self):
+                return self.now().count
+
+            def item(self, i):
+                return self.now().item(i)
+
+        tl = Timeline()
         inside = [Item("Sketch2", tl), Item("Extrude1", tl)]
         group = Group("Group1", inside)
-        top = [Item("Sketch1", tl), group]
-        top += inside if expanded else []
-        top += [Item("Extrude2", tl)]
-        Coll.__init__(tl, top)
+        everything = [Item("Sketch1", tl), group, *inside, Item("Extrude2", tl)]
         return types.SimpleNamespace(timeline=tl), group
 
     def test_the_probe_writes_the_features_inside_a_timeline_group(self):
@@ -794,6 +871,8 @@ class BatchProbe(unittest.TestCase):
                 ],
                 "expanded={}: {}".format(expanded, listed),
             )
+            # Read, not just named: versions 7 to 19 left the group closed.
+            self.assertEqual([i.get("entityError") for i in items], [None] * 5)
             self.assertEqual([i["index"] for i in items], list(range(5)))
             self.assertEqual(design.timeline.markerPosition, "end")
             self.assertEqual(group.isCollapsed, not expanded)

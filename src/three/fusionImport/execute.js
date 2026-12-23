@@ -33,7 +33,7 @@ import { waitForSettled } from "../../api/settle.js";
 import { duplicateBody, patternBody } from "../duplicateBody.js";
 import { addLoft, addRevolve, addSweep } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
-import { addSolids } from "./solids.js";
+import { addSolids, removeBody } from "./solids.js";
 import { taperBody } from "./taper.js";
 import { moveBody, placeComponents } from "./components.js";
 import { commitBoolean } from "../booleanCommit.js";
@@ -564,13 +564,62 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
   // Each name a failed step wrote, with the step it failed at.
   const tainted = new Map();
   const failed = [];
-  for (const step of plan.steps) {
+  // The timeline entries with a step that wasn't built, and those whose
+  // bodies came from Fusion's result instead.
+  const unbuilt = new Set(plan.skipped);
+  const replaced = new Set();
+  const addBrought = async (step) => {
+    const { made, missing } = await addSolids(step, {
+      files: meshFiles,
+      read,
+      bodies,
+      notes,
+      shown,
+    });
+    for (const id of made) built.push({ step: step.name, id });
+    // Fusion's own result, so a step that failed on one before is mended by
+    // it.
+    for (const b of step.bodies) tainted.delete(`body:${b.name}`);
+    for (const n of missing) tainted.set(`body:${n}`, step.name);
+  };
+  // Brings Fusion's own bodies after a step that can't be built here, so what
+  // follows has something right to work on.  False if the dump has none.
+  const bringInstead = async (step, entry, why) => {
+    unbuilt.add(entry);
+    const steps = plan.fallbacks?.get(entry);
+    if (!steps) return false;
+    try {
+      for (const s of steps)
+        if (s.kind === "remove") {
+          if (bodies.has(s.bodyName)) await removeBody(s, bodies, notes);
+          tainted.delete(`body:${s.bodyName}`);
+        } else
+          await addBrought({
+            ...s,
+            bodies: s.bodies.map((b) => ({
+              ...b,
+              replaces: bodies.has(b.name),
+            })),
+          });
+    } catch (err) {
+      notes.push(err.message);
+      return false;
+    }
+    replaced.add(entry);
+    notes.push(
+      `${step.name}: taken from Fusion's result instead, because ${why}`,
+    );
+    return true;
+  };
+  for (const [i, step] of plan.steps.entries()) {
+    const entry = plan.entries?.[i];
+    if (replaced.has(entry)) continue;
     const blocked = step.reads.find((r) => tainted.has(r));
     if (blocked) {
       const at = tainted.get(blocked);
-      notes.push(
-        `${step.name}: not built, because ${blocked.replace(/^\w+:/, "")} failed at ${at}`,
-      );
+      const why = `${blocked.replace(/^\w+:/, "")} failed at ${at}`;
+      if (await bringInstead(step, entry, why)) continue;
+      notes.push(`${step.name}: not built, because ${why}`);
       for (const w of step.writes) tainted.set(w, at);
       continue;
     }
@@ -670,18 +719,7 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
         });
         built.push({ step: step.name, id });
       } else if (step.kind === "solids") {
-        const { made, missing } = await addSolids(step, {
-          files: meshFiles,
-          read,
-          bodies,
-          notes,
-          shown,
-        });
-        for (const id of made) built.push({ step: step.name, id });
-        // Fusion's own result, so a step that failed on one before is
-        // mended by it.
-        for (const b of step.bodies) tainted.delete(`body:${b.name}`);
-        for (const n of missing) tainted.set(`body:${n}`, step.name);
+        await addBrought(step);
       } else if (step.kind === "primitive") {
         // As the Box dialog adds one, placed and turned where Fusion's is.
         const store = useStore.getState();
@@ -740,29 +778,7 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
           { step: step.name, id: kept },
         );
       } else if (step.kind === "remove") {
-        const id = bodies.get(step.bodyName);
-        // Lumps or copies Fusion named apart are one body here; removing it
-        // would take the others too.
-        const shared = [...bodies]
-          .filter(([n, i]) => i === id && n !== step.bodyName)
-          .map(([n]) => n);
-        const live = useStore
-          .getState()
-          .items.find((i) => i.id === id && i.visible !== false);
-        if (shared.length)
-          notes.push(
-            `${step.name}: ${step.bodyName} left in, because it is one body here with ${shared.join(", ")}`,
-          );
-        else if (!live)
-          // A later step consumed it: deleting it would undo that step.
-          throw new Error(
-            `${step.name}: ${step.bodyName} is no longer a body of its own here`,
-          );
-        else {
-          useStore.getState().deleteItem(id);
-          await waitForSettled();
-        }
-        bodies.delete(step.bodyName);
+        await removeBody(step, bodies, notes);
       } else if (step.kind === "pattern") {
         // As the Pattern dialog commits one.  Fusion's copies are separate
         // bodies; here every copy's name stands for this one.
@@ -826,6 +842,8 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
       const why = err.message.startsWith(`${step.name}: `)
         ? err.message.slice(step.name.length + 2)
         : err.message;
+      await waitForSettled();
+      if (await bringInstead(step, entry, why)) continue;
       notes.push(`Failed: ${step.name}: ${why}`);
       failed.push(step.name);
       for (const w of step.writes) tainted.set(w, step.name);
@@ -848,5 +866,11 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
     notes.push(
       `Not finished, left as they were before the step that failed: ${unfinished.join(", ")}`,
     );
-  return { ok: failed.length === 0, built, notes, failed };
+  return {
+    ok: failed.length === 0,
+    built,
+    notes,
+    failed,
+    unbuilt: [...unbuilt].filter((e) => e != null),
+  };
 }

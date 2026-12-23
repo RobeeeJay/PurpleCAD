@@ -180,6 +180,33 @@ async function clearReplaced(step, found, { bodies, notes, shown }) {
   }
 }
 
+// Fusion's Remove.
+export async function removeBody(step, bodies, notes) {
+  const id = bodies.get(step.bodyName);
+  // Lumps or copies Fusion named apart are one body here; removing it
+  // would take the others too.
+  const shared = [...bodies]
+    .filter(([n, i]) => i === id && n !== step.bodyName)
+    .map(([n]) => n);
+  const live = useStore
+    .getState()
+    .items.find((i) => i.id === id && i.visible !== false);
+  if (shared.length)
+    notes.push(
+      `${step.name}: ${step.bodyName} left in, because it is one body here with ${shared.join(", ")}`,
+    );
+  else if (!live)
+    // A later step consumed it: deleting it would undo that step.
+    throw new Error(
+      `${step.name}: ${step.bodyName} is no longer a body of its own here`,
+    );
+  else {
+    useStore.getState().deleteItem(id);
+    await waitForSettled();
+  }
+  bodies.delete(step.bodyName);
+}
+
 // Builds a "solids" step.  `files` are those chosen with the dump, by name,
 // and `read` keeps each file's solids for the design's other components.
 export async function addSolids(step, { files, read, bodies, notes, shown }) {

@@ -58,7 +58,7 @@ export function fusionDesignName(probe, fileName = "") {
 
 // The probe version this importer was written against: VERSION in
 // tools/fusion-probe/PurpleCADProbe/PurpleCADProbe.py.
-export const PROBE_VERSION = 19;
+export const PROBE_VERSION = 20;
 
 // A first line for the import's alert when the dump isn't from the current
 // probe: an older one can't carry everything (and the notes below may come
@@ -184,6 +184,22 @@ function splitPattern(step, patterns) {
   }
   return null;
 }
+
+const NOT_IMPORTED = ": not imported yet, because ";
+
+// Timeline entries that make no body, so nothing is lost when they plan none.
+const NO_BODIES = new Set([
+  "Sketch",
+  "Canvas",
+  "Occurrence",
+  "ConstructionPlane",
+  "ConstructionAxis",
+  "ConstructionPoint",
+  "Snapshot",
+  "Joint",
+  "AsBuiltJoint",
+  "RigidGroup",
+]);
 
 // A new-body extrude of faces with only the bodies it made in its list.
 // Fusion's list also names the body whose face it took (an LCR meter's
@@ -354,9 +370,15 @@ export function planFromProbe(probe, { up } = {}) {
     const f = frames.get(component);
     return f ? toScene.clone().multiply(f) : toScene;
   };
+  // Which entry of the timeline each step is from; Fusion's own bodies after
+  // an entry, for when a step of it can't be built (execute.js); and the
+  // entries that left nothing here, for the probe to bring their bodies.
+  const entryOf = new Map();
+  const fallbacks = new Map();
+  const skipped = [];
   // Every body a step so far has listed as its own, imported or not.
   const listed = new Set();
-  for (const read of probe.timeline ?? []) {
+  for (const [at, read] of (probe.timeline ?? []).entries()) {
     const entry = withBodiesItMade(read, listed);
     for (const b of items(read.entity?.bodies)) listed.add(b.name);
     // Probes before version 7 didn't write a group's features at all, and
@@ -368,6 +390,7 @@ export function planFromProbe(probe, { up } = {}) {
     if (entry.isSuppressed || entry.isGroup) continue;
     const k = kind(entry.entityType);
     const before = new Set(bodies);
+    const reported = report.length;
     // A feature's geometry is in its component's frame, placed where the
     // component's occurrence puts it; a dump before version 12 doesn't say
     // which component, and builds in the root's.
@@ -409,6 +432,7 @@ export function planFromProbe(probe, { up } = {}) {
           );
       }
       steps.push(Object.assign(step, tag));
+      entryOf.set(step, at);
     } else if (k === "ExtrudeFeature")
       planned = [
         extrudeStep(
@@ -542,12 +566,50 @@ export function planFromProbe(probe, { up } = {}) {
     } else
       report.push(`${entry.name}: ${k || "this step"} is not imported yet`);
     planned = planned.filter(Boolean);
-    const why = planned
-      .flatMap((s) => [
-        splitPattern(s, patterns),
-        patternWithItself(s, patterns),
-      ])
-      .find(Boolean);
+    const clash = (made) =>
+      made
+        .flatMap((s) => [
+          splitPattern(s, patterns),
+          patternWithItself(s, patterns),
+        ])
+        .find(Boolean);
+    const why = clash(planned);
+    // A fillet of two bodies plans the one that was imported.
+    const partial = report
+      .slice(reported)
+      .some((line) => line.includes("not imported"));
+    if (entry.solids?.files && !planned.some((s) => s.kind === "solids")) {
+      const after = new Set(before);
+      const said = [];
+      const brought = broughtSteps(entry, after, frameOf, said);
+      const usable = brought.length > 0 && !clash(brought);
+      if (usable && planned.length && !why && !partial)
+        fallbacks.set(
+          at,
+          brought.map((s) => ({ ...s, ...(s.component ? {} : tag) })),
+        );
+      else if (usable) {
+        if (why)
+          report.push(
+            `${entry.name}: not rebuilt, because ${why}, which PurpleCAD makes as one body`,
+          );
+        for (let i = reported; i < report.length; i++)
+          report[i] = report[i].replace(
+            NOT_IMPORTED,
+            ": not rebuilt, because ",
+          );
+        report.push(...said);
+        bodies.clear();
+        for (const b of after) bodies.add(b);
+        for (const s of brought) {
+          entryOf.set(s, at);
+          steps.push(Object.assign(s, s.component ? {} : tag));
+        }
+        continue;
+      }
+    }
+    if ((!planned.length || why || partial) && !NO_BODIES.has(k))
+      skipped.push(at);
     if (why) {
       report.push(
         `${entry.name}: not imported yet, because ${why}, which PurpleCAD makes as one body`,
@@ -559,6 +621,7 @@ export function planFromProbe(probe, { up } = {}) {
     for (const s of planned) {
       if (s.kind === "pattern") patterns.set(s.bodyName ?? s.name, s.copies);
       if (s.kind === "revolve") addAxisLine(s, steps, sketchCurves);
+      entryOf.set(s, at);
       // A step that names its component is in that one, not the entry's.
       steps.push(Object.assign(s, s.component ? {} : tag));
     }
@@ -606,6 +669,10 @@ export function planFromProbe(probe, { up } = {}) {
   return {
     variables,
     steps: finished,
+    // Entry by entry of the timeline, for a step that can't be built.
+    entries: steps.map((s) => entryOf.get(s)),
+    fallbacks,
+    skipped,
     components,
     report,
     bodyCentres,
