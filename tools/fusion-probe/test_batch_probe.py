@@ -560,7 +560,9 @@ class BatchProbe(unittest.TestCase):
 
         class Mesh:
             nodeCoordinatesAsDouble = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 2, 0, 0]
-            triangleCount, triangleNodeIndices = 1, [1, 4, 2]
+            # The quad is in the triangle list too, as Fusion has it.
+            triangleCount = 3
+            triangleNodeIndices = [1, 4, 2, 0, 1, 2, 0, 2, 3]
             quadCount, quadNodeIndices = 1, [0, 1, 2, 3]
             polygonCount = 0
             polygonNodeIndices = property(lambda self: empty())
@@ -604,7 +606,7 @@ class BatchProbe(unittest.TestCase):
         corners = [
             struct.unpack_from("<9f", data, 84 + 50 * i + 12) for i in range(count)
         ]
-        # The triangle, then the quad split along its first diagonal.
+        # Each triangle once: the quad is not added again.
         self.assertEqual(
             corners,
             [
@@ -613,6 +615,89 @@ class BatchProbe(unittest.TestCase):
                 (0, 0, 0, 1, 1, 0, 0, 1, 0),
             ],
         )
+
+    def test_a_step_the_import_cannot_rebuild_brings_the_bodies_it_changed(self):
+        probe = batch.load_probe()
+        marker = []
+
+        class Body:
+            objectType = "adsk::fusion::BRepBody"
+            isSolid = True
+            faces, edges = Coll([1] * 6), Coll([1] * 12)
+
+            def __init__(self, name, volume, shown=True):
+                self.name, self.entityToken = name, "token " + name
+                self.volume, self.isLightBulbOn = volume, shown
+                self.boundingBox = types.SimpleNamespace(
+                    minPoint=Vec(0, 0, 0), maxPoint=Vec(volume, 1, 1)
+                )
+
+        class Component:
+            def __init__(self, name, before, after):
+                self.name, self.before, self.after = name, before, after
+
+            @property
+            def bRepBodies(self):
+                return Coll(self.before if marker[-1] else self.after)
+
+        class Item:
+            name, isSuppressed, isGroup, parentGroup = "Thicken1", False, False, None
+
+            @property
+            def entity(self):
+                raise RuntimeError("3 : Associated feature is invalid.")
+
+            def rollTo(self, before):
+                marker.append(before)
+                return True
+
+        exported = []
+        grown = Body("Lid", 3, shown=False)
+        lid = Component("Lid", [Body("Lid", 2), Body("Used", 1)], [grown])
+        same = Body("Moved", 7)
+        root = Component("Root", [Body("Base", 5), same], [Body("Base", 5)])
+        away = Component("Away", [], [same])
+
+        def execute(options):
+            # A hidden body has to be shown for Fusion to write it.
+            exported.append((*options, marker[-1], grown.isLightBulbOn))
+            return True
+
+        design = types.SimpleNamespace(
+            allComponents=Coll([root, lid, away]),
+            exportManager=types.SimpleNamespace(
+                createSTEPExportOptions=lambda path, c: (os.path.basename(path), c.name),
+                execute=execute,
+            ),
+        )
+        probe.MESH_FILES.update(stem="/x/design-probe", solids=0)
+        try:
+            entry = probe.timeline_entry(Item(), 0, design)
+        finally:
+            probe.MESH_FILES["stem"] = None
+        self.assertIn("solids", entry, entry)
+        [f] = entry["solids"]["files"]
+        self.assertEqual((f["component"], f["file"]), ("Lid", "design-probe-solids-1.step"))
+        self.assertEqual([(b["name"], b["volume"], b["shown"]) for b in f["bodies"]], [("Lid", 3, False)])
+        # The body only moved to another component is neither new nor gone.
+        self.assertEqual([b["name"] for b in entry["solids"]["gone"]], ["Used"])
+        self.assertEqual(exported, [("design-probe-solids-1.step", "Lid", False, True)])
+        self.assertFalse(grown.isLightBulbOn, "left shown")
+
+    def test_the_bodies_of_a_step_the_import_rebuilds_are_not_exported(self):
+        probe = batch.load_probe()
+
+        class Item:
+            name, isSuppressed, isGroup, parentGroup = "Move1", False, False, None
+            entity = types.SimpleNamespace(objectType="adsk::fusion::MoveFeature")
+
+            def rollTo(self, before):
+                return True
+
+        # A design whose components can't be walked would raise.
+        entry = probe.timeline_entry(Item(), 0, object())
+        self.assertNotIn("solids", entry)
+        self.assertNotIn("solidsError", entry)
 
     def test_a_direct_modelling_design_is_probed_without_its_parameters(self):
         probe = batch.load_probe()

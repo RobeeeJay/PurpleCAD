@@ -661,6 +661,9 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
           shown,
         });
         for (const id of made) built.push({ step: step.name, id });
+        // Fusion's own result, so a step that failed on one before is
+        // mended by it.
+        for (const b of step.bodies) tainted.delete(`body:${b.name}`);
         for (const n of missing) tainted.set(`body:${n}`, step.name);
       } else if (step.kind === "primitive") {
         // As the Box dialog adds one, placed and turned where Fusion's is.

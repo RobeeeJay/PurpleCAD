@@ -1,10 +1,10 @@
 // Fusion bodies that no feature in the dump explains, brought in as they are:
-// a direct-modelling design has no timeline at all, only its finished bodies,
-// and a Base Feature holds bodies made outside the timeline.  The probe
-// exports them to a STEP file beside the dump, so each comes across as its
-// exact shape, the recipe an imported STEP body has, and later steps can
-// work on it.  Nothing in one follows a parameter, as nothing in Fusion's
-// does.
+// a direct-modelling design has no timeline at all, only its finished bodies;
+// a Base Feature holds bodies made outside the timeline; and some steps can't
+// be read or have no counterpart here.  The probe exports the bodies to a STEP
+// file beside the dump, so each comes across as its exact shape, the recipe
+// an imported STEP body has, and later steps can work on it.  Nothing in one
+// follows a variable.
 
 import * as THREE from "three";
 import { useStore } from "../../store";
@@ -30,6 +30,7 @@ const READ_FRAME = new THREE.Matrix4().set(
 // `frame(component)` the file's to the scene.
 function solidSteps(name, listed, file, place, frame, bodies, report) {
   const byComponent = new Map();
+  const before = new Set(bodies);
   for (const b of listed) {
     if (b.isSolid === false) {
       report.push(
@@ -38,12 +39,6 @@ function solidSteps(name, listed, file, place, frame, bodies, report) {
       continue;
     }
     if (!(b.volume > 0) || !b.min || !b.max) continue;
-    if (bodies.has(b.name)) {
-      report.push(
-        `${name}: ${b.name} is not imported yet, because the step changes a body rather than making one`,
-      );
-      continue;
-    }
     byComponent.set(b.component, [...(byComponent.get(b.component) ?? []), b]);
   }
   return [...byComponent].map(([component, own]) => {
@@ -60,7 +55,11 @@ function solidSteps(name, listed, file, place, frame, bodies, report) {
         volume,
         min,
         max,
+        replaces: before.has(name),
       })),
+      // The names a body here may go by when the step is built, to say so
+      // when one taken away was several of Fusion's.
+      live: [...bodies].filter((n) => !own.some((b) => b.name === n)),
     };
   });
 }
@@ -157,6 +156,30 @@ export function matchSolids(step, solids) {
   });
 }
 
+// Takes away the bodies here that the step's own take the place of, leaving
+// any the file doesn't hold as it was.
+async function clearReplaced(step, found, { bodies, notes, shown }) {
+  const names = step.bodies
+    .filter((b, i) => b.replaces && found[i] && bodies.has(b.name))
+    .map((b) => b.name);
+  const ids = new Set(names.map((n) => bodies.get(n)));
+  const lost = step.live.filter((n) => ids.has(bodies.get(n)));
+  if (lost.length)
+    notes.push(
+      `${step.name}: ${lost.map(shown).join(", ")} went with the body it replaced, which was one body here`,
+    );
+  // Names sharing a body are let go first, or the new body of one would be
+  // taken for the other's (BodyNames).
+  for (const n of names)
+    if (names.some((m) => m !== n && bodies.get(m) === bodies.get(n)))
+      bodies.delete(n);
+  for (const id of ids) {
+    if (useStore.getState().items.some((i) => i.id === id))
+      useStore.getState().deleteItem(id);
+    await waitForSettled();
+  }
+}
+
 // Builds a "solids" step.  `files` are those chosen with the dump, by name,
 // and `read` keeps each file's solids for the design's other components.
 export async function addSolids(step, { files, read, bodies, notes, shown }) {
@@ -179,6 +202,7 @@ export async function addSolids(step, { files, read, bodies, notes, shown }) {
     .multiply(READ_FRAME.clone().invert());
   const rotation = new THREE.Euler().setFromRotationMatrix(turn);
   const found = matchSolids(step, read.get(step.file));
+  await clearReplaced(step, found, { bodies, notes, shown });
   const made = [];
   const missing = [];
   step.bodies.forEach((b, i) => {
@@ -223,24 +247,34 @@ export async function addSolids(step, { files, read, bodies, notes, shown }) {
   return { made, missing };
 }
 
-// The solids a timeline step brought in (probe version 19), each component's
-// in a file of its own and in the component's frame.
+// The bodies a timeline step made or changed (probe version 19), each
+// component's in a file of its own and in the component's frame, and a remove
+// for each body it used up.
 export function broughtSteps(entry, bodies, frameOf, report) {
   const still = new THREE.Matrix4();
-  return entry.solids.flatMap((s) => {
-    if (s.file)
+  const { files, gone } = entry.solids;
+  const steps = files.flatMap((f) => {
+    if (f.file)
       return solidSteps(
         entry.name,
-        s.bodies,
-        s.file,
+        f.bodies,
+        f.file,
         () => still,
         frameOf,
         bodies,
         report,
       );
     report.push(
-      `${entry.name}: not imported yet, because the probe couldn't export its bodies (${s.error})`,
+      `${entry.name}: ${f.bodies.map((b) => b.name).join(", ")} not imported yet, because the probe couldn't export ${f.bodies.length > 1 ? "them" : "it"} (${f.fileError})`,
     );
     return [];
   });
+  if (steps.length)
+    report.push(
+      `${entry.name}: ${steps.flatMap((s) => s.bodies.map((b) => b.name)).join(", ")} taken from Fusion's result as the probe wrote it, so no variable changes this step`,
+    );
+  for (const b of gone)
+    if (bodies.delete(b.name))
+      steps.push({ kind: "remove", name: entry.name, bodyName: b.name });
+  return steps;
 }

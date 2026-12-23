@@ -184,6 +184,63 @@ describe("Fusion bodies with no timeline", () => {
     ]);
   });
 
+  // Probe version 19: a step the import can't rebuild, or couldn't be read,
+  // comes with the bodies it made or changed, as they were just after it.
+  it("come from the file for a step that can't be rebuilt, in place of what was there", async () => {
+    state().newDocument();
+    const { probe, files } = await design();
+    const [base, bar, post] = probe.bodies.map((b) => ({
+      ...b,
+      type: "adsk::fusion::BRepBody",
+      entityToken: b.token,
+    }));
+    probe.designType = 1;
+    // Each component's file is in the component's own frame: here the same
+    // file will do for the root, and Peg's bodies as they stand in it.
+    const inFile = (b, min, max) => ({ ...b, component: "Clip v1", min, max });
+    const barThere = inFile(bar, [3, -1, 0], [7, 1, 2]);
+    const postThere = inFile(post, [4, -1, 6], [6, 1, 12]);
+    probe.occurrences = [];
+    probe.bodies = [base, { ...postThere, name: "Post" }];
+    const step = (name, bodies, gone = [], type) => ({
+      name,
+      ...(type ? { entityType: type } : { entityError: "3 : invalid" }),
+      solids: {
+        files: bodies.length
+          ? [{ component: "Clip v1", file: FILE, bodies }]
+          : [],
+        gone,
+      },
+    });
+    probe.timeline = [
+      step(
+        "Base Feature1",
+        [{ ...barThere, name: "Base", entityToken: base.token }],
+        [],
+        "adsk::fusion::BaseFeature",
+      ),
+      step("Thicken1", [base, { ...postThere, name: "Post" }]),
+      step("Stitch1", [], [{ ...postThere, name: "Post" }]),
+    ];
+    const plan = planFromProbe(probe);
+    expect(plan.report.join("\n")).toContain(
+      "Thicken1: Base, Post taken from Fusion's result",
+    );
+    expect(plan.steps.map((s) => s.kind)).toEqual([
+      "solids",
+      "solids",
+      "remove",
+    ]);
+    const result = await executeFusionPlan(plan, { meshFiles: files });
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    // The Base of the first step is gone for the second's, and Post again.
+    expect(
+      solids()
+        .filter((i) => i.visible !== false)
+        .map((i) => [i.name, drawnBounds(i)]),
+    ).toEqual([["Base", [-1, -1, -1, 1, 1, 1]]]);
+  }, 30000);
+
   it("names the STEP file when it wasn't chosen with the dump", async () => {
     state().newDocument();
     const { probe } = await design();

@@ -50,7 +50,7 @@ export function fusionDesignName(probe, fileName = "") {
 
 // The probe version this importer was written against: VERSION in
 // tools/fusion-probe/PurpleCADProbe/PurpleCADProbe.py.
-export const PROBE_VERSION = 18;
+export const PROBE_VERSION = 19;
 
 // A first line for the import's alert when the dump isn't from the current
 // probe: an older one can't carry everything (and the notes below may come
@@ -161,11 +161,14 @@ export function stepIO(step) {
 // one body here, so a step must take all of them or none: turning one copy
 // would turn them all.
 function splitPattern(step, patterns) {
-  const takes = new Set(
-    stepIO(step)
+  const takes = new Set([
+    ...stepIO(step)
       .reads.filter((r) => r.startsWith("body:"))
       .map((r) => r.slice("body:".length)),
-  );
+    ...(step.kind === "solids"
+      ? step.bodies.filter((b) => b.replaces).map((b) => b.name)
+      : []),
+  ]);
   for (const [name, copies] of patterns) {
     const n = copies.filter((c) => takes.has(c)).length;
     if (n > 0 && n < copies.length)
@@ -477,7 +480,7 @@ export function planFromProbe(probe, { up } = {}) {
     )
       planned = meshSteps(entry, meshes, bodies, frameOf, report);
     // Bodies with no recipe in the dump, whatever kind of step it was.
-    else if (entry.solids)
+    else if (entry.solids?.files)
       planned = broughtSteps(entry, bodies, frameOf, report);
     // Made from the design's occurrences at the end (planComponents).
     else if (k === "Occurrence") continue;

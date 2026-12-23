@@ -102,6 +102,17 @@ feature such as Convert Mesh takes, every mesh body after each Base Mesh
 Feature and mesh feature (an inserted mesh is listed by no property of the
 feature that inserted it), and every mesh body at the end, in "meshBodies".
 The same mesh read twice is written once.
+
+Version 19 writes the bodies of a step PurpleCAD can't rebuild, as Fusion left
+them.  A Base Feature holds bodies made outside the timeline, a feature inside
+some groups can't be read at all ("Associated feature is invalid"), and others
+(a thicken, a shell, a mirror) have no counterpart in the import yet.  For
+each, every solid that is new or changed just after the step is listed in
+"solids" with its volume and bounds, and exported to a STEP file per component
+beside the dump, with the timeline rolled to just after the step; "gone" lists
+the bodies it used up.  Bodies say whether they are shown, since Fusion may
+leave a hidden one out of a STEP file.  A mesh's quads are no longer written
+twice: its triangle list already has them.
 """
 import base64
 import hashlib
@@ -113,7 +124,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 18
+VERSION = 19
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -776,7 +787,7 @@ def sides(o, e, after_names):
     return {"bodies": names, "faces": out}
 
 
-def timeline_entry(o, index):
+def timeline_entry(o, index, design=None):
     entry = {"index": index}
     for key in (
         "name", "isSuppressed", "isGroup", "healthState",
@@ -840,6 +851,14 @@ def timeline_entry(o, index):
                 entry.pop("sides", None)
     except Exception as e:
         entry["entityError"] = short_error(e)
+    if (
+        design is not None
+        and not entry.get("isSuppressed")
+        and entry.get("entityType") not in REBUILT
+    ):
+        attempt(entry, "solids", lambda: brought_solids(o, design))
+        if entry.get("solids") is None:
+            entry.pop("solids", None)
     return entry
 
 
@@ -865,7 +884,7 @@ def timeline(design):
             o = tl.item(i)
             if in_group(o):
                 continue
-            entry = timeline_entry(o, len(items))
+            entry = timeline_entry(o, len(items), design)
             items.append(entry)
             if not entry.get("isGroup"):
                 continue
@@ -876,7 +895,7 @@ def timeline(design):
                 collapsed = None
             try:
                 for j in range(group.count):
-                    items.append(timeline_entry(group.item(j), len(items)))
+                    items.append(timeline_entry(group.item(j), len(items), design))
             except Exception as e:
                 entry["groupError"] = short_error(e)
             finally:
@@ -904,6 +923,7 @@ def bodies(design):
                 entry["max"] = arr(bb.maxPoint)
                 entry["faces"] = b.faces.count
                 entry["edges"] = b.edges.count
+                entry["shown"] = b.isLightBulbOn
             except Exception as e:
                 entry["error"] = short_error(e)
             out.append(entry)
@@ -914,12 +934,114 @@ def bodies(design):
 # less ".json", and each mesh's file by the hash of its points and triangles.
 MESH_FILES = {"stem": None, "written": {}}
 
+# What the import rebuilds from the feature itself, and what holds no solid.
+# Any other step's bodies are written out (brought_solids).
+REBUILT = {"adsk::fusion::" + k for k in (
+    "Sketch", "Canvas", "ConstructionPlane", "ConstructionAxis",
+    "ConstructionPoint", "Snapshot", "Joint", "AsBuiltJoint", "RigidGroup",
+    "ExtrudeFeature", "RevolveFeature", "SweepFeature", "PipeFeature",
+    "LoftFeature", "BoxFeature", "CylinderFeature", "SphereFeature",
+    "TorusFeature", "EmbossFeature", "FilletFeature", "ChamferFeature",
+    "CombineFeature", "CopyPasteBody", "CutPasteBody", "OffsetFacesFeature",
+    "DeleteFaceFeature", "MoveFeature", "SplitBodyFeature", "RemoveFeature",
+    "CircularPatternFeature", "RectangularPatternFeature",
+    "MeshConvertFeature",
+)}
+
+
+def solid_states(design):
+    """Each solid body by component, name and place among its namesakes, with
+    the numbers that change when the body does."""
+    out = {}
+    for comp in each(design.allComponents):
+        for b in each(comp.bRepBodies):
+            if not b.isSolid:
+                continue
+            n = sum(1 for k in out if k[:2] == (comp.name, b.name))
+            bb = b.boundingBox
+            out[(comp.name, b.name, n)] = {
+                "component": comp, "body": b, "ref": ref(b),
+                "state": [
+                    float("%.7g" % b.volume), b.faces.count, b.edges.count,
+                    *[round(x, 6) for x in arr(bb.minPoint) + arr(bb.maxPoint)],
+                ],
+            }
+    return out
+
+
+def export_solids(design, component, changed):
+    """The component's STEP file as the timeline stands, `changed` shown."""
+    files = MESH_FILES["solids"] = MESH_FILES.get("solids", 0) + 1
+    path = "{}-solids-{}.step".format(MESH_FILES["stem"], files)
+    hidden = [b for b in changed if not b.isLightBulbOn]
+    try:
+        for b in hidden:
+            b.isLightBulbOn = True
+        em = design.exportManager
+        if not em.execute(em.createSTEPExportOptions(path, component)):
+            raise RuntimeError("STEP export returned false")
+    finally:
+        for b in hidden:
+            b.isLightBulbOn = False
+    return os.path.basename(path)
+
+
+def brought_solids(o, design):
+    """The solids a step made or changed, exported, and those it used up."""
+    if MESH_FILES["stem"] is None:
+        return None
+    if not o.rollTo(True):
+        raise RuntimeError("rollTo(True) refused")
+    before = solid_states(design)
+    if not o.rollTo(False):
+        raise RuntimeError("rollTo(False) refused")
+    after = solid_states(design)
+    changed = {
+        k: s for k, s in after.items()
+        if k not in before or before[k]["state"] != s["state"]
+    }
+    gone = {k: s for k, s in before.items() if k not in after}
+    # A body moved into another component, unchanged, is the same body.
+    for k in list(gone):
+        moved = next(
+            (c for c in changed
+             if c not in before and changed[c]["state"] == gone[k]["state"]),
+            None,
+        )
+        if moved:
+            del gone[k], changed[moved]
+    if not changed and not gone:
+        return None
+    out = {"files": [], "gone": [s["ref"] for s in gone.values()]}
+    for name in dict.fromkeys(k[0] for k in changed):
+        own = [s for k, s in changed.items() if k[0] == name]
+        entry = {"component": name, "bodies": []}
+        for s in own:
+            b, bb = s["body"], s["body"].boundingBox
+            entry["bodies"].append({
+                **s["ref"], "component": name, "isSolid": True,
+                "volume": b.volume,
+                "min": arr(bb.minPoint), "max": arr(bb.maxPoint),
+                "shown": b.isLightBulbOn,
+            })
+        attempt(
+            entry, "file",
+            lambda: export_solids(design, own[0]["component"], [s["body"] for s in own]),
+        )
+        out["files"].append(entry)
+    return out
+
 
 def mesh_triangles(m):
     """A PolygonMesh's points (flat, cm) and its faces as triangles (flat)."""
     points = list(m.nodeCoordinatesAsDouble)
     # Each list getter raises when its list is empty, so the counts decide.
-    tris = list(m.triangleNodeIndices) if m.triangleCount else []
+    # The triangle list already holds every quad as two triangles, though the
+    # API doesn't say so: a closed mesh with 17 quads had two triangles for
+    # each of its 122 nodes before them.  Version 18 added the quads again.
+    if m.triangleCount:
+        return points, list(m.triangleNodeIndices)
+    tris = []
     if m.quadCount:
         q = list(m.quadNodeIndices)
         for i in range(0, len(q), 4):
@@ -968,7 +1090,7 @@ def mesh_body(b):
         points, tris = mesh_triangles(m)
         out["nodes"] = len(points) // 3
         out["triangles"] = len(tris) // 3
-        out["split"] = {"quads": m.quadCount, "polygons": m.polygonCount}
+        out["quads"], out["polygons"] = m.quadCount, m.polygonCount
         key = hashlib.sha1(
             struct.pack("<%dd" % len(points), *points)
             + struct.pack("<%dI" % len(tris), *tris)
@@ -1047,6 +1169,7 @@ def probe(app, document, design, json_path):
     attempt(data, "upPreference", lambda: up_preference(app))
     MESH_FILES["stem"] = os.path.splitext(json_path)[0]
     MESH_FILES["written"] = {}
+    MESH_FILES["solids"] = 0
     try:
         if parametric:
             data["timeline"] = timeline(design)
