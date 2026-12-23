@@ -3071,6 +3071,32 @@ async function importStep({ stepText, printPrecision }) {
   };
 }
 
+// Every solid of a STEP file on its own, where the file places it, as
+// importStep gives a whole file: its mesh (raw file mm), its exact shape and
+// its volume in mm3.  The Fusion import finds each body among them by its size
+// and place, since Fusion doesn't always give a solid its body's name.
+async function importStepSolids({ stepText, printPrecision }) {
+  const id = occ.importSTEP(stepText);
+  if (!id) throw new Error("STEP import produced no shape.");
+  const solids = occ.shapeSolids(id);
+  occ.releaseShape(id);
+  try {
+    return solids.map((solid) => {
+      const tess = occ.tessellate(solid, printPrecision ?? 0.5);
+      if (!tess) throw new Error("A solid in the STEP file drew as nothing.");
+      return {
+        positions: Array.from(tess.positions),
+        indices: Array.from(tess.indices),
+        edges: tess.edges ? Array.from(tess.edges) : null,
+        brep: importedShapeBrep(solid, tess.positions),
+        volume: Math.abs(occ.shapeVolume(solid, 1e-7)),
+      };
+    });
+  } finally {
+    solids.forEach((s) => occ.releaseShape(s));
+  }
+}
+
 // An imported shape moved into its item's frame -- what finalizeImportedMesh
 // does to the mesh: file mm and Z-up to scene units and Y-up ((x, y, z) to
 // (x, z, -y), a -pi/2 turn about X), then centred on the MESH's bounding box,
@@ -3301,6 +3327,7 @@ export const ops = {
   exportSTL,
   exportSTEP,
   importStep,
+  importStepSolids,
   releaseShape,
   solidFromMesh,
   tessellateItem,

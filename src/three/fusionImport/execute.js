@@ -33,6 +33,7 @@ import { waitForSettled } from "../../api/settle.js";
 import { duplicateBody, patternBody } from "../duplicateBody.js";
 import { addLoft, addRevolve, addSweep } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
+import { addSolids } from "./solids.js";
 import { moveBody, placeComponents } from "./components.js";
 import { commitBoolean } from "../booleanCommit.js";
 import {
@@ -512,8 +513,8 @@ async function joinGroups(step, hosts, defs, bodies) {
 // Returns what was built, every note on the way, and the steps that failed.
 // A step that throws taints what it writes (plan.js#stepIO): a later step
 // that reads any of it is skipped, saying why, and every other step is built.
-// `meshFiles`: the probe's mesh files by name (ArrayBuffer or bytes), which
-// sit beside the dump and are chosen with it.
+// `meshFiles`: the probe's mesh and STEP files by name (ArrayBuffer or bytes),
+// which sit beside the dump and are chosen with it.
 export async function executeFusionPlan(plan, { meshFiles } = {}) {
   const notes = [...plan.report];
   const built = [];
@@ -538,6 +539,8 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
   const planes = new Map();
   const hiddenRefs = [];
   const meshes = new Map();
+  // Each STEP file's solids, read once however many components are in it.
+  const read = new Map();
   // Per sketch id, the shape each of its planned texts became (or null).
   const sketchTexts = new Map();
   const bodies = new BodyNames();
@@ -649,6 +652,16 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
           shown,
         });
         built.push({ step: step.name, id });
+      } else if (step.kind === "solids") {
+        const { made, missing } = await addSolids(step, {
+          files: meshFiles,
+          read,
+          bodies,
+          notes,
+          shown,
+        });
+        for (const id of made) built.push({ step: step.name, id });
+        for (const n of missing) tainted.set(`body:${n}`, step.name);
       } else if (step.kind === "primitive") {
         // As the Box dialog adds one, placed and turned where Fusion's is.
         const store = useStore.getState();

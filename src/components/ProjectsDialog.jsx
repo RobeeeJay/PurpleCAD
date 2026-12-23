@@ -60,7 +60,8 @@ const ProjectsDialog = () => {
     fusionHelpWanted() ? setHelpOpen(true) : pickFile(fusionInputRef);
 
   const openFusionFile = async (e) => {
-    // The dump, and the mesh files the probe wrote beside it, if chosen too.
+    // The dump, and the mesh and STEP files the probe wrote beside it, if
+    // chosen too.
     const chosen = [...(e.target.files ?? [])];
     const file = chosen.find((f) => f.name.toLowerCase().endsWith(".json"));
     if (!file) return;
@@ -165,7 +166,7 @@ const ProjectsDialog = () => {
         <input
           ref={fusionInputRef}
           type="file"
-          accept=".json,.stl"
+          accept=".json,.stl,.step"
           multiple
           style={{ display: "none" }}
           onChange={openFusionFile}

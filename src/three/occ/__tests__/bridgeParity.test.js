@@ -1625,6 +1625,34 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     expect(summarize(b)).toEqual(summarize(a));
   }, 30000);
 
+  it("importStepSolids gives each solid of a STEP file, where the file has it", async () => {
+    // Two boxes in one file, the second moved: one solid each, in place.
+    const items = [
+      cube(16, { position: { x: 0, y: 1, z: 0 } }),
+      cube(17, {
+        position: { x: 5, y: 1, z: 0 },
+        scale: { x: 1, y: 2, z: 1 },
+      }),
+    ];
+    const stepText = await ops.exportSTEP({
+      items,
+      allItems: items,
+      precision: 0.1,
+    });
+    const args = { stepText, printPrecision: 0.1 };
+    const a = await ops.importStepSolids(JSON.parse(JSON.stringify(args)));
+    const b = await bridge.importStepSolids(JSON.parse(JSON.stringify(args)));
+    expect(a.map((s) => s.volume / 1000).map((v) => +v.toFixed(6))).toEqual([
+      8, 16,
+    ]);
+    const midX = (s) => {
+      const xs = s.positions.filter((_, i) => i % 3 === 0);
+      return (Math.min(...xs) + Math.max(...xs)) / 2;
+    };
+    expect(a.map((s) => +midX(s).toFixed(4))).toEqual([0, 50]);
+    expect(b).toEqual(a);
+  }, 30000);
+
   it("releaseShape frees a retained id and tolerates an unknown one", async () => {
     const occ = createRequire(import.meta.url)(
       "../../../../native/occ-addon/build/Release/occ_addon.node",

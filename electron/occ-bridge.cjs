@@ -1983,6 +1983,29 @@ function importStep({ stepText, printPrecision }) {
   };
 }
 
+// Every solid of a STEP file on its own (mirrors occOps.js#importStepSolids).
+function importStepSolids({ stepText, printPrecision }) {
+  const id = occ.importSTEP(stepText);
+  if (!id) throw new Error("STEP import produced no shape.");
+  const solids = occ.shapeSolids(id);
+  occ.releaseShape(id);
+  try {
+    return solids.map((solid) => {
+      const tess = occ.tessellate(solid, printPrecision ?? 0.5);
+      if (!tess) throw new Error("A solid in the STEP file drew as nothing.");
+      return {
+        positions: Array.from(tess.positions),
+        indices: Array.from(tess.indices),
+        edges: tess.edges ? Array.from(tess.edges) : null,
+        brep: importedShapeBrep(solid, tess.positions),
+        volume: Math.abs(occ.shapeVolume(solid, 1e-7)),
+      };
+    });
+  } finally {
+    solids.forEach((s) => occ.releaseShape(s));
+  }
+}
+
 // The imported shape in its item's frame, as BREP text (mirrors occOps.js).
 function importedShapeBrep(id, positions) {
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -2595,6 +2618,6 @@ function setCancelBuffer(view) {
 }
 
 module.exports = {
-  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, deleteFacesItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, releaseShape, solidFromMesh, tessellateItem, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
+  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, deleteFacesItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, importStepSolids, releaseShape, solidFromMesh, tessellateItem, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
 // Internals the unit tests check against occOps.js's copies.
 module.exports.__test = { embossVolumeHolds };

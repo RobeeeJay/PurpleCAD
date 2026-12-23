@@ -462,6 +462,10 @@ export function exportSTEP(args) {
   return runOp("exportSTEP", args);
 }
 
+export function importStepSolids(args) {
+  return runOp("importStepSolids", args);
+}
+
 export function importStep(args) {
   return runOp("importStep", args);
 }

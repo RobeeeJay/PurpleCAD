@@ -49,7 +49,6 @@ function eachObject(node, visit) {
 }
 
 const isA = (o, k) => typeof o.type === "string" && o.type.endsWith(`::${k}`);
-const KINDS = ["BRepBody", "Sketch"];
 const isSketch = (entry) => String(entry.entityType).endsWith("::Sketch");
 
 // The things one name stands for, each with the entities that are it.  A
@@ -85,12 +84,17 @@ export function uniqueNames(probe) {
     return memo.get(token);
   };
   const tokenOf = (o) => o.entityToken ?? o.token;
+  // Mesh bodies only where no timeline names them again: a mesh step names
+  // the one it takes without a token, which couldn't be told apart.
+  const KINDS = probe.timeline?.length
+    ? ["BRepBody", "Sketch"]
+    : ["BRepBody", "Sketch", "MeshBody"];
 
   // Per kind, each name with the entities it stands for in the order they
   // are first seen: each entity's component GUID and the first and last place
   // it is used.  A feature's inputs come just before it (they were read with
   // the timeline rolled back), and the finished bodies after everything.
-  const seen = { BRepBody: new Map(), Sketch: new Map() };
+  const seen = Object.fromEntries(KINDS.map((k) => [k, new Map()]));
   const note = (k, name, id, at) => {
     if (!seen[k].has(name)) seen[k].set(name, new Map());
     const use = seen[k].get(name).get(id.entity);
@@ -120,13 +124,20 @@ export function uniqueNames(probe) {
     note("BRepBody", b.name, id, Infinity);
     componentName.set(id.component, b.component);
   }
+  if (seen.MeshBody)
+    for (const b of probe.meshBodies ?? []) {
+      const id = identity(b.entityToken);
+      if (!id) continue;
+      note("MeshBody", b.name, id, Infinity);
+      componentName.set(id.component, b.component);
+    }
   for (const e of probe.timeline ?? []) {
     const id = e.component && e.entity && identity(tokenOf(e.entity));
     if (id) componentName.set(id.component, e.component);
   }
 
   const names = {};
-  const keyOf = { BRepBody: new Map(), Sketch: new Map() };
+  const keyOf = Object.fromEntries(KINDS.map((k) => [k, new Map()]));
   // A profile says its sketch by name; its token says which component.
   const sketchIn = new Map();
   for (const k of KINDS)
@@ -182,6 +193,8 @@ export function uniqueNames(probe) {
     }
   });
   for (const b of out.bodies ?? []) rename("BRepBody", b);
+  if (keyOf.MeshBody)
+    for (const b of out.meshBodies ?? []) rename("MeshBody", b);
   for (const e of out.timeline ?? []) {
     if (isSketch(e) && e.entity) {
       rename("Sketch", e.entity);

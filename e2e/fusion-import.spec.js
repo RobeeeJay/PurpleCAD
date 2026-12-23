@@ -278,6 +278,61 @@ test.describe.serial("Fusion import", () => {
     expect(Math.abs(scan.volumeMm3 - 6000)).toBeLessThan(1e-3);
   });
 
+  // A direct-modelling design has no timeline; its bodies are in the STEP
+  // file.  Through the app because the op that reads them is its own IPC
+  // channel, which the unit tests never cross.
+  test("brings in a design with no timeline from its STEP file", async () => {
+    const step = await page.evaluate(() => {
+      const O = { x: 0, y: 0, z: 0 };
+      const S = { x: 1, y: 1, z: 1 };
+      const items = [
+        { id: 1, type: "cylinder", position: O, rotation: O, scale: S },
+        {
+          id: 2,
+          type: "cube",
+          position: { x: 5, y: 0, z: 0 },
+          rotation: O,
+          scale: { x: 2, y: 1, z: 1 },
+        },
+      ];
+      return window.electronAPI.invokeOcc("exportSTEP", {
+        items,
+        allItems: items,
+        precision: 0.1,
+      });
+    });
+    const body = (name, volume, min, max) => ({
+      component: "Clip v1",
+      name,
+      isSolid: true,
+      volume,
+      min,
+      max,
+    });
+    await call("document.new", { discardCurrent: true });
+    const r = await call("document.importFusion", {
+      probe: {
+        format: "purplecad-fusion-probe",
+        version: 19,
+        document: "Clip v1",
+        designType: 0,
+        userParameters: [],
+        occurrences: [],
+        step: "Clip-probe.step",
+        bodies: [
+          body("Bar", 16, [3, -1, -1], [7, 1, 1]),
+          body("Pin", 2 * Math.PI, [-1, -1, -1], [1, 1, 1]),
+        ],
+      },
+      meshes: { "Clip-probe.step": Buffer.from(step).toString("base64") },
+    });
+    expect(r.ok, JSON.stringify(r.error)).toBe(true);
+    expect(r.result.ok, r.result.notes.join("\n")).toBe(true);
+    const mid = (n) =>
+      r.result.bodies.find((b) => b.name === n)?.bboxMm.min[0].toFixed(0);
+    expect([mid("Bar"), mid("Pin")]).toEqual(["30", "-10"]);
+  });
+
   // The report was a native alert, which grows with its text: a design with
   // dozens of notes pushed it, OK button and all, off the bottom of the
   // screen.  It is held to the window now and its notes scroll.

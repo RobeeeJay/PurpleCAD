@@ -406,6 +406,20 @@ Val ImportSTEP(Js& js) {
   return js.makeNumber(StoreShape(shape));
 }
 
+// shapeSolids(id) → an array of new shape ids, one per solid in the shape and
+// each where the shape places it.  A STEP assembly reads as one compound, and
+// a part placed twice is two solids of it.
+Val ShapeSolids(Js& js) {
+  std::vector<TopoDS_Shape> solids;
+  for (TopExp_Explorer ex(FetchShape(js.int32(js[0])), TopAbs_SOLID); ex.More();
+       ex.Next())
+    solids.push_back(ex.Current());
+  Val out = js.makeArray((uint32_t)solids.size());
+  for (size_t i = 0; i < solids.size(); i++)
+    js.setAt(out, (uint32_t)i, js.makeNumber(StoreShape(solids[i])));
+  return out;
+}
+
 // makeSolidFromMesh(positions: Float64Array, indices: Uint32Array|null) → shapeId
 // Sew a triangle soup into a shell and make a solid, so imported meshes (STL, or
 // a tessellated STEP) can take part in boolean operations.  Coplanar triangles
@@ -869,6 +883,7 @@ const std::vector<occjs::Op>& occjs::Ops() {
       // Export / import and mesh tools
       {"exportSTEP", Guarded<ExportSTEP>},
       {"importSTEP", Guarded<ImportSTEP>},
+      {"shapeSolids", Guarded<ShapeSolids>},
       {"makeSolidFromMesh", Guarded<MakeSolidFromMesh>},
       {"weldMesh", Guarded<WeldMesh>},
       {"simplifyMesh", Guarded<SimplifyMesh>},

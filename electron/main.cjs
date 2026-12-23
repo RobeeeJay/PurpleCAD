@@ -142,6 +142,7 @@ try {
     "exportSTL",
     "exportSTEP",
     "importStep",
+    "importStepSolids",
     "splitItem",
     "tessellateItem",
     "pattern3dItem",

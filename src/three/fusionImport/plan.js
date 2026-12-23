@@ -26,6 +26,7 @@ import { extrudeStep, kind, loftStep, revolveStep } from "./features.js";
 import { pipeSteps, sweepStep } from "./sweepPlan.js";
 import { primitiveStep } from "./primitivePlan.js";
 import { keepDeletedTriangles, meshStepIO, meshSteps } from "./meshes.js";
+import { broughtSteps, finishedSteps } from "./solids.js";
 import { sketchLevel, sketchStep } from "./sketchPlan.js";
 import {
   bevelSteps,
@@ -78,6 +79,8 @@ export function stepIO(step) {
     case "mesh":
     case "meshConvert":
       return meshStepIO(step);
+    case "solids":
+      return { reads: [], writes: bodies(step.bodies.map((b) => b.name)) };
     // A sketch on a plane that failed is still drawn where Fusion's is,
     // just not on the plane.
     case "plane":
@@ -473,6 +476,9 @@ export function planFromProbe(probe, { up } = {}) {
       (k === "Feature" && entry.meshBodies?.some((b) => !meshes.has(b.name)))
     )
       planned = meshSteps(entry, meshes, bodies, frameOf, report);
+    // Bodies with no recipe in the dump, whatever kind of step it was.
+    else if (entry.solids)
+      planned = broughtSteps(entry, bodies, frameOf, report);
     // Made from the design's occurrences at the end (planComponents).
     else if (k === "Occurrence") continue;
     else if (k === "Canvas") {
@@ -504,9 +510,14 @@ export function planFromProbe(probe, { up } = {}) {
     for (const s of planned) {
       if (s.kind === "pattern") patterns.set(s.bodyName ?? s.name, s.copies);
       if (s.kind === "revolve") addAxisLine(s, steps, sketchCurves);
-      steps.push(Object.assign(s, tag));
+      // A step that names its component is in that one, not the entry's.
+      steps.push(Object.assign(s, s.component ? {} : tag));
     }
   }
+  if (!probe.timeline?.length)
+    steps.push(
+      ...finishedSteps(probe, bodies, meshes, frames, toScene, frameOf, report),
+    );
   // Last, so a canvas also reaches the sketches drawn after it; insertions
   // go from the back so earlier positions stay put.
   for (const c of canvases.reverse())

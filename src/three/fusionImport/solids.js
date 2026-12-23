@@ -1,0 +1,246 @@
+// Fusion bodies that no feature in the dump explains, brought in as they are:
+// a direct-modelling design has no timeline at all, only its finished bodies,
+// and a Base Feature holds bodies made outside the timeline.  The probe
+// exports them to a STEP file beside the dump, so each comes across as its
+// exact shape, the recipe an imported STEP body has, and later steps can
+// work on it.  Nothing in one follows a parameter, as nothing in Fusion's
+// does.
+
+import * as THREE from "three";
+import { useStore } from "../../store";
+import { maxItemId } from "../../store/internals.js";
+import { waitForSettled } from "../../api/settle.js";
+import { finalizeImportedMesh } from "../importGeometry.js";
+import { importStepSolids } from "../occClient.js";
+import { activePrecision } from "../resolution.js";
+import { meshSteps } from "./meshes.js";
+
+// The frame a STEP file is read into: Fusion's Z up turned to the scene's Y
+// up, (x, y, z) to (x, z, -y), as finalizeImportedMesh and the shape's own
+// recipe have it.
+const READ_FRAME = new THREE.Matrix4().set(
+  ...[1, 0, 0, 0],
+  ...[0, 0, 1, 0],
+  ...[0, -1, 0, 0],
+  ...[0, 0, 0, 1],
+);
+
+// One step for each component's solids in `file`.  `place(component)` takes
+// the component's frame, which the dump's boxes are in, to the file's; and
+// `frame(component)` the file's to the scene.
+function solidSteps(name, listed, file, place, frame, bodies, report) {
+  const byComponent = new Map();
+  for (const b of listed) {
+    if (b.isSolid === false) {
+      report.push(
+        `${name}: ${b.name} is not imported yet, because it is a surface, not a solid`,
+      );
+      continue;
+    }
+    if (!(b.volume > 0) || !b.min || !b.max) continue;
+    if (bodies.has(b.name)) {
+      report.push(
+        `${name}: ${b.name} is not imported yet, because the step changes a body rather than making one`,
+      );
+      continue;
+    }
+    byComponent.set(b.component, [...(byComponent.get(b.component) ?? []), b]);
+  }
+  return [...byComponent].map(([component, own]) => {
+    for (const b of own) bodies.add(b.name);
+    return {
+      kind: "solids",
+      name,
+      file,
+      component,
+      place: place(component).elements.slice(),
+      frame: frame(component).elements.slice(),
+      bodies: own.map(({ name, volume, min, max }) => ({
+        name,
+        volume,
+        min,
+        max,
+      })),
+    };
+  });
+}
+
+// A design with no timeline, from the STEP file of the finished design, which
+// has every body where its component's occurrence puts it.
+export function finishedSteps(
+  probe,
+  bodies,
+  meshes,
+  frames,
+  toScene,
+  frameOf,
+  report,
+) {
+  const name = "Finished bodies";
+  const still = new THREE.Matrix4();
+  const steps = meshSteps(
+    { name, entityType: "Mesh", meshBodies: probe.meshBodies },
+    meshes,
+    bodies,
+    frameOf,
+    report,
+  );
+  if (!probe.step) {
+    if (probe.bodies?.length)
+      report.push(
+        `${name}: not imported yet, because the probe couldn't export the design to STEP${probe.stepError ? ` (${probe.stepError})` : ""}`,
+      );
+    return steps;
+  }
+  report.push(
+    "This design has no timeline to rebuild, so its bodies come in as Fusion finished them.",
+  );
+  return [
+    ...steps,
+    ...solidSteps(
+      name,
+      probe.bodies ?? [],
+      probe.step,
+      (c) => frames.get(c) ?? still,
+      () => toScene,
+      bodies,
+      report,
+    ),
+  ];
+}
+
+// How far a box is from another, by the corner coordinate furthest out.
+const boxGap = (a, min, max) =>
+  Math.max(
+    ...[0, 1, 2].flatMap((k) => [
+      Math.abs(a.min.getComponent(k) - min[k]),
+      Math.abs(a.max.getComponent(k) - max[k]),
+    ]),
+  );
+
+// The solid in the file that each of the step's bodies is.  Fusion's names
+// don't always reach the file, and a design can hold a dozen of one screw, so
+// a body is the solid whose box is its own, told from one of the same box (a
+// screw in a sleeve) by its volume.  The volume alone can't say: Fusion's was
+// up to 0.61% from the exact one on solids whose boxes agreed to a micron.
+export function matchSolids(step, solids) {
+  const toComponent = new THREE.Matrix4().fromArray(step.place).invert();
+  const v = new THREE.Vector3();
+  const boxes = new Map();
+  const boxOf = (s) => {
+    if (!boxes.has(s)) {
+      const box = new THREE.Box3();
+      const p = s.positions;
+      for (let i = 0; i < p.length; i += 3)
+        box.expandByPoint(
+          v
+            .set(p[i], p[i + 1], p[i + 2])
+            .multiplyScalar(0.1)
+            .applyMatrix4(toComponent),
+        );
+      boxes.set(s, box);
+    }
+    return boxes.get(s);
+  };
+  const free = new Set(solids);
+  return step.bodies.map((b) => {
+    const size = Math.hypot(...b.max.map((m, k) => m - b.min[k]));
+    let best = null;
+    for (const s of free) {
+      const off = Math.abs(s.volume / 1000 / b.volume - 1);
+      const gap = boxGap(boxOf(s), b.min, b.max) / size;
+      if (off < 0.02 && gap < 0.05 && gap + off < (best?.miss ?? Infinity))
+        best = { s, miss: gap + off };
+    }
+    if (best) free.delete(best.s);
+    return best?.s ?? null;
+  });
+}
+
+// Builds a "solids" step.  `files` are those chosen with the dump, by name,
+// and `read` keeps each file's solids for the design's other components.
+export async function addSolids(step, { files, read, bodies, notes, shown }) {
+  if (!read.has(step.file)) {
+    const bytes = files?.get(step.file);
+    if (!bytes)
+      throw new Error(
+        `${step.name}: its bodies are in ${step.file}, which wasn't given with the dump; choose it with the dump to bring them across`,
+      );
+    read.set(
+      step.file,
+      await importStepSolids({
+        stepText: new TextDecoder().decode(bytes),
+        printPrecision: activePrecision(useStore.getState()),
+      }),
+    );
+  }
+  const turn = new THREE.Matrix4()
+    .fromArray(step.frame)
+    .multiply(READ_FRAME.clone().invert());
+  const rotation = new THREE.Euler().setFromRotationMatrix(turn);
+  const found = matchSolids(step, read.get(step.file));
+  const made = [];
+  const missing = [];
+  step.bodies.forEach((b, i) => {
+    const solid = found[i];
+    if (!solid) {
+      missing.push(b.name);
+      return;
+    }
+    const { geometryData, center } = finalizeImportedMesh(
+      solid.positions,
+      solid.indices,
+    );
+    const at = new THREE.Vector3(center.x, center.y, center.z).applyMatrix4(
+      turn,
+    );
+    const s = useStore.getState();
+    const id = maxItemId(s.history) + 1;
+    s.addItem({
+      id,
+      name: shown(b.name),
+      type: "csg",
+      children: [],
+      geometryData: { ...geometryData, edges: solid.edges },
+      regenerator: {
+        kind: "importedShape",
+        brep: solid.brep,
+        regeneratedAt: activePrecision(s),
+      },
+      position: { x: at.x, y: at.y, z: at.z },
+      rotation: { x: rotation.x, y: rotation.y, z: rotation.z },
+      scale: { x: 1, y: 1, z: 1 },
+    });
+    bodies.set(b.name, id);
+    made.push(id);
+  });
+  if (missing.length)
+    notes.push(
+      `${step.name}: no solid in ${step.file} is the size and in the place of ${missing.map(shown).join(", ")}. Fusion may leave a hidden body out of the file: show it there and run the probe again`,
+    );
+  useStore.getState().selectItem(null);
+  await waitForSettled();
+  return { made, missing };
+}
+
+// The solids a timeline step brought in (probe version 19), each component's
+// in a file of its own and in the component's frame.
+export function broughtSteps(entry, bodies, frameOf, report) {
+  const still = new THREE.Matrix4();
+  return entry.solids.flatMap((s) => {
+    if (s.file)
+      return solidSteps(
+        entry.name,
+        s.bodies,
+        s.file,
+        () => still,
+        frameOf,
+        bodies,
+        report,
+      );
+    report.push(
+      `${entry.name}: not imported yet, because the probe couldn't export its bodies (${s.error})`,
+    );
+    return [];
+  });
+}
