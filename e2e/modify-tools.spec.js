@@ -439,7 +439,7 @@ test.describe.serial("modify tools through their dialogs", () => {
     );
   });
 
-  // Shell only starts on a selected body, and Draft and Delete Face often do,
+  // Shell only starts on a selected body, and the other face tools often do,
   // so the body's transform gizmo is drawn while their faces are being
   // picked -- and a press on a handle starts a drag before any tool sees the
   // click.  Sample the visible faces of a selected cube with each tool open
@@ -533,14 +533,47 @@ test.describe.serial("modify tools through their dialogs", () => {
           page.locator(tip("Delete Face — remove", { exact: false })).click(),
         () => window.__store.getState().cancelDeleteFacesTool(),
       ],
+      [
+        "Hole",
+        () => page.locator(tip("Hole — pick", { exact: false })).click(),
+        () => window.__store.getState().cancelHoleTool(),
+      ],
+      [
+        "Emboss",
+        async () => {
+          await page.locator(tip("Emboss — stamp", { exact: false })).click();
+          // It opens on picking the sketch geometry; the faces come second.
+          await page.evaluate(() =>
+            window.__store.getState().setEmbossPicking("faces"),
+          );
+        },
+        () => window.__store.getState().cancelEmbossTool(),
+      ],
+      [
+        "Texture",
+        () => page.locator(tip("Texture — displace", { exact: false })).click(),
+        () => window.__store.getState().cancelTextureTool(),
+      ],
+      [
+        "Push/Pull",
+        () => page.locator(tip("Push/Pull — select", { exact: false })).click(),
+        () => window.__store.getState().setPushPullSelectMode(null),
+      ],
     ]) {
       await select();
       await open();
+      // A tool that dropped the selection would have no gizmo to measure.
+      expect(
+        await page.evaluate(() => window.__store.getState().selectedId),
+        `${name} keeps the body selected`,
+      ).toBe(50);
       // Soft, so every tool is measured even when one fails.
       await expect
         .configure({ soft: true })
         .poll(covered, {
           message: `${name}: face points a press would give the gizmo`,
+          // Short, so every tool failing still fits in the test's minute.
+          timeout: 3000,
         })
         .toMatch(/^0 of/);
       await page.evaluate(close);
