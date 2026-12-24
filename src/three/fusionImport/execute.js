@@ -35,7 +35,7 @@ import { duplicateBody, patternBody } from "../duplicateBody.js";
 import { addLoft, addRevolve, addSweep, lumpNames } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
 import { addSolids, removeBody } from "./solids.js";
-import { stepCheck } from "./check.js";
+import { canBring, stepCheck } from "./check.js";
 import { taperBody } from "./taper.js";
 import { moveBody, placeComponents } from "./components.js";
 import { commitBoolean } from "../booleanCommit.js";
@@ -840,9 +840,14 @@ export async function executeFusionPlan(
         } else
           notes.push(`${step.name}: not built, because its text wasn't placed`);
       } else if (step.kind === "fillet" || step.kind === "chamfer") {
+        // Part of a bevel is only worth having where Fusion's isn't.
+        const whole = canBring(plan, entry, meshFiles);
         for (const [id, part] of bevelParts(step, bodies)) {
-          const note = await addBevel(part, id);
-          if (note) notes.push(note);
+          const note = await addBevel(part, id, whole);
+          if (note) {
+            notes.push(note);
+            unbuilt.add(entry);
+          }
           built.push({ step: step.name, id });
         }
       }

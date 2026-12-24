@@ -79,6 +79,12 @@ async function bodiesOff(measured, bodies, seconds, slow) {
   return off;
 }
 
+// Whether Fusion's bodies after a step are in the dump and its files are here.
+export const canBring = (plan, entry, files) =>
+  !!plan.fallbacks
+    ?.get(entry)
+    ?.every((s) => s.kind === "remove" || files?.has(s.file));
+
 // "Lid came out 1.2% too big", for the import's alert.
 function offBy({ ours, fusion }, name) {
   if (!ours) return `${name} wasn't made`;
@@ -123,8 +129,8 @@ export function stepCheck({
       if (!off.some((o) => o.name === b.name) && !slow.has(b.name))
         wrong.delete(b.name);
     if (!off.length) return;
-    const brought = plan.fallbacks?.get(entry);
-    if (brought?.every((s) => s.kind === "remove" || files?.has(s.file))) {
+    if (canBring(plan, entry, files)) {
+      const brought = plan.fallbacks.get(entry);
       const exact = new Map();
       for (const s of brought.filter((x) => x.kind === "solids"))
         (await findSolids(s, { files, read })).forEach((solid, k) => {

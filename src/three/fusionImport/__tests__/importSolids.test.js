@@ -369,6 +369,45 @@ describe("Fusion bodies with no timeline", () => {
       return f;
     };
 
+    // Fifty-five fillets in the samples can only be built in part.  A missing
+    // edge can be too little of the body for its volume to tell: a watering
+    // can's lid kept eight sharp edges and passed for Fusion's.
+    it("stand in for a fillet that can only be built in part", async () => {
+      // Rounds of 12 mm on both top edges of a bar 20 mm wide: each fits
+      // alone.
+      const toBar = {
+        name: "Base Feature2",
+        entityType: "adsk::fusion::BaseFeature",
+        brings: bar,
+      };
+      const both = () => {
+        const f = fillet([3, -1, 2]);
+        const [set] = f.inputs.edgeSets.items;
+        set.radius = { value: 1.2, expression: "12 mm" };
+        set.edges.items = [-1, 1].map((y) => ({
+          type: "adsk::fusion::BRepEdge",
+          curve: "Line3D",
+          start: [3, y, 2],
+          end: [7, y, 2],
+        }));
+        return f;
+      };
+      const { result, drawn, said } = await withBase(toBar, {
+        ...both(),
+        brings: {},
+      });
+      expect(said).toContain("Fillet1: taken from Fusion's result instead");
+      expect(said).not.toContain("left sharp");
+      expect(drawn, said).toEqual([["Base", [-1, -1, -1, 1, 1, 1]]]);
+      expect(result.unbuilt).toEqual([2]);
+      // Without Fusion's, part of it is better than none, and the probe is
+      // asked for the rest.
+      const alone = await withBase(toBar, both());
+      expect(alone.said).toContain("Fillet1: 1 of its 2 edges have the fillet");
+      expect(alone.result.failed).toEqual([]);
+      expect(alone.result.unbuilt).toEqual([2]);
+    }, 30000);
+
     // A lamp shade cut by a tool of 10,000 faces was still going when its
     // import was stopped at 18 minutes.
     it("stand in when it takes too long, and the next step has its own time", async () => {
