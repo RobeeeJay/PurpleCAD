@@ -3366,6 +3366,48 @@ describe("executeFusionPlan", () => {
     expect(lids.length, `items named Lid: ${lids}`).toBe(1);
   }, 60000);
 
+  // Fusion also lists a body the cut only met.  Taken for a lump of the cut
+  // body, it went with that body: a display holder's board and case
+  // vanished when the holder was next replaced.
+  it("keeps a body of its own apart from the one a cut lists it beside", async () => {
+    useStore.getState().newDocument();
+    const probe = ringsProbe();
+    const body = (name) => ({ type: "adsk::fusion::BRepBody", name });
+    const cut = (name, target, lists) => {
+      const s = structuredClone(probe.timeline[2]);
+      Object.assign(s.entity, { operation: 1, bodies: { items: lists } });
+      // The ring's profile for the ring, the disc's for the spindle.
+      s.entity.profile.items = [
+        probe.timeline[1].entity.profile.items[target === "Ring" ? 1 : 0],
+      ];
+      s.entity.extentOne.distance = { expression: "1 mm", value: 0.1 };
+      return {
+        ...s,
+        name,
+        inputs: { participantBodies: [body(target)] },
+      };
+    };
+    probe.timeline.splice(
+      2,
+      1,
+      cut("Cut1", "Ring", [body("Ring"), body("Spindle")]),
+      cut("Cut2", "Spindle", [body("Spindle")]),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const volumes = Object.fromEntries(
+      useStore
+        .getState()
+        .items.filter((i) => i.type !== "sketch" && i.visible !== false)
+        .map((i) => [i.name, measureRebuilt(i).volume]),
+    );
+    expect(Object.keys(volumes).sort()).toEqual(["Ring", "Spindle"]);
+    // 1 mm off each: the ring once, not once more by the spindle's cut.
+    // In mm3, off a mesh within 0.1%.
+    expect(volumes.Ring / (Math.PI * 75 * 2.6)).toBeCloseTo(1, 2);
+    expect(volumes.Spindle / (Math.PI * 25 * 2.6)).toBeCloseTo(1, 2);
+  }, 60000);
+
   // The coaster's Combine1: cut a copy out of a body and keep the copy.  The
   // cut body keeps its name, and the tool is still there, unchanged.
   it("cuts with a Combine and keeps its tool body", async () => {

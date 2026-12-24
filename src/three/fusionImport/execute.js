@@ -32,7 +32,7 @@ import { polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
 import { extrudeProfile } from "../../api/profiles.js";
 import { waitForSettled } from "../../api/settle.js";
 import { duplicateBody, patternBody } from "../duplicateBody.js";
-import { addLoft, addRevolve, addSweep } from "./sweeps.js";
+import { addLoft, addRevolve, addSweep, lumpNames } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
 import { addSolids, removeBody } from "./solids.js";
 import { stepCheck } from "./check.js";
@@ -397,8 +397,9 @@ async function addExtrude(
       const id = bodies.get(name);
       hosts.set(id, [...(hosts.get(id) ?? []), name]);
     }
-    const lumps = step.targets.length === 1 ? step.bodyNames : [];
     for (const [host, names] of hosts) {
+      const lumps =
+        step.targets.length === 1 ? lumpNames(step, host, bodies) : [];
       const maxId = maxItemId(useStore.getState().history);
       await runCutExtrudes(defsFrom(maxId + 2), host, maxId + 1);
       if (!itemExists(maxId + 1))
