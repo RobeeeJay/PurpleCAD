@@ -389,6 +389,23 @@ describe("Fusion bodies with no timeline", () => {
       expect(after.result.built.map((b) => b.step)).toContain("Fillet1");
     }, 30000);
 
+    it("are waited for half as long after each step that took too long", async () => {
+      options = { stepSeconds: 0.004 };
+      const { result, said } = await withBase(
+        { ...rim(), brings: bar },
+        {
+          // An upright corner of the bar that stood in.
+          ...fillet([7, 1, 0]),
+          name: "Fillet2",
+          brings: bar,
+        },
+      );
+      expect(result.failed, said).toEqual([]);
+      expect(said).toContain("Fillet1: taken from Fusion's result instead");
+      expect(said).toContain("because it took longer than 0.004 s");
+      expect(said).toContain("because it took longer than 0.002 s");
+    }, 30000);
+
     it("don't stand in for a slow step when the dump has none", async () => {
       options = { stepSeconds: 0.001 };
       const { result, said } = await withBase(rim());

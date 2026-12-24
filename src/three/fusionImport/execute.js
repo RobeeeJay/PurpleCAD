@@ -595,6 +595,7 @@ export async function executeFusionPlan(
     unbuilt,
     bringInstead,
   });
+  let gaveUp = 0;
   for (const [i, step] of plan.steps.entries()) {
     const entry = plan.entries?.[i];
     if (replaced.has(entry)) continue;
@@ -607,8 +608,11 @@ export async function executeFusionPlan(
       for (const w of step.writes) tainted.set(w, at);
       continue;
     }
-    const limit = plan.fallbacks?.has(entry) ? stepSeconds : patience;
-    const tooLong = `it took longer than ${limit} s`;
+    // Each step given up halves the wait for the next: a lamp shade's six
+    // Combines are alike, and waited 12 minutes to give up on them all.
+    const limit =
+      (plan.fallbacks?.has(entry) ? stepSeconds : patience) / 2 ** gaveUp;
+    const tooLong = `it took longer than ${Number(limit.toPrecision(2))} s`;
     if (limit) await limitTime(limit);
     try {
       if (step.kind === "sketch") {
@@ -827,7 +831,8 @@ export async function executeFusionPlan(
       // Work given up can come back as an empty body and no error.
       if (limit && (await limitTime(0))) throw new Error(tooLong);
     } catch (err) {
-      const late = limit && (await limitTime(0));
+      const late = (limit && (await limitTime(0))) || err.message === tooLong;
+      if (late) gaveUp++;
       // Some failures name their step and some don't.
       const why = late
         ? tooLong
