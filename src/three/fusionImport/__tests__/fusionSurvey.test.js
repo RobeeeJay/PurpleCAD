@@ -8,22 +8,17 @@ import { it, beforeAll } from "vitest";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { createRequire } from "module";
 import opentype from "opentype.js";
 import { setLocalFontSource } from "../../sketchText.js";
 import { ensureOcc } from "../../occ/init.js";
 import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
-import { buildItemShapeLocal } from "../../occOps.js";
-import { attachInputsAt } from "../../occClient.js";
+import { itemVolume } from "../../occClient.js";
 import { activePrecision } from "../../resolution.js";
 
 const dump = process.env.FUSION_DUMP;
 const out = process.env.FUSION_SURVEY_OUT;
-const occAddon = createRequire(import.meta.url)(
-  "../../../../native/occ-addon/build/Release/occ_addon.node",
-);
 
 beforeAll(async () => {
   if (dump) await ensureOcc();
@@ -186,21 +181,15 @@ it.skipIf(!dump)(
       let volume = null;
       let error;
       try {
-        // As every op in the app sees it: a union or cut's inputs as they
-        // were when it was built.  Read from the items as they are now, a
-        // combine measured its kept tool's later steps too -- a tape
-        // dispenser's Lower moved when a fillet on its Upper did.
-        const { item: placed } = attachInputsAt({
-          item,
+        // Through the client, as every op in the app gets its bodies: with
+        // the inputs as they were when a union was built, and live profiles
+        // in all of them.  Built straight from the store's items, a tape
+        // dispenser imported exactly read as two bodies wrong.
+        volume = await itemVolume({
+          source: item,
           allItems: items,
           printPrecision: activePrecision(),
         });
-        volume = Math.abs(
-          occAddon.shapeVolume(
-            buildItemShapeLocal(placed, items, activePrecision()),
-            1e-6,
-          ),
-        );
       } catch (err) {
         error = err.message;
       }
