@@ -336,6 +336,14 @@ export function tessellateItem(args) {
   return runOp("tessellateItem", args);
 }
 
+// Gives up whatever OCC is still doing `seconds` from now (0: no limit), and
+// says whether the limit before it was passed.  What was given up comes back
+// empty or refused, so a caller has to ask.  Direct route: a cancel mustn't
+// leave a limit standing.
+export function limitTime(seconds) {
+  return callOp("limitTime", { seconds });
+}
+
 // An item's exact volume, in scene units cubed.
 export function itemVolume(args) {
   return runOp("itemVolume", args);

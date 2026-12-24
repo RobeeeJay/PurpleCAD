@@ -1,7 +1,7 @@
 // Bodies no feature explains, brought in from the STEP file beside the dump:
 // a direct-modelling design, which has no timeline at all.
 import { createRequire } from "module";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import * as THREE from "three";
 import { gzipSync, strToU8 } from "three/examples/jsm/libs/fflate.module.js";
 import { useStore } from "../../../store";
@@ -297,6 +297,8 @@ describe("Fusion bodies with no timeline", () => {
       },
     });
     const bar = { min: [3, -1, 0], max: [7, 1, 2], volume: 16 };
+    let options = {};
+    afterEach(() => (options = {}));
     const withBase = async (...entries) => {
       const { probe, files } = await design();
       const base = {
@@ -326,7 +328,10 @@ describe("Fusion bodies with no timeline", () => {
       ];
       state().newDocument();
       const plan = planFromProbe(probe);
-      const result = await executeFusionPlan(plan, { meshFiles: files });
+      const result = await executeFusionPlan(plan, {
+        meshFiles: files,
+        ...options,
+      });
       const drawn = solids()
         .filter((i) => i.visible !== false)
         .map((i) => [i.name, drawnBounds(i)]);
@@ -347,6 +352,48 @@ describe("Fusion bodies with no timeline", () => {
       );
       expect(drawn, said).toEqual(asBar);
       expect(result.unbuilt).toEqual([1]);
+    }, 30000);
+
+    // The base's top rim, which rounds without trouble.
+    const rim = () => {
+      const f = fillet([1, 0, 1]);
+      Object.assign(f.inputs.edgeSets.items[0].edges.items[0], {
+        curve: "Circle3D",
+        start: [1, 0, 1],
+        end: [1, 0, 1],
+        mid: [-1, 0, 1],
+        center: [0, 0, 1],
+        axis: [0, 0, 1],
+        radius: 1,
+      });
+      return f;
+    };
+
+    // A lamp shade cut by a tool of 10,000 faces was still going when its
+    // import was stopped at 18 minutes.
+    it("stand in when it takes too long, and the next step has its own time", async () => {
+      options = { stepSeconds: 0.001 };
+      const { result, drawn, said } = await withBase({
+        ...rim(),
+        brings: bar,
+      });
+      expect(result.failed, said).toEqual([]);
+      expect(said).toContain(
+        "Fillet1: taken from Fusion's result instead, because it took longer than 0.001 s",
+      );
+      expect(drawn, said).toEqual(asBar);
+      // Nothing is left of the limit for whatever the app does next.
+      options = {};
+      const after = await withBase(rim());
+      expect(after.result.failed, after.said).toEqual([]);
+      expect(after.result.built.map((b) => b.step)).toContain("Fillet1");
+    }, 30000);
+
+    it("don't stand in for a slow step when the dump has none", async () => {
+      options = { stepSeconds: 0.001 };
+      const { result, said } = await withBase(rim());
+      expect(result.failed, said).toEqual([]);
+      expect(result.built.map((b) => b.step)).toContain("Fillet1");
     }, 30000);
 
     it("stand in when it can't be planned, and mend what it left undone", async () => {

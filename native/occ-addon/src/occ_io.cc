@@ -345,6 +345,11 @@ Val SetCancelBuffer(Js& js) {
   return js.makeUndefined();
 }
 
+// timeLimit(seconds) → 1 if the limit before this one was passed, else 0
+Val TimeLimit(Js& js) {
+  return js.makeNumber(SetTimeLimit(js.num(js[0], 0)) ? 1 : 0);
+}
+
 // ════════════════════════════════════════════════════════════════════════
 // Exported functions — STEP export
 // ════════════════════════════════════════════════════════════════════════
@@ -933,6 +938,7 @@ const std::vector<occjs::Op>& occjs::Ops() {
       {"shapeCount", Guarded<ShapeCount>},
       {"rememberedHits", Guarded<RememberedHitCount>},
       {"setCancelBuffer", Guarded<SetCancelBuffer>},
+      {"timeLimit", Guarded<TimeLimit>},
   };
   return ops;
 }

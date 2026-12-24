@@ -25,11 +25,32 @@ static std::mutex g_mu;
 // int32 (0 = run, non-0 = cancel); it never moves (a SAB never detaches).
 static volatile int32_t* g_cancelPtr = nullptr;
 
+// Past this moment the running work is given up as if cancelled.  Kept until
+// the limit is set again, so what one step does in several ops shares it.
+static std::chrono::steady_clock::time_point g_deadline;
+static bool g_limited = false;
+static bool g_late = false;
+
+static bool GiveUp() {
+  if (g_cancelPtr != nullptr && *g_cancelPtr != 0) return true;
+  if (!g_limited || std::chrono::steady_clock::now() < g_deadline) return false;
+  g_late = true;
+  return true;
+}
+
+bool SetTimeLimit(double seconds) {
+  const bool late = g_late;
+  g_late = false;
+  g_limited = seconds > 0;
+  if (g_limited)
+    g_deadline = std::chrono::steady_clock::now() +
+                 std::chrono::milliseconds(std::llround(seconds * 1000));
+  return late;
+}
+
 class CancelIndicator : public Message_ProgressIndicator {
  public:
-  Standard_Boolean UserBreak() override {
-    return g_cancelPtr != nullptr && *g_cancelPtr != 0;
-  }
+  Standard_Boolean UserBreak() override { return GiveUp(); }
   // Pure virtual in Message_ProgressIndicator; we don't render progress, only
   // poll UserBreak, so this is a no-op.
   void Show(const Message_ProgressScope&, const bool) override {}
@@ -47,9 +68,7 @@ Message_ProgressRange CancelRange() {
 // which aren't OCC algorithms and so never get a Message_ProgressRange.  Poll
 // this every N iterations and throw to abort — the only way to make those
 // stages cancellable.
-bool CancelRequested() {
-  return g_cancelPtr != nullptr && *g_cancelPtr != 0;
-}
+bool CancelRequested() { return GiveUp(); }
 
 // The flag the host flips to abort: the Electron worker's SharedArrayBuffer
 // (setCancelBuffer), or any int32 a native host owns.

@@ -15,8 +15,9 @@ import {
 } from "../cameraControls/extrudeBoolean.js";
 import { resolveItemDepth } from "../geometryParams.js";
 import { variablesToMap } from "../../utils/formulas.js";
-import { touchingItems } from "../occClient.js";
+import { limitTime, touchingItems } from "../occClient.js";
 import {
+  bevelParts,
   addBevel,
   addEmboss,
   addPushPull,
@@ -48,6 +49,10 @@ import {
 // Fusion's areas and volumes are exact, so a body unchanged since its
 // extrude agrees with its prism far inside this.
 const VOLUME_MATCH = 1e-4;
+
+// How long a step may take when the dump has Fusion's own bodies for it: a
+// combine with a tool of ten thousand faces runs for longer than anyone waits.
+const STEP_SECONDS = 120;
 
 function addSketch(step, hostSolidId) {
   const s = useStore.getState();
@@ -426,43 +431,6 @@ function embossProfiles(step, sketches, sketchTexts) {
   ];
 }
 
-// A bevel Fusion ran on several bodies at once, as one bevel per body: each
-// pick goes to the body whose bounds hold it.  A drum stick holder rounds a
-// face of the holder and the same face of its copy in one fillet, and on the
-// holder alone the copy's face was nowhere to be found.  When a pick is in no
-// body's bounds, or in several, the whole bevel goes to the first body, as
-// it always did.
-function bevelParts(step, bodies) {
-  const first = bodies.get(step.bodyName);
-  const ids = [
-    ...new Set((step.bodyNames ?? []).map((n) => bodies.get(n))),
-  ].filter((id) => id != null);
-  if (ids.length < 2) return [[first, step]];
-  const items = useStore.getState().items;
-  const boxes = ids.map((id) =>
-    worldBox(items.find((i) => i.id === id))?.expandByScalar(1e-3),
-  );
-  const owner = (points) => {
-    const holds = ids.filter((_, k) =>
-      points.every((p) => boxes[k]?.containsPoint(new THREE.Vector3(...p))),
-    );
-    return holds.length === 1 ? holds[0] : null;
-  };
-  const edgeOwners = step.edges.map((e) => owner([e.a, e.b]));
-  const faceOwners = step.faces.map((f) => owner([f.point]));
-  if ([...edgeOwners, ...faceOwners].includes(null)) return [[first, step]];
-  return ids
-    .map((id) => [
-      id,
-      {
-        ...step,
-        edges: step.edges.filter((_, k) => edgeOwners[k] === id),
-        faces: step.faces.filter((_, k) => faceOwners[k] === id),
-      },
-    ])
-    .filter(([, part]) => part.edges.length || part.faces.length);
-}
-
 // Which prisms of a join go into which body.  A join that Fusion says leaves
 // several of its bodies apart joins each piece only to the bodies it
 // touches: a chamfer jig's Extrude8 adds a rim to the jig and two pads to
@@ -532,8 +500,13 @@ async function joinGroups(step, hosts, defs, bodies) {
 // A step that throws taints what it writes (plan.js#stepIO): a later step
 // that reads any of it is skipped, saying why, and every other step is built.
 // `meshFiles`: the probe's mesh and STEP files by name (ArrayBuffer or bytes),
-// which sit beside the dump and are chosen with it.
-export async function executeFusionPlan(plan, { meshFiles } = {}) {
+// which sit beside the dump and are chosen with it.  `stepSeconds`: how long a
+// step may take before Fusion's bodies are used, and `patience` the same for a
+// step the dump has none for, which then fails.
+export async function executeFusionPlan(
+  plan,
+  { meshFiles, stepSeconds = STEP_SECONDS, patience = 0 } = {},
+) {
   const notes = [...plan.report];
   const built = [];
   const s = useStore.getState();
@@ -634,6 +607,9 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
       for (const w of step.writes) tainted.set(w, at);
       continue;
     }
+    const limit = plan.fallbacks?.has(entry) ? stepSeconds : patience;
+    const tooLong = `it took longer than ${limit} s`;
+    if (limit) await limitTime(limit);
     try {
       if (step.kind === "sketch") {
         const id = addSketch(
@@ -848,11 +824,16 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
           built.push({ step: step.name, id });
         }
       }
+      // Work given up can come back as an empty body and no error.
+      if (limit && (await limitTime(0))) throw new Error(tooLong);
     } catch (err) {
+      const late = limit && (await limitTime(0));
       // Some failures name their step and some don't.
-      const why = err.message.startsWith(`${step.name}: `)
-        ? err.message.slice(step.name.length + 2)
-        : err.message;
+      const why = late
+        ? tooLong
+        : err.message.startsWith(`${step.name}: `)
+          ? err.message.slice(step.name.length + 2)
+          : err.message;
       await waitForSettled();
       if (await bringInstead(step, entry, why)) continue;
       notes.push(`Failed: ${step.name}: ${why}`);

@@ -2481,6 +2481,13 @@ function tessellateItem({ source, sourceShapeId, allItems, printPrecision }) {
   }
 }
 
+// Mirrors occOps.js#limitTime.
+// Gives up whatever OCC is still doing `seconds` from now, across ops, until it
+// is set again; 0 lifts it.  Returns whether the limit before was passed.
+function limitTime({ seconds }) {
+  return occ.timeLimit(seconds) === 1;
+}
+
 // An item's exact volume at the scale it is drawn, or null when it has no
 // solid.
 // Mirrors occOps.js#itemVolume.
@@ -2647,6 +2654,6 @@ function setCancelBuffer(view) {
 }
 
 module.exports = {
-  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, deleteFacesItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, importStepSolids, releaseShape, solidFromMesh, tessellateItem, itemVolume, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
+  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, deleteFacesItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, importStepSolids, releaseShape, solidFromMesh, tessellateItem, itemVolume, limitTime, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
 // Internals the unit tests check against occOps.js's copies.
 module.exports.__test = { embossVolumeHolds };

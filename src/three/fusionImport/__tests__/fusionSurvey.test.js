@@ -126,7 +126,7 @@ it.skipIf(!dump)(
           const at = path.join(path.dirname(fs.realpathSync(dump)), st.file);
           if (fs.existsSync(at)) meshFiles.set(st.file, fs.readFileSync(at));
         }
-      result = await executeFusionPlan(plan, { meshFiles });
+      result = await executeFusionPlan(plan, { meshFiles, patience: 240 });
     } catch (err) {
       result = {
         ok: false,

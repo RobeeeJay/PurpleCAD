@@ -146,6 +146,7 @@ try {
     "splitItem",
     "tessellateItem",
     "itemVolume",
+    "limitTime",
     "pattern3dItem",
     "releaseShape",
     "solidFromMesh",

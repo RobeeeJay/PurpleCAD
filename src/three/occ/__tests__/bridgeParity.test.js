@@ -387,6 +387,34 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     expect(bridge.itemVolume(args)).toBe(volume);
   });
 
+  // The limit is the kernel's, so each implementation reads and lifts it.
+  it("time limit, passed and lifted", async () => {
+    const box = cube(22);
+    const bore = cube(23, {
+      type: "cylinder",
+      scale: { x: 0.5, y: 2, z: 0.5 },
+    });
+    for (const run of [ops, bridge]) {
+      expect(await run.limitTime({ seconds: 0.001 })).toBe(false);
+      await new Promise((r) => setTimeout(r, 5));
+      const cut = {
+        selectedItems: [box, bore],
+        allItems: [box, bore],
+        operation: "difference",
+        printPrecision: 0.1,
+      };
+      const given = await Promise.resolve()
+        .then(() => run.performCsg(cut))
+        .catch(() => null);
+      expect(given?.geometryData?.positions?.length ?? 0).toBe(0);
+      expect(await run.limitTime({ seconds: 0 })).toBe(true);
+      expect(
+        (await run.performCsg(cut)).geometryData.positions.length,
+      ).toBeGreaterThan(0);
+      expect(await run.limitTime({ seconds: 0 })).toBe(false);
+    }
+  });
+
   // A stretched box, and a cylinder stretched alike across its section, are
   // built at their size; an oval cylinder is still stretched.  One
   // implementation doing the other's would mesh the plate differently.

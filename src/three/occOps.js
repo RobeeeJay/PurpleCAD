@@ -3162,6 +3162,12 @@ function tessellateItem({ source, sourceShapeId, allItems, printPrecision }) {
   }
 }
 
+// Gives up whatever OCC is still doing `seconds` from now, across ops, until it
+// is set again; 0 lifts it.  Returns whether the limit before was passed.
+function limitTime({ seconds }) {
+  return occ.timeLimit(seconds) === 1;
+}
+
 // An item's exact volume at the scale it is drawn, or null when it has no
 // solid.
 function itemVolume({ source, sourceShapeId, allItems, printPrecision }) {
@@ -3362,6 +3368,7 @@ export const ops = {
   solidFromMesh,
   tessellateItem,
   itemVolume,
+  limitTime,
   weldMesh,
   simplifyMesh,
   recognizeSurfaces,

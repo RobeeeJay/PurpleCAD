@@ -219,6 +219,9 @@ struct SelectedEdge {
 Message_ProgressRange CancelRange();
 bool CancelRequested();
 void SetCancelFlag(volatile int32_t* flag);
+// Gives up any work still running `seconds` from now; 0 lifts the limit.
+// Returns whether the limit before this one was passed.
+bool SetTimeLimit(double seconds);
 
 int StoreRecord(const TopoDS_Shape& s,
                 std::map<std::string, TopoDS_Shape> faces,
@@ -385,6 +388,7 @@ Val ShapeFromBrep(Js& js);
 Val ClearAll(Js& js);
 Val ShapeCount(Js& js);
 Val SetCancelBuffer(Js& js);
+Val TimeLimit(Js& js);
 Val ExportSTEP(Js& js);
 Val ImportSTEP(Js& js);
 Val ShapeSolids(Js& js);
