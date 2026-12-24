@@ -12,6 +12,7 @@ import {
   applyEulerXYZ,
   applyInverseEulerXYZ,
   buildBrushTransform,
+  patternParams,
   chamferCenterOffset,
   extrudeWithLivePolygon,
   stretchOf,
@@ -815,17 +816,9 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
     // the rebuild must match it.
     if (r.kind === "pattern3d") {
       const src = (allItems || []).find((i) => i.id === r.sourceId);
-      const params =
-        r.patternType === "circular"
-          ? {
-              origin: r.axisOrigin,
-              axis: r.axisDir,
-              count: r.count,
-              angleRad: r.angleRad,
-              axialOffset: r.axialOffset,
-            }
-          : r;
-      const srcWorld = src ? buildWorldSolid(src, allItems, precision) : null;
+      const params = patternParams(r, allItems);
+      const srcWorld =
+        src && params ? buildWorldSolid(src, allItems, precision) : null;
       if (srcWorld) {
         let ids;
         try {

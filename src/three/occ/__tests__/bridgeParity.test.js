@@ -17,6 +17,7 @@ import { ops } from "../../occOps.js";
 import { buildEmbossStamp } from "../../embossGeometry.js";
 import { regionsWithShapes } from "../../sceneObjects/closedLoops.js";
 import { applyEulerXYZ, buildBrushTransform } from "../../csgUtils.js";
+import { meshVolume } from "../../fusionImport/meshes.js";
 import { budget } from "../../../testBudget.js";
 import { flushWedgeMesh } from "./fixtures/flushWedge.js";
 
@@ -1597,6 +1598,56 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
       printPrecision: 0.1,
     });
   }, 30000);
+
+  // The Mirror tool keeps the Plane it mirrored in, not a normal, and so does
+  // a circular pattern about a Plane.  The next step on such a body builds it
+  // again from that, and used to throw on the missing normal.
+  it.each([
+    ["mirror", { patternType: "mirror" }, 16],
+    [
+      "circular",
+      { patternType: "circular", count: 4, angleRad: 2 * Math.PI },
+      32,
+    ],
+  ])(
+    "a union with a %s pattern defined by a Plane",
+    async (_, recipe, volume) => {
+      const c = cube(21, { position: { x: 3, y: 1.5, z: 0 } });
+      // Its normal is along x for the mirror; about it, the copies turn clear
+      // of each other.
+      const plane = {
+        id: 22,
+        type: "plane",
+        position: O,
+        rotation:
+          recipe.patternType === "mirror" ? { x: 0, y: Math.PI / 2, z: 0 } : O,
+        scale: { x: 1, y: 1, z: 1 },
+      };
+      const made = {
+        id: 23,
+        type: "csg",
+        position: O,
+        rotation: O,
+        scale: { x: 1, y: 1, z: 1 },
+        regenerator: {
+          kind: "pattern3d",
+          sourceId: 21,
+          planeId: 22,
+          centerOffset: { cx: 0, cy: 0, cz: 0 },
+          ...recipe,
+        },
+      };
+      const items = [c, plane, made];
+      const union = await parity("performCsg", {
+        selectedItems: [c, made],
+        operation: "union",
+        printPrecision: 0.1,
+        allItems: items,
+      });
+      expect(meshVolume(union.geometryData)).toBeCloseTo(volume, 6);
+    },
+    60000,
+  );
 
   // A duplicate copies a solid through OCC and a body with a baked mesh by
   // its mesh; the mesh one stretched and turned, so both scales count.

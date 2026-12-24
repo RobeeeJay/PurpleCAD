@@ -3,44 +3,12 @@
 // regenerator itself.  Split out of regenerateItems.js.
 
 import * as THREE from "three";
-import { withLivePolygons, hostFaceExtentAlongNormal } from "../csgUtils.js";
+import {
+  hostFaceExtentAlongNormal,
+  patternParams,
+  withLivePolygons,
+} from "../csgUtils.js";
 import { pattern3dItem, performCsg, splitItem } from "../occClient.js";
-
-// Resolve a 3D pattern's live params: mirror/circular read the plane object's
-// frame (origin + normal); circular uses the normal as the rotation axis.
-function resolvePatternParams(r, items) {
-  if (r.patternType === "copy") return {};
-  if (r.patternType === "rectangular") {
-    return {
-      countX: r.countX,
-      countY: r.countY,
-      countZ: r.countZ,
-      dx: r.dx,
-      dy: r.dy,
-      dz: r.dz,
-    };
-  }
-  // A circular pattern carries a baked axis (a picked sketch line / face edge).
-  if (r.patternType === "circular" && r.axisOrigin && r.axisDir) {
-    return {
-      origin: r.axisOrigin,
-      axis: r.axisDir,
-      count: r.count,
-      angleRad: r.angleRad,
-      axialOffset: r.axialOffset,
-    };
-  }
-  const plane = items.find((i) => i.id === r.planeId);
-  if (!plane) return null;
-  const rot = plane.rotation || { x: 0, y: 0, z: 0 };
-  const nv = new THREE.Vector3(0, 0, 1).applyEuler(
-    new THREE.Euler(rot.x || 0, rot.y || 0, rot.z || 0),
-  );
-  const origin = plane.position || { x: 0, y: 0, z: 0 };
-  const normal = { x: nv.x, y: nv.y, z: nv.z };
-  if (r.patternType === "mirror") return { origin, normal };
-  return { origin, axis: normal, count: r.count, angleRad: r.angleRad };
-}
 
 export async function regenerate3dPattern(
   regenerator,
@@ -51,7 +19,7 @@ export async function regenerate3dPattern(
   const liveItems = accumulatedItems.map((i) =>
     withLivePolygons(i, accumulatedItems, printPrecision),
   );
-  const params = resolvePatternParams(regenerator, liveItems);
+  const params = patternParams(regenerator, liveItems);
   if (!params) return null;
   let result;
   try {
