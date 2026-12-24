@@ -484,6 +484,17 @@ describe("Fusion bodies with no timeline", () => {
       expect(said).toContain("Base came out 61% too small");
     }, 30000);
 
+    // OCC works a volume out face by face, and on a textured lamp shade spent
+    // minutes at it with nothing able to stop it.
+    it("are left alone when a body's volume takes too long to work out", async () => {
+      options = { checkSeconds: 1e-6 };
+      const { result, said } = await withBase(move(16), move(16));
+      expect(result.unbuilt, said).toEqual([]);
+      expect(said).toContain("Move1: Base not checked against Fusion's volume");
+      // Nor is it tried again at every step after.
+      expect(said.match(/not checked/g), said).toHaveLength(1);
+    }, 30000);
+
     it("stay out when only Fusion's figure for the volume is off", async () => {
       // 0.5% off the cylinder's, whose solid in the file is the exact one.
       const { result, drawn, said } = await withBase({

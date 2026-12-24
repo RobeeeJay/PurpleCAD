@@ -11,6 +11,9 @@
 #include <GeomAdaptor_Curve.hxx>
 #include <GeomLib_IsPlanarSurface.hxx>
 #include <Message_ProgressRange.hxx>
+#include <BRepGProp_Domain.hxx>
+#include <BRepGProp_Face.hxx>
+#include <BRepGProp_Vinert.hxx>
 #include <ShapeFix_Solid.hxx>
 
 namespace occ {
@@ -303,6 +306,39 @@ Val ShapeCount(Js& js) {
   return js.makeNumber(static_cast<double>(StoreSize()));
 }
 
+// BRepGProp's adaptive volume, face by face so it can be stopped.  It takes
+// each face to `eps` of what that face adds, and one adding next to nothing is
+// refined for minutes, as a textured lamp shade's was, deaf to a cancel.
+// Sharing the error over the whole body instead was tried, and moved other
+// bodies' volumes by up to 3e-4, so the numbers are OCC's own.
+static double AdaptiveVolume(const TopoDS_Shape& shape, double eps) {
+  // Measured from the middle of the vertices, as BRepGProp does.
+  gp_XYZ sum(0, 0, 0);
+  int vertices = 0;
+  for (TopExp_Explorer ex(shape, TopAbs_VERTEX); ex.More(); ex.Next()) {
+    sum += BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())).XYZ();
+    vertices++;
+  }
+  const gp_Pnt from(vertices ? sum / vertices : sum);
+  BRepGProp_Vinert measure;
+  measure.SetLocation(from);
+  BRepGProp_Face on;
+  BRepGProp_Domain within;
+  double volume = 0;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    if (CancelRequested()) throw std::runtime_error("cancelled");
+    const TopoDS_Face& face = TopoDS::Face(ex.Current());
+    if (face.Orientation() != TopAbs_FORWARD &&
+        face.Orientation() != TopAbs_REVERSED)
+      continue;
+    on.Load(face);
+    if (face.NbChildren() > 0) within.Init(face);
+    measure.Perform(on, within, eps);
+    volume += measure.Mass();
+  }
+  return volume;
+}
+
 // shapeVolume(id) → the signed volume of a stored shape.  An op checks a
 // boolean's result with it: OCC can return a "successful" result that has
 // silently dropped one of its inputs.
@@ -313,9 +349,8 @@ Val ShapeVolume(Js& js) {
   // loft it read 17.26 mm3 removed where a fine mesh said 16.71; `eps` asks
   // for the adaptive one, to that relative precision.
   if (eps > 0)
-    BRepGProp::VolumeProperties(FetchShape(js.int32(js[0])), props, eps);
-  else
-    BRepGProp::VolumeProperties(FetchShape(js.int32(js[0])), props);
+    return js.makeNumber(AdaptiveVolume(FetchShape(js.int32(js[0])), eps));
+  BRepGProp::VolumeProperties(FetchShape(js.int32(js[0])), props);
   return js.makeNumber(props.Mass());
 }
 

@@ -53,6 +53,7 @@ const VOLUME_MATCH = 1e-4;
 // How long a step may take when the dump has Fusion's own bodies for it: a
 // combine with a tool of ten thousand faces runs for longer than anyone waits.
 const STEP_SECONDS = 120;
+const CHECK_SECONDS = 30;
 
 function addSketch(step, hostSolidId) {
   const s = useStore.getState();
@@ -502,10 +503,16 @@ async function joinGroups(step, hosts, defs, bodies) {
 // `meshFiles`: the probe's mesh and STEP files by name (ArrayBuffer or bytes),
 // which sit beside the dump and are chosen with it.  `stepSeconds`: how long a
 // step may take before Fusion's bodies are used, and `patience` the same for a
-// step the dump has none for, which then fails.
+// step the dump has none for, which then fails.  `checkSeconds`: how long
+// working out one body's volume may take before it goes unchecked.
 export async function executeFusionPlan(
   plan,
-  { meshFiles, stepSeconds = STEP_SECONDS, patience = 0 } = {},
+  {
+    meshFiles,
+    stepSeconds = STEP_SECONDS,
+    patience = 0,
+    checkSeconds = CHECK_SECONDS,
+  } = {},
 ) {
   const notes = [...plan.report];
   const built = [];
@@ -594,6 +601,7 @@ export async function executeFusionPlan(
     shown,
     unbuilt,
     bringInstead,
+    seconds: checkSeconds,
   });
   let gaveUp = 0;
   for (const [i, step] of plan.steps.entries()) {

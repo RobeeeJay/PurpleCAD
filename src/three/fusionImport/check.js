@@ -5,7 +5,7 @@
 
 import { useStore } from "../../store";
 import { unpackGeometryData } from "../../store/geometryPack.js";
-import { itemVolume } from "../occClient.js";
+import { itemVolume, limitTime } from "../occClient.js";
 import { activePrecision } from "../resolution.js";
 import { meshVolume } from "./meshes.js";
 import { findSolids } from "./solids.js";
@@ -16,36 +16,43 @@ const SAME = 1e-3;
 // build the body again.
 const MESH_SAME = 2e-4;
 
+// The answer for a body whose volume took too long to work out.
+const UNKNOWN = "unknown";
+
 const apart = (a, b) => Math.abs(a - b) / b;
 const sameVolume = (a, b) => apart(a, b) <= SAME;
 
-async function volumeOf(item, fusion) {
+async function volumeOf(item, fusion, seconds) {
   const mesh = unpackGeometryData(item.geometryData);
   const drawn = mesh?.positions && Math.abs(meshVolume(mesh));
   if (drawn && apart(drawn, fusion) <= MESH_SAME) return fusion;
   const s = useStore.getState();
+  let volume = drawn;
+  await limitTime(seconds);
   try {
-    return await itemVolume({
+    volume = await itemVolume({
       source: item,
       allItems: s.items,
       printPrecision: activePrecision(s),
     });
   } catch {
     // A body OCC can't build again is still as big as it is drawn.
-    return drawn;
   }
+  return (await limitTime(0)) ? UNKNOWN : volume;
 }
 
 // The bodies of `measured` (names and Fusion's volumes) that differ here,
 // each with its volume here: 0 for one that isn't here at all.  Names that
 // share a body here are measured together, and left alone when Fusion hasn't
-// measured them all.
-async function bodiesOff(measured, bodies) {
+// measured them all.  `slow` takes the names of any that took longer than
+// `seconds` to measure: nothing is said against those, and they aren't
+// measured at the steps after either.
+async function bodiesOff(measured, bodies, seconds, slow) {
   const fusion = new Map(measured.map((b) => [b.name, b.volume]));
   const off = [];
   const done = new Set();
   for (const { name, volume } of measured) {
-    if (!(volume > 0) || done.has(name)) continue;
+    if (!(volume > 0) || done.has(name) || slow.has(name)) continue;
     const id = bodies.get(name);
     const item = useStore.getState().items.find((i) => i.id === id);
     if (!item) {
@@ -56,7 +63,11 @@ async function bodiesOff(measured, bodies) {
     for (const n of names) done.add(n);
     if (!names.every((n) => fusion.has(n))) continue;
     const all = names.reduce((sum, n) => sum + fusion.get(n), 0);
-    const ours = await volumeOf(item, all);
+    const ours = await volumeOf(item, all, seconds);
+    if (ours === UNKNOWN) {
+      for (const n of names) slow.add(n);
+      continue;
+    }
     if (ours == null || !sameVolume(ours, all))
       for (const n of names)
         off.push({
@@ -88,20 +99,29 @@ export function stepCheck({
   shown,
   unbuilt,
   bringInstead,
+  seconds,
 }) {
   // Bodies already said to be wrong, and by how much: later steps on them are
   // wrong too, and only worth saying again when it has got much worse.  Said
   // once and never again, a speaker's back was reported 1.4% too small and
   // ended as a sliver of it.
   const wrong = new Map();
+  const slow = new Set();
   const known = (b) =>
     wrong.has(b.name) && apart(b.ours, b.fusion) <= 3 * wrong.get(b.name);
   return async (step, entry) => {
     const measured = plan.measured?.get(entry);
     if (!measured || unbuilt.has(entry) || step.kind === "solids") return;
-    let off = await bodiesOff(measured, bodies);
+    const before = new Set(slow);
+    let off = await bodiesOff(measured, bodies, seconds, slow);
+    const late = [...slow].filter((n) => !before.has(n));
+    if (late.length)
+      notes.push(
+        `${step.name}: ${late.map(shown).join(", ")} not checked against Fusion's volume from here on, because working it out took longer than ${seconds} s`,
+      );
     for (const b of measured)
-      if (!off.some((o) => o.name === b.name)) wrong.delete(b.name);
+      if (!off.some((o) => o.name === b.name) && !slow.has(b.name))
+        wrong.delete(b.name);
     if (!off.length) return;
     const brought = plan.fallbacks?.get(entry);
     if (brought?.every((s) => s.kind === "remove" || files?.has(s.file))) {
