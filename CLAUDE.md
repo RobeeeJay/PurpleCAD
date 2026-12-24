@@ -860,6 +860,15 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   the distance (`MakeThickSolidBySimple`; it can come back inside out, so
   reverse a negative volume before classifying) and cuts or fuses them all
   in one boolean, kept only when the volume moved is the sweeps' own.
+  **BRepOffset can also lose the body and call it done.** One flat face of a
+  Rock Speaker's back pushed 0.2 mm came back as a closed shell of TWO faces,
+  inside out, for a body of 1,437 (320 cm3 into -0.05), the same at every
+  distance; a face pushed out through the far side came back as an empty
+  shape with a valid id. `StoreMoved` (occ_pushpull.cc) refuses a result
+  whose volume isn't of the body's own sign, so an import falls back to
+  Fusion's bodies. It was first read as a sealed cavity's shell taken in
+  place of the outer one; counting the shells and faces showed there is only
+  the one, so there is nothing to put back together.
 - **`MakeChamfer` / `MakeFillet` can say `IsDone()` and hand back a broken
   solid.** A bevel wider than the material it runs along -- 1 mm off both
   sides of a cog's 1.4 mm tooth tips, 0.6 mm off both rims of a 1.0 mm wall --
