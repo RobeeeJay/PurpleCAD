@@ -104,9 +104,13 @@ export function matchRegion(sketch, profile, stepName, within = null) {
     };
   });
   const reach = CENTROID_TOLERANCE * Math.sqrt(profile.area) + MATCH_SAMPLING;
+  // Nearest by area and centre together.  Rings round one centre are only told
+  // apart by area: by centre alone two of nearly one area were a toss-up in the
+  // last digit, and an extrude of both built one of them twice.
+  const missBy = (x) => x.off / (AREA_TOLERANCE + x.sampling) + x.d / reach;
   const fits = scored
     .filter((x) => x.off <= AREA_TOLERANCE + x.sampling && x.d <= reach)
-    .sort((a, b) => a.d - b.d);
+    .sort((a, b) => missBy(a) - missBy(b));
   if (!fits.length) {
     // Nothing PurpleCAD built from the sketch is Fusion's profile, so
     // whatever is extruded instead would be wrong.  Say how near it came.
