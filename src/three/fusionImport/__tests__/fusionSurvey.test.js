@@ -175,8 +175,9 @@ it.skipIf(!dump)(
     const items = useStore.getState().items;
     record.ours = [];
     for (const item of items) {
-      if (item.type === "sketch" || item.visible === false) continue;
-      if (!item.geometryData && !item.regenerator && item.type !== "extrude")
+      // Every body, a plain box or cylinder included: they have no mesh or
+      // recipe of their own, and were once counted as missing.
+      if (["sketch", "plane"].includes(item.type) || item.visible === false)
         continue;
       let volume = null;
       let error;
