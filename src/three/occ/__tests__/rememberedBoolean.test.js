@@ -1,7 +1,8 @@
 // Every op rebuilds its body from its whole recipe, so a timeline ran its
 // first slow boolean again at every later step: importing one Fusion speaker
 // did the same 7 s cut nine times in two minutes.  The addon now keeps a slow
-// boolean's result and hands a copy back when asked for the same one again.
+// boolean's result, and a slow loft's, and hands a copy back when asked for
+// the same one again.
 import { describe, it, expect, beforeAll, beforeEach } from "vitest";
 import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
@@ -85,5 +86,34 @@ describe("a slow boolean asked for again", () => {
     const before = occ.rememberedHits();
     cutTorus(0.1);
     expect(occ.rememberedHits() - before).toBe(0);
+  }, 60000);
+});
+
+// A loft between outlines of many pieces is slower than any cut: a frilly
+// Fusion cupcake's took 168 s, and the check of its volume and every step
+// after it lofted it again.
+describe("a slow loft asked for again", () => {
+  // A gear-like outline, its teeth not lined up with the other's, so OCC has
+  // to pair their corners up.
+  const frill = (teeth, r, z) =>
+    new Float64Array(
+      Array.from({ length: 2 * teeth }, (_, k) => {
+        const a = (Math.PI * k) / teeth;
+        const at = k % 2 ? r : 0.9 * r;
+        return [at * Math.cos(a), at * Math.sin(a), z];
+      }).flat(),
+    );
+  const loft = (top) => occ.makeLoft(frill(160, 2, 0), frill(151, 3, top));
+
+  it("comes back without being built again, and exactly the same", () => {
+    const first = loft(2);
+    const mesh = meshOf(first);
+    const before = occ.rememberedHits();
+    const again = loft(2);
+    expect(occ.rememberedHits() - before).toBe(1);
+    expect(meshOf(again)).toEqual(mesh);
+    const taller = loft(2.5);
+    expect(occ.rememberedHits() - before).toBe(1);
+    expect(volume(taller)).toBeGreaterThan(volume(first));
   }, 60000);
 });
