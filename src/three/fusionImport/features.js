@@ -635,6 +635,42 @@ export function extrudeStep(
   };
 }
 
+// An extrude's steps: one, or for a join or cut of profiles from several
+// sketches one for each sketch, since an extrude here takes its profiles from
+// one.  All of them or none, as part of a cut is no nearer Fusion's.
+export function extrudeSteps(entry, bodies, ...rest) {
+  const whole = () => [extrudeStep(entry, bodies, ...rest)];
+  const f = { ...entry.entity, ...entry.inputs };
+  const all = items(f.profile);
+  const sketches = [...new Set(all.map((p) => p.sketch))];
+  if (
+    sketches.length < 2 ||
+    !["join", "cut"].includes(OPERATIONS[f.operation]) ||
+    all.some((p) => kind(p.type) !== "Profile" || !p.sketch) ||
+    shortOf(f.profile, "profiles")
+  )
+    return whole();
+  const after = new Set(bodies);
+  const steps = [];
+  for (const [k, sketch] of sketches.entries()) {
+    const profile = { items: all.filter((p) => p.sketch === sketch) };
+    const step = extrudeStep(
+      {
+        ...entry,
+        name: `${entry.name} (${k + 1})`,
+        inputs: { ...entry.inputs, profile },
+      },
+      after,
+      ...rest,
+    );
+    if (!step) return [];
+    steps.push(step);
+  }
+  bodies.clear();
+  for (const b of after) bodies.add(b);
+  return steps;
+}
+
 const bodyNamesOf = (entry) => items(entry.entity.bodies).map((b) => b.name);
 
 // A loft as PurpleCAD's Loft tool makes one: between two closed regions on

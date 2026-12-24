@@ -29,7 +29,7 @@ import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
 import {
   OPERATIONS,
-  extrudeStep,
+  extrudeSteps,
   items,
   kind,
   loftStep,
@@ -457,17 +457,15 @@ export function planFromProbe(probe, { up } = {}) {
       steps.push(Object.assign(step, tag));
       entryOf.set(step, at);
     } else if (k === "ExtrudeFeature")
-      planned = [
-        extrudeStep(
-          entry,
-          bodies,
-          sketchTransforms,
-          sketchTexts,
-          here,
-          report,
-          sketchLevels,
-        ),
-      ];
+      planned = extrudeSteps(
+        entry,
+        bodies,
+        sketchTransforms,
+        sketchTexts,
+        here,
+        report,
+        sketchLevels,
+      );
     else if (k === "LoftFeature") planned = [loftStep(entry, bodies, report)];
     else if (k === "ConstructionPlane") {
       // A plane's entry names no component; the plane itself does.
