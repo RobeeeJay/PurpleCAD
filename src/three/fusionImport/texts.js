@@ -12,6 +12,7 @@ import {
   averageCharWidth,
   enumerateSystemFonts,
   ensureFontLoaded,
+  systemFontCut,
   glyphAdvance,
   textToLoops,
 } from "../sketchText.js";
@@ -126,6 +127,7 @@ export function planText(t, lineAngle, paths = new Map()) {
     ...at,
     position: [pos[0], pos[1]],
     fontName: t.fontName,
+    style: t.textStyle ?? 0,
     height: t.height,
     capHeight: /TextDefinition$/.test(t.definition?.type ?? ""),
     spacing: t.definition?.characterSpacing ?? 0,
@@ -153,6 +155,7 @@ function pathText(t, at, paths) {
   return {
     ...at,
     fontName: t.fontName,
+    style: t.textStyle ?? 0,
     height: t.height,
     capHeight: true,
     path: {
@@ -215,9 +218,14 @@ export function findText(item, sketchTexts) {
   return null;
 }
 
+// Fusion's text style flags (adsk.fusion.TextStyles).
+const BOLD = 1;
+const ITALIC = 2;
+
 // The PurpleCAD font for a Fusion font name: a bundled one of that name, else
-// the installed family, loaded.  Null when neither exists.
-async function fontFor(name) {
+// the installed family, loaded, in the cut Fusion sets it in.  Null when
+// neither exists.  A family without that cut gives its regular one.
+async function fontFor(name, style) {
   const bundled = TEXT_FONTS.find(
     (f) => f.label.toLowerCase() === name.toLowerCase(),
   );
@@ -225,9 +233,13 @@ async function fontFor(name) {
   const installed = (await enumerateSystemFonts()).find(
     (f) => f.label.toLowerCase() === name.toLowerCase(),
   );
-  return installed && (await ensureFontLoaded(installed.id))
-    ? installed.id
-    : null;
+  if (!installed) return null;
+  const cut =
+    style & (BOLD | ITALIC)
+      ? systemFontCut(installed.id, !!(style & BOLD), !!(style & ITALIC))
+      : null;
+  if (cut && (await ensureFontLoaded(cut))) return cut;
+  return (await ensureFontLoaded(installed.id)) ? installed.id : null;
 }
 
 // Add a sketch step's texts to its shapes before the sketch is made: for each,
@@ -247,7 +259,7 @@ export async function placeTexts(step, notes) {
       left(t.reason);
       continue;
     }
-    const font = await fontFor(t.fontName);
+    const font = await fontFor(t.fontName, t.style);
     if (!font) {
       left(`the font ${t.fontName} isn't installed here`);
       continue;
