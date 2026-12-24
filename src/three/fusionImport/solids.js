@@ -122,7 +122,7 @@ const boxGap = (a, min, max) =>
 // a body is the solid whose box is its own, told from one of the same box (a
 // screw in a sleeve) by its volume.  The volume alone can't say: Fusion's was
 // up to 0.61% from the exact one on solids whose boxes agreed to a micron.
-export function matchSolids(step, solids) {
+function matchSolids(step, solids) {
   const toComponent = new THREE.Matrix4().fromArray(step.place).invert();
   const v = new THREE.Vector3();
   const boxes = new Map();
@@ -141,19 +141,41 @@ export function matchSolids(step, solids) {
     }
     return boxes.get(s);
   };
+  const sizeOf = (b) => Math.hypot(...b.max.map((m, k) => m - b.min[k]));
+  const missOf = (b, volume, box) => {
+    const off = Math.abs(volume / 1000 / b.volume - 1);
+    const gap = boxGap(box, b.min, b.max) / sizeOf(b);
+    return off < 0.02 && gap < 0.05 ? gap + off : Infinity;
+  };
   const free = new Set(solids);
-  return step.bodies.map((b) => {
-    const size = Math.hypot(...b.max.map((m, k) => m - b.min[k]));
+  const found = step.bodies.map((b) => {
     let best = null;
     for (const s of free) {
-      const off = Math.abs(s.volume / 1000 / b.volume - 1);
-      const gap = boxGap(boxOf(s), b.min, b.max) / size;
-      if (off < 0.02 && gap < 0.05 && gap + off < (best?.miss ?? Infinity))
-        best = { s, miss: gap + off };
+      const miss = missOf(b, s.volume, boxOf(s));
+      if (miss < (best?.miss ?? Infinity)) best = { s, miss };
     }
     if (best) free.delete(best.s);
     return best?.s ?? null;
   });
+  // A body in several lumps is one body in Fusion and that many solids in the
+  // file: every solid left over inside its box, if together they are its size.
+  const lumps = step.bodies.map((b, i) => {
+    if (found[i]) return null;
+    const within = new THREE.Box3(
+      new THREE.Vector3(...b.min),
+      new THREE.Vector3(...b.max),
+    ).expandByScalar(1e-3 * sizeOf(b));
+    const own = [...free].filter(
+      (s) => !s.joined && within.containsBox(boxOf(s)),
+    );
+    if (own.length < 2) return null;
+    const box = own.reduce((all, s) => all.union(boxOf(s)), new THREE.Box3());
+    const volume = own.reduce((sum, s) => sum + s.volume, 0);
+    if (missOf(b, volume, box) === Infinity) return null;
+    for (const s of own) free.delete(s);
+    return own;
+  });
+  return { found, lumps };
 }
 
 // Takes away the bodies here that the step's own take the place of, leaving
@@ -207,6 +229,13 @@ export async function removeBody(step, bodies, notes) {
   bodies.delete(step.bodyName);
 }
 
+const solidsOf = (bytes, groups) =>
+  importStepSolids({
+    stepText: new TextDecoder().decode(bytes),
+    printPrecision: activePrecision(useStore.getState()),
+    groups,
+  });
+
 // The step's solids, one for each of its bodies (null for one the file
 // lacks).  `files` are those chosen with the dump, by name, and `read` keeps
 // each file's solids for the design's other components.
@@ -217,15 +246,19 @@ export async function findSolids(step, { files, read }) {
       throw new Error(
         `${step.name}: its bodies are in ${step.file}, which wasn't given with the dump; choose it with the dump to bring them across`,
       );
-    read.set(
-      step.file,
-      await importStepSolids({
-        stepText: new TextDecoder().decode(bytes),
-        printPrecision: activePrecision(useStore.getState()),
-      }),
-    );
+    read.set(step.file, await solidsOf(bytes));
   }
-  return matchSolids(step, read.get(step.file));
+  const solids = read.get(step.file);
+  const { found, lumps } = matchSolids(step, solids);
+  const groups = lumps
+    .filter(Boolean)
+    .map((own) => own.map((s) => solids.indexOf(s)));
+  if (!groups.length) return found;
+  const joined = await solidsOf(files.get(step.file), groups);
+  // Kept with the file's own, for the next to look for the same body.
+  for (const s of joined) s.joined = true;
+  read.set(step.file, [...solids, ...joined]);
+  return found.map((s, i) => s ?? (lumps[i] ? joined.shift() : null));
 }
 
 // Builds a "solids" step.

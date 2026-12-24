@@ -651,6 +651,11 @@ class BatchProbe(unittest.TestCase):
                     minPoint=Vec(0, 0, 0), maxPoint=Vec(volume, 1, 1)
                 )
 
+            # Another occurrence isolated hides this body whatever is lit.
+            @property
+            def isVisible(self):
+                return self.isLightBulbOn and not other.isIsolated
+
         class Component:
             def __init__(self, name, before, after):
                 self.name, self.before, self.after = name, before, after
@@ -679,13 +684,15 @@ class BatchProbe(unittest.TestCase):
 
         def execute(options):
             # A hidden body has to be shown for Fusion to write it.
-            shown = grown.isLightBulbOn, lid.isBodiesFolderLightBulbOn, placed.isLightBulbOn
+            shown = grown.isVisible, lid.isBodiesFolderLightBulbOn, placed.isLightBulbOn
             exported.append((*options, marker[-1], *shown))
             return True
 
         # Hidden by the folder and the occurrence as well as its own bulb.
         lid.isBodiesFolderLightBulbOn = False
-        placed = types.SimpleNamespace(isLightBulbOn=False)
+        placed = types.SimpleNamespace(isLightBulbOn=False, isIsolated=False)
+        other = types.SimpleNamespace(isLightBulbOn=True, isIsolated=True)
+        root.allOccurrences = Coll([placed, other])
         root.allOccurrencesByComponent = lambda c: Coll([placed] if c is lid else [])
         design = types.SimpleNamespace(
             allComponents=Coll([root, lid, away]),
@@ -703,12 +710,16 @@ class BatchProbe(unittest.TestCase):
         self.assertIn("solids", entry, entry)
         [f] = entry["solids"]["files"]
         self.assertEqual((f["component"], f["file"]), ("Lid", "design-probe-solids-1.step"))
-        self.assertEqual([(b["name"], b["volume"], b["shown"]) for b in f["bodies"]], [("Lid", 3, False)])
+        self.assertEqual(
+            [(b["name"], b["volume"], b["shown"], b["visible"]) for b in f["bodies"]],
+            [("Lid", 3, False, True)],
+        )
         # The body only moved to another component is neither new nor gone.
         self.assertEqual([b["name"] for b in entry["solids"]["gone"]], ["Used"])
         self.assertEqual(exported, [("design-probe-solids-1.step", "Lid", False, True, True, True)])
         left = grown.isLightBulbOn, lid.isBodiesFolderLightBulbOn, placed.isLightBulbOn
         self.assertEqual(left, (False, False, False), "left shown")
+        self.assertTrue(other.isIsolated, "left out of isolation")
 
     def test_the_bodies_of_a_step_the_import_rebuilds_are_not_exported(self):
         probe = batch.load_probe()
@@ -783,6 +794,38 @@ class BatchProbe(unittest.TestCase):
         self.assertEqual((data["userParameters"], data["allParameters"]), ([], []))
         self.assertNotIn("timeline", data)
         self.assertTrue(os.path.exists(path), "no dump written")
+
+    def test_a_design_with_no_timeline_is_exported_with_its_hidden_bodies_shown(self):
+        probe = batch.load_probe()
+        on = types.SimpleNamespace
+        body = on(isLightBulbOn=False)
+        part = on(isBodiesFolderLightBulbOn=False, bRepBodies=Coll([body]))
+        hidden = on(isLightBulbOn=False, isIsolated=False)
+        alone = on(isLightBulbOn=True, isIsolated=True)
+
+        def state():
+            return (
+                body.isLightBulbOn, part.isBodiesFolderLightBulbOn,
+                hidden.isLightBulbOn, alone.isIsolated,
+            )
+
+        seen = []
+
+        def execute(options):
+            seen.append(state())
+            return True
+
+        design = on(
+            allComponents=Coll([part]),
+            rootComponent=on(allOccurrences=Coll([hidden, alone])),
+            exportManager=on(createSTEPExportOptions=lambda *a: a, execute=execute),
+        )
+        was = state()
+        probe.export_step(design, "/x/OLED-probe.step", hidden_too=True)
+        # A parametric design's file is the design as it is shown.
+        probe.export_step(design, "/x/OLED-probe.step")
+        self.assertEqual(seen, [(True, True, True, False), was])
+        self.assertEqual(state(), was)
 
     def grouped_timeline(self, expanded):
         # Sketch1, then Group1 holding Sketch2 and Extrude1, then Extrude2.

@@ -10,6 +10,8 @@
 #include <GeomConvert_CurveToAnaCurve.hxx>
 #include <GeomAdaptor_Curve.hxx>
 #include <GeomLib_IsPlanarSurface.hxx>
+#include <Message_ProgressRange.hxx>
+#include <ShapeFix_Solid.hxx>
 
 namespace occ {
 
@@ -408,12 +410,26 @@ Val ImportSTEP(Js& js) {
 
 // shapeSolids(id) → an array of new shape ids, one per solid in the shape and
 // each where the shape places it.  A STEP assembly reads as one compound, and
-// a part placed twice is two solids of it.
+// a part placed twice is two solids of it.  A solid whose faces OCC can't quite
+// close on reading comes back as a bare shell; it is made a solid again, or its
+// body would be missing from the file as far as the caller can tell.
 Val ShapeSolids(Js& js) {
+  const TopoDS_Shape shape = FetchShape(js.int32(js[0]));
   std::vector<TopoDS_Shape> solids;
-  for (TopExp_Explorer ex(FetchShape(js.int32(js[0])), TopAbs_SOLID); ex.More();
-       ex.Next())
+  for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next())
     solids.push_back(ex.Current());
+  for (TopExp_Explorer ex(shape, TopAbs_SHELL, TopAbs_SOLID); ex.More();
+       ex.Next()) {
+    TopoDS_Solid solid =
+        ShapeFix_Solid().SolidFromShell(TopoDS::Shell(ex.Current()));
+    if (solid.IsNull()) continue;
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(solid, props);
+    // A single face, or a surface body lying flat, encloses nothing.
+    if (std::abs(props.Mass()) < 1e-9) continue;
+    if (props.Mass() < 0) solid.Reverse();
+    solids.push_back(solid);
+  }
   Val out = js.makeArray((uint32_t)solids.size());
   for (size_t i = 0; i < solids.size(); i++)
     js.setAt(out, (uint32_t)i, js.makeNumber(StoreShape(solids[i])));

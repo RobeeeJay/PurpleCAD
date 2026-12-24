@@ -122,6 +122,11 @@ exports: 10 of version 19's 100 files came out empty, 8 of them for a body
 whose own light bulb was on.  It writes the bodies of any other step listed
 in a "<dump>.wanted" beside the dump, for one the import knows but couldn't
 build, and the volume of each body a feature names just after it.
+
+Version 21 shows every body while it exports the finished design, when the
+design has no timeline: 22 bodies of two such samples weren't in their files.
+And when a step's body still can't be seen with version 20's lights on, it
+lights every occurrence and lifts any isolation.
 """
 import base64
 import hashlib
@@ -133,7 +138,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 20
+VERSION = 21
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -1017,6 +1022,32 @@ def solid_states(design):
     return out
 
 
+def turned(settings, changed):
+    """Set each (owner, property, value), noting in `changed` what each was."""
+    for owner, name, value in settings:
+        try:
+            was = getattr(owner, name)
+            if was != value:
+                setattr(owner, name, value)
+                changed.append((owner, name, was))
+        except Exception:
+            pass
+
+
+def turned_back(changed):
+    for owner, name, was in reversed(changed):
+        setattr(owner, name, was)
+
+
+def every_occurrence_seen(design):
+    """What shows every occurrence.  Isolating one hides everything else,
+    whatever its light bulb says."""
+    placed = list(each(design.rootComponent.allOccurrences))
+    return [(o, "isIsolated", False) for o in placed] + [
+        (o, "isLightBulbOn", True) for o in placed
+    ]
+
+
 def export_solids(design, component, bodies, written):
     """The component's STEP file as the timeline stands, `bodies` shown;
     `written` is what the dump says of each, and is told which could be seen."""
@@ -1024,30 +1055,27 @@ def export_solids(design, component, bodies, written):
     path = "{}-solids-{}.step".format(MESH_FILES["stem"], files)
     # Fusion leaves out a body that can't be seen, whichever light bulb hides
     # it: its own, its Bodies folder's or an occurrence's of its component.
-    bulbs = [(b, "isLightBulbOn") for b in bodies]
-    bulbs.append((component, "isBodiesFolderLightBulbOn"))
+    lights = [(b, "isLightBulbOn", True) for b in bodies]
+    lights.append((component, "isBodiesFolderLightBulbOn", True))
     try:
         placed = design.rootComponent.allOccurrencesByComponent(component)
-        bulbs += [(o, "isLightBulbOn") for o in each(placed)]
+        lights += [(o, "isLightBulbOn", True) for o in each(placed)]
     except Exception:
         pass
-    lit = []
+    changed = []
     try:
-        for owner, bulb in bulbs:
-            try:
-                if not getattr(owner, bulb):
-                    setattr(owner, bulb, True)
-                    lit.append((owner, bulb))
-            except Exception:
-                pass
+        turned(lights, changed)
+        # Something further off hides it: an occurrence around its
+        # component's, or another one isolated.
+        if not all(b.isVisible for b in bodies):
+            turned(every_occurrence_seen(design), changed)
         for b, w in zip(bodies, written):
             attempt(w, "visible", lambda: b.isVisible)
         em = design.exportManager
         if not em.execute(em.createSTEPExportOptions(path, component)):
             raise RuntimeError("STEP export returned false")
     finally:
-        for owner, bulb in reversed(lit):
-            setattr(owner, bulb, False)
+        turned_back(changed)
     return os.path.basename(path)
 
 
@@ -1196,11 +1224,25 @@ def occurrences(design):
     return out
 
 
-def export_step(design, path):
-    em = design.exportManager
-    opts = em.createSTEPExportOptions(path, design.rootComponent)
-    if not em.execute(opts):
-        raise RuntimeError("STEP export returned false")
+def export_step(design, path, hidden_too=False):
+    """The finished design's STEP file.  Fusion leaves out what is hidden,
+    unless `hidden_too` shows it all for as long as the export takes."""
+    changed = []
+    try:
+        if hidden_too:
+            for c in each(design.allComponents):
+                turned(
+                    [(c, "isBodiesFolderLightBulbOn", True)]
+                    + [(b, "isLightBulbOn", True) for b in each(c.bRepBodies)],
+                    changed,
+                )
+            turned(every_occurrence_seen(design), changed)
+        em = design.exportManager
+        opts = em.createSTEPExportOptions(path, design.rootComponent)
+        if not em.execute(opts):
+            raise RuntimeError("STEP export returned false")
+    finally:
+        turned_back(changed)
     return os.path.basename(path)
 
 
@@ -1246,7 +1288,11 @@ def probe(app, document, design, json_path):
     finally:
         MESH_FILES["stem"] = None
     step_path = os.path.splitext(json_path)[0] + ".step"
-    attempt(data, "step", lambda: export_step(design, step_path))
+    # With no timeline the file is all the import has to build from.
+    attempt(
+        data, "step",
+        lambda: export_step(design, step_path, hidden_too=not parametric),
+    )
 
     with open(json_path, "w") as f:
         json.dump(data, f, indent=1, default=repr)

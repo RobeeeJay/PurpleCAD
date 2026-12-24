@@ -3074,14 +3074,25 @@ async function importStep({ stepText, printPrecision }) {
 // Every solid of a STEP file on its own, where the file places it, as
 // importStep gives a whole file: its mesh (raw file mm), its exact shape and
 // its volume in mm3.  The Fusion import finds each body among them by its size
-// and place, since Fusion doesn't always give a solid its body's name.
-async function importStepSolids({ stepText, printPrecision }) {
+// and place, since Fusion doesn't always give a solid its body's name.  With
+// `groups`, lists of those solids by their place in the answer, it gives each
+// list as one shape instead: a Fusion body in several lumps is several solids.
+async function importStepSolids({ stepText, printPrecision, groups }) {
   const id = occ.importSTEP(stepText);
   if (!id) throw new Error("STEP import produced no shape.");
   const solids = occ.shapeSolids(id);
   occ.releaseShape(id);
   try {
-    return solids.map((solid) => {
+    const shapes = groups
+      ? groups.map((group) => {
+          const lumps = group.map((k) => solids[k]);
+          if (lumps.length < 2) return lumps[0];
+          const all = occ.booleanOp(lumps, "union");
+          solids.push(all);
+          return all;
+        })
+      : solids;
+    return shapes.map((solid) => {
       const tess = occ.tessellate(solid, printPrecision ?? 0.5);
       if (!tess) throw new Error("A solid in the STEP file drew as nothing.");
       return {

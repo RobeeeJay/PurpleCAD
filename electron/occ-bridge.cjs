@@ -1984,13 +1984,22 @@ function importStep({ stepText, printPrecision }) {
 }
 
 // Every solid of a STEP file on its own (mirrors occOps.js#importStepSolids).
-function importStepSolids({ stepText, printPrecision }) {
+function importStepSolids({ stepText, printPrecision, groups }) {
   const id = occ.importSTEP(stepText);
   if (!id) throw new Error("STEP import produced no shape.");
   const solids = occ.shapeSolids(id);
   occ.releaseShape(id);
   try {
-    return solids.map((solid) => {
+    const shapes = groups
+      ? groups.map((group) => {
+          const lumps = group.map((k) => solids[k]);
+          if (lumps.length < 2) return lumps[0];
+          const all = occ.booleanOp(lumps, "union");
+          solids.push(all);
+          return all;
+        })
+      : solids;
+    return shapes.map((solid) => {
       const tess = occ.tessellate(solid, printPrecision ?? 0.5);
       if (!tess) throw new Error("A solid in the STEP file drew as nothing.");
       return {

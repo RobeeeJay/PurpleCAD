@@ -1663,6 +1663,38 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     };
     expect(a.map((s) => +midX(s).toFixed(4))).toEqual([0, 50]);
     expect(b).toEqual(a);
+    // The two asked for together are one shape, as a Fusion body of two lumps.
+    const both = { ...args, groups: [[0, 1]] };
+    const [one, ...rest] = await ops.importStepSolids(both);
+    expect(rest).toEqual([]);
+    expect(one.volume / 1000).toBeCloseTo(24, 6);
+    expect(await bridge.importStepSolids(both)).toEqual([one]);
+  }, 30000);
+
+  // Fusion wrote an embossed cylinder whose 85 faces OCC read as a bare shell,
+  // and its body was reported missing from the file.
+  it("importStepSolids gives a solid OCC reads as a bare shell", async () => {
+    const box = cube(16);
+    const stepText = await ops.exportSTEP({
+      items: [box],
+      allItems: [box],
+      precision: 0.1,
+    });
+    const [shell, list] = /CLOSED_SHELL\('',\(([^)]*)\)\)/.exec(stepText);
+    const faces = list.split(",");
+    for (const f of faces) {
+      const args = {
+        stepText: stepText.replace(
+          shell,
+          `CLOSED_SHELL('',(${faces.filter((x) => x !== f).join(",")}))`,
+        ),
+        printPrecision: 0.1,
+      };
+      const a = await ops.importStepSolids(args);
+      expect(a, `without ${f}`).toHaveLength(1);
+      expect(await bridge.importStepSolids(args)).toEqual(a);
+      expect(a[0].volume).toBeGreaterThan(0);
+    }
   }, 30000);
 
   it("releaseShape frees a retained id and tolerates an unknown one", async () => {

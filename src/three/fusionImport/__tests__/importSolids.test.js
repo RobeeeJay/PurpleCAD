@@ -135,6 +135,30 @@ describe("Fusion bodies with no timeline", () => {
   }, 30000);
 
   // What every later step builds on; the triangles drawn hold 6.2, not 2 pi.
+  it("come in as one when Fusion's is in several lumps", async () => {
+    state().newDocument();
+    const { probe, files } = await design();
+    // The two Pegs as one body: two solids in the file.
+    const [base, a, b] = probe.bodies;
+    probe.bodies = [
+      base,
+      { ...a, min: a.min, max: [1, 2, 11], volume: a.volume + b.volume },
+    ];
+    const { notes } = await executeFusionPlan(planFromProbe(probe), {
+      meshFiles: files,
+    });
+    expect(
+      solids().map((i) => [i.name, drawnBounds(i)]),
+      notes.join("\n"),
+    ).toEqual([
+      ["Base", [-1, -1, -1, 1, 1, 1]],
+      ["Body1", [3, 0, -1, 7, 12, 1]],
+    ]);
+    const { items } = state();
+    const id = buildItemShapeLocal(solids()[1], items, 0.1);
+    expect(occ.shapeVolume(id, 1e-6)).toBeCloseTo(40, 6);
+  }, 30000);
+
   it("are the exact shape to a later step", async () => {
     state().newDocument();
     const { probe, files } = await design();
