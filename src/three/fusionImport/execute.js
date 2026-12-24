@@ -36,6 +36,7 @@ import { addLoft, addRevolve, addSweep, lumpNames } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
 import { addSolids, removeBody } from "./solids.js";
 import { canBring, stepCheck } from "./check.js";
+import { nameNewBodies } from "./newBodyNames.js";
 import { taperBody } from "./taper.js";
 import { moveBody, pasteBodies, placeComponents } from "./components.js";
 import { commitBoolean } from "../booleanCommit.js";
@@ -45,10 +46,6 @@ import {
   regionArea,
   regionGroups,
 } from "./regionMatch.js";
-
-// Fusion's areas and volumes are exact, so a body unchanged since its
-// extrude agrees with its prism far inside this.
-const VOLUME_MATCH = 1e-4;
 
 // How long a step may take when the dump has Fusion's own bodies for it: a
 // combine with a tool of ten thousand faces runs for longer than anyone waits.
@@ -92,47 +89,6 @@ function prismCentre(def) {
   return new THREE.Vector3(c.x, c.y, (def.startOffset ?? 0) + depth / 2)
     .applyEuler(new THREE.Euler(r.x, r.y, r.z))
     .add(new THREE.Vector3(at.x, at.y, at.z));
-}
-
-// Which of Fusion's new bodies each of ours is, given each one's volume and
-// middle.  Fusion doesn't say.  A body no later step changes still has that
-// volume, so that names it first; the rest take the nearest of Fusion's
-// finished bodies.  Nearest alone swapped the medal's spindle and ring: both
-// prisms are centred where the finished ring is, and the spindle grows
-// taller later.  When several have that volume the body takes the nearest
-// of them: the first in Fusion's order took it, and a drum stick holder's
-// two equal sticks swapped.
-function nameNewBodies(bodyNames, made, finished) {
-  const names = new Array(made.length);
-  const free = new Set(bodyNames);
-  const centre = (n) =>
-    new THREE.Vector3(...(finished.centres[n] ?? [0, 0, 0]));
-  const byVolume = new Map();
-  made.forEach(({ volume: v }, i) => {
-    const same = bodyNames.filter(
-      (n) => Math.abs(finished.volumes[n] - v) <= VOLUME_MATCH * v,
-    );
-    if (same.length === 1)
-      byVolume.set(same[0], [...(byVolume.get(same[0]) ?? []), i]);
-  });
-  for (const [n, which] of byVolume) {
-    const [i] = which.sort(
-      (a, b) =>
-        made[a].centre.distanceTo(centre(n)) -
-        made[b].centre.distanceTo(centre(n)),
-    );
-    names[i] = n;
-    free.delete(n);
-  }
-  made.forEach(({ centre: at }, i) => {
-    if (names[i]) return;
-    const [near] = [...free].sort(
-      (a, b) => at.distanceTo(centre(a)) - at.distanceTo(centre(b)),
-    );
-    names[i] = near;
-    free.delete(near);
-  });
-  return names;
 }
 
 // A face extrude's profiles, as the Extrude tool takes a clicked face's:
@@ -669,6 +625,7 @@ export async function executeFusionPlan(
             centres: plan.bodyCentres ?? {},
             volumes: plan.bodyVolumes ?? {},
             names: plan.names,
+            measured: plan.measured?.get(entry),
           },
           notes,
           tainted,
