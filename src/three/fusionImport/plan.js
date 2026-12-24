@@ -8,6 +8,7 @@
 // design's world IS the scene frame (Y up); a Z-up one is the user frame,
 // internal (x, z, -y).
 
+import { entriesPastMarker } from "./marker.js";
 import { textBoxLines } from "./texts.js";
 import { patternStep, rectangularPatternSteps } from "./patterns.js";
 import { builtFrames, componentFrames, planComponents } from "./components.js";
@@ -303,6 +304,13 @@ export function planFromProbe(probe, { up } = {}) {
   // Every step below knows a body, sketch or feature by its name.
   const unique = uniqueNames(probe);
   probe = unique.probe;
+  const past = entriesPastMarker(probe);
+  if (past.length) {
+    probe = { ...probe, timeline: probe.timeline.slice(0, -past.length) };
+    report.push(
+      `${past.map((e) => e.name).join(", ")}: left out, because the design was saved with Fusion's timeline marker before ${past.length > 1 ? "them" : "it"}`,
+    );
+  }
 
   // Fusion makes a model parameter for every dimension and feature, named
   // like d36, and an expression can name one: four of the EMC probes' offsets
