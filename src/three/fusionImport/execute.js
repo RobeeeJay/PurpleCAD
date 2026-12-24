@@ -47,6 +47,9 @@ import {
   regionGroups,
 } from "./regionMatch.js";
 
+// How far a face's sampled outline may be from Fusion's area for it.
+const FACE_AREA_MATCH = 0.02;
+
 // How long a step may take when the dump has Fusion's own bodies for it: a
 // combine with a tool of ten thousand faces runs for longer than anyone waits.
 const STEP_SECONDS = 120;
@@ -93,8 +96,11 @@ function prismCentre(def) {
 
 // A face extrude's profiles, as the Extrude tool takes a clicked face's:
 // each face's own outline, read off the body that has it where Fusion has it
-// (onFace), the bodies it works on tried first.  A body whose building
-// failed is not searched: its faces may not be where Fusion's are.
+// (onFace), the bodies it works on tried first.  Two bodies can have a face
+// there, one against the other, so it is the first of Fusion's area, or the
+// nearest to it: a holder's new body was extruded from the smaller body beside
+// the one Fusion took.  A body whose building failed is not searched: its
+// faces may not be where Fusion's are.
 async function faceProfiles(step, bodies, tainted) {
   const names = [...step.targets, ...bodies.keys()].filter(
     (n) => !tainted.has(`body:${n}`),
@@ -106,6 +112,7 @@ async function faceProfiles(step, bodies, tainted) {
   const profiles = [];
   for (const [k, face] of step.faces.entries()) {
     let profile = null;
+    let off = Infinity;
     for (const id of ids) {
       const items = useStore.getState().items;
       const item = items.find((i) => i.id === id);
@@ -116,13 +123,20 @@ async function faceProfiles(step, bodies, tainted) {
         printPrecision,
       );
       const [pick] = localSelection(source, { edges: [], faces: [face] }).faces;
-      profile = await readFaceProfile(
+      const found = await readFaceProfile(
         source,
         items,
         { ...pick, onFace: true },
         printPrecision,
       ).catch(() => null);
-      if (profile) break;
+      if (!found) continue;
+      const area = regionArea({
+        polygon: found.polygon2D,
+        holes: found.holes ?? [],
+      });
+      const miss = face.area ? Math.abs(area - face.area) / face.area : 0;
+      if (miss < off) [profile, off] = [found, miss];
+      if (off <= FACE_AREA_MATCH) break;
     }
     if (!profile)
       throw new Error(

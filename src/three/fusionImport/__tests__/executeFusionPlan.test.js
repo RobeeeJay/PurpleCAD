@@ -833,6 +833,62 @@ describe("executeFusionPlan", () => {
     expect(offset?.instruction.patches.regenerator.offset).toBe(true);
   }, 60000);
 
+  // Two bodies can have a flat face where Fusion's is.  The tab stands against
+  // the plate's front, their tops level, and the point is on the line between
+  // them: only the area says it is the tab's 2 x 0.3 cm that was extruded.
+  it("extrudes the face of Fusion's area where two bodies have one there", async () => {
+    useStore.getState().newDocument();
+    const probe = plateProbe(
+      [
+        line("0,0", "2,0"),
+        line("2,0", "2,1"),
+        line("2,1", "0,1"),
+        line("0,1", "0,0"),
+      ],
+      2,
+      [1, 0.5, 0],
+    );
+    const pull = (name, made, face, value) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation: 3,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne: {
+          type: "adsk::fusion::DistanceExtentDefinition",
+          distance: { expression: `${value * 10} mm`, value },
+        },
+        taperAngleOne: { value: 0 },
+        startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: made }] },
+        participantBodies: [],
+        profile: {
+          items: [
+            { type: "adsk::fusion::BRepFace", surface: "Plane", ...face },
+          ],
+        },
+      },
+    });
+    const front = { area: 1, point: [1, 0, 0.25], normal: [0, -1, 0] };
+    const top = { area: 0.6, point: [1, 0, 0.5], normal: [0, 0, 1] };
+    probe.timeline.push(
+      pull("Extrude2", "Tab", front, 0.3),
+      pull("Extrude3", "Cap", top, 0.2),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const items = useStore.getState().items;
+    const cap = items.find((i) => i.name === "Cap");
+    const volume = Math.abs(
+      occAddon.shapeVolume(
+        buildItemShapeLocal(cap, items, activePrecision()),
+        1e-6,
+      ),
+    );
+    expect(volume, `Cap ${volume} cm3, 2 x 0.3 x 0.2`).toBeCloseTo(0.12, 6);
+  }, 60000);
+
   // Fusion extrudes a body's face picked with sketch profiles the profiles'
   // way.  The plate's bottom, in the sketch's plane but facing down, goes 2
   // mm down with the boss profile beside it: 2 x 1 x 0.5 cm, plus 2 x 1 x

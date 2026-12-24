@@ -461,7 +461,7 @@ function faceExtrudeStep(entry, f, faces, op, bodies, toScene, report) {
     targets,
     // Areas in cm2, as a sketch profile's, for naming new bodies.
     profiles: faces.map((x) => ({ area: x.area })),
-    faces: faces.map((x) => facePick(x, toScene)),
+    faces: faces.map((x) => ({ ...facePick(x, toScene), area: x.area })),
     texts: [],
     depth: depth.formula,
     startOffset: start.value,
@@ -621,7 +621,10 @@ export function extrudeStep(
     // profiles' plane) along its outward normal: `sign` -1 runs against it.
     ...(faceItems.length
       ? {
-          faces: faceItems.map((x) => facePick(x, toScene)),
+          faces: faceItems.map((x) => ({
+            ...facePick(x, toScene),
+            area: x.area,
+          })),
           faceSides: faceSides.map(({ sign, level: l }) => ({
             sign,
             // `|| 0`: a face level with the start would otherwise be -0.
