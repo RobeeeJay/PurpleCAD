@@ -10,6 +10,11 @@
 #include <GeomConvert_CurveToAnaCurve.hxx>
 #include <GeomAdaptor_Curve.hxx>
 #include <GeomLib_IsPlanarSurface.hxx>
+#include <Message_ProgressRange.hxx>
+#include <BRepGProp_Domain.hxx>
+#include <BRepGProp_Face.hxx>
+#include <BRepGProp_Vinert.hxx>
+#include <ShapeFix_Solid.hxx>
 
 namespace occ {
 
@@ -289,6 +294,9 @@ Val ReleaseShape(Js& js) {
   return js.makeUndefined();
 }
 
+// How often a remembered result was handed back, for tests.
+Val RememberedHitCount(Js& js) { return js.makeNumber(RememberedHits()); }
+
 Val ClearAll(Js& js) {
   ClearStore();
   return js.makeUndefined();
@@ -296,6 +304,39 @@ Val ClearAll(Js& js) {
 
 Val ShapeCount(Js& js) {
   return js.makeNumber(static_cast<double>(StoreSize()));
+}
+
+// BRepGProp's adaptive volume, face by face so it can be stopped.  It takes
+// each face to `eps` of what that face adds, and one adding next to nothing is
+// refined for minutes, as a textured lamp shade's was, deaf to a cancel.
+// Sharing the error over the whole body instead was tried, and moved other
+// bodies' volumes by up to 3e-4, so the numbers are OCC's own.
+static double AdaptiveVolume(const TopoDS_Shape& shape, double eps) {
+  // Measured from the middle of the vertices, as BRepGProp does.
+  gp_XYZ sum(0, 0, 0);
+  int vertices = 0;
+  for (TopExp_Explorer ex(shape, TopAbs_VERTEX); ex.More(); ex.Next()) {
+    sum += BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())).XYZ();
+    vertices++;
+  }
+  const gp_Pnt from(vertices ? sum / vertices : sum);
+  BRepGProp_Vinert measure;
+  measure.SetLocation(from);
+  BRepGProp_Face on;
+  BRepGProp_Domain within;
+  double volume = 0;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    if (CancelRequested()) throw std::runtime_error("cancelled");
+    const TopoDS_Face& face = TopoDS::Face(ex.Current());
+    if (face.Orientation() != TopAbs_FORWARD &&
+        face.Orientation() != TopAbs_REVERSED)
+      continue;
+    on.Load(face);
+    if (face.NbChildren() > 0) within.Init(face);
+    measure.Perform(on, within, eps);
+    volume += measure.Mass();
+  }
+  return volume;
 }
 
 // shapeVolume(id) → the signed volume of a stored shape.  An op checks a
@@ -308,9 +349,8 @@ Val ShapeVolume(Js& js) {
   // loft it read 17.26 mm3 removed where a fine mesh said 16.71; `eps` asks
   // for the adaptive one, to that relative precision.
   if (eps > 0)
-    BRepGProp::VolumeProperties(FetchShape(js.int32(js[0])), props, eps);
-  else
-    BRepGProp::VolumeProperties(FetchShape(js.int32(js[0])), props);
+    return js.makeNumber(AdaptiveVolume(FetchShape(js.int32(js[0])), eps));
+  BRepGProp::VolumeProperties(FetchShape(js.int32(js[0])), props);
   return js.makeNumber(props.Mass());
 }
 
@@ -338,6 +378,11 @@ Val SetCancelBuffer(Js& js) {
     throw std::runtime_error("setCancelBuffer: an Int32Array was expected");
   SetCancelFlag(static_cast<volatile int32_t*>(arr.data));
   return js.makeUndefined();
+}
+
+// timeLimit(seconds) → 1 if the limit before this one was passed, else 0
+Val TimeLimit(Js& js) {
+  return js.makeNumber(SetTimeLimit(js.num(js[0], 0)) ? 1 : 0);
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -404,6 +449,47 @@ Val ImportSTEP(Js& js) {
   TopoDS_Shape shape = reader.OneShape();
   if (shape.IsNull()) throw std::runtime_error("STEP file produced no shape");
   return js.makeNumber(StoreShape(shape));
+}
+
+// shapeSolids(id) → an array of new shape ids, one per solid in the shape and
+// each where the shape places it.  A STEP assembly reads as one compound, and
+// a part placed twice is two solids of it.  A solid whose faces OCC can't quite
+// close on reading comes back as a bare shell; it is made a solid again, or its
+// body would be missing from the file as far as the caller can tell.
+Val ShapeSolids(Js& js) {
+  const TopoDS_Shape shape = FetchShape(js.int32(js[0]));
+  std::vector<TopoDS_Shape> solids;
+  for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next())
+    solids.push_back(ex.Current());
+  for (TopExp_Explorer ex(shape, TopAbs_SHELL, TopAbs_SOLID); ex.More();
+       ex.Next()) {
+    TopoDS_Solid solid =
+        ShapeFix_Solid().SolidFromShell(TopoDS::Shell(ex.Current()));
+    if (solid.IsNull()) continue;
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(solid, props);
+    // A single face, or a surface body lying flat, encloses nothing.
+    if (std::abs(props.Mass()) < 1e-9) continue;
+    if (props.Mass() < 0) solid.Reverse();
+    solids.push_back(solid);
+  }
+  Val out = js.makeArray((uint32_t)solids.size());
+  for (size_t i = 0; i < solids.size(); i++)
+    js.setAt(out, (uint32_t)i, js.makeNumber(StoreShape(solids[i])));
+  return out;
+}
+
+// makeCompound(ids) → one shape holding all of them as they are.  For solids
+// known to be apart: a union of the Jeff Cup's 25 lumps, 8,688 faces between
+// them, ran out of memory looking for where they meet.
+Val MakeCompound(Js& js) {
+  Val ids = js[0];
+  BRep_Builder builder;
+  TopoDS_Compound all;
+  builder.MakeCompound(all);
+  for (uint32_t i = 0; i < js.length(ids); i++)
+    builder.Add(all, FetchShape(js.int32(js.at(ids, i))));
+  return js.makeNumber(StoreShape(all));
 }
 
 // makeSolidFromMesh(positions: Float64Array, indices: Uint32Array|null) → shapeId
@@ -869,6 +955,8 @@ const std::vector<occjs::Op>& occjs::Ops() {
       // Export / import and mesh tools
       {"exportSTEP", Guarded<ExportSTEP>},
       {"importSTEP", Guarded<ImportSTEP>},
+      {"shapeSolids", Guarded<ShapeSolids>},
+      {"makeCompound", Guarded<MakeCompound>},
       {"makeSolidFromMesh", Guarded<MakeSolidFromMesh>},
       {"weldMesh", Guarded<WeldMesh>},
       {"simplifyMesh", Guarded<SimplifyMesh>},
@@ -883,7 +971,9 @@ const std::vector<occjs::Op>& occjs::Ops() {
       {"shapeFromBrep", Guarded<ShapeFromBrep>},
       {"clearAll", Guarded<ClearAll>},
       {"shapeCount", Guarded<ShapeCount>},
+      {"rememberedHits", Guarded<RememberedHitCount>},
       {"setCancelBuffer", Guarded<SetCancelBuffer>},
+      {"timeLimit", Guarded<TimeLimit>},
   };
   return ops;
 }

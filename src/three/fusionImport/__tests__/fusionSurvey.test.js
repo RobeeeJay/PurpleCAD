@@ -8,32 +8,54 @@ import { it, beforeAll } from "vitest";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { createRequire } from "module";
 import opentype from "opentype.js";
 import { setLocalFontSource } from "../../sketchText.js";
 import { ensureOcc } from "../../occ/init.js";
 import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
-import { buildItemShapeLocal } from "../../occOps.js";
-import { attachInputsAt } from "../../occClient.js";
+import { itemVolume } from "../../occClient.js";
 import { activePrecision } from "../../resolution.js";
 
 const dump = process.env.FUSION_DUMP;
 const out = process.env.FUSION_SURVEY_OUT;
-const occAddon = createRequire(import.meta.url)(
-  "../../../../native/occ-addon/build/Release/occ_addon.node",
-);
 
 beforeAll(async () => {
   if (dump) await ensureOcc();
 }, 60000);
 
+// A font collection (.ttc) as one font file per face, each with its tables
+// copied out, and a plain font file as itself.
+function faces(bytes) {
+  if (bytes.toString("latin1", 0, 4) !== "ttcf") return [bytes];
+  return Array.from({ length: bytes.readUInt32BE(8) }, (_, k) => {
+    const at = bytes.readUInt32BE(12 + 4 * k);
+    const count = bytes.readUInt16BE(at + 4);
+    const head = Buffer.from(bytes.subarray(at, at + 12 + 16 * count));
+    const parts = [head];
+    let end = head.length;
+    for (let t = 0; t < count; t++) {
+      const entry = 12 + 16 * t;
+      const [from, size] = [entry + 8, entry + 12].map((o) =>
+        head.readUInt32BE(o),
+      );
+      head.writeUInt32BE(end, entry + 8);
+      const padded = Buffer.alloc((size + 3) & ~3);
+      bytes.copy(padded, 0, from, from + size);
+      parts.push(padded);
+      end += padded.length;
+    }
+    return Buffer.concat(parts);
+  });
+}
+
 // The app finds installed fonts through the browser, which hands back each
-// font file; this lists the same files from the OS's font folders (macOS's;
-// elsewhere none are found and texts are left out as before).  A collection
-// (.ttc) is left out: the app's font loader can't read one either.  Read only
-// when a design has text, about 0.6 s for this Mac's 266 fonts.
+// face as a font file of its own, one from a collection included (measured in
+// Electron: Futura.ttc's Bold comes as 176,800 of its 465,140 bytes).  This
+// lists the same faces from the OS's font folders (macOS's; elsewhere none
+// are found and texts are left out as before).  Collections used to be left
+// out as unreadable, which they never were in the app: five designs lost
+// texts here that import there.  Read only when a design has text.
 setLocalFontSource(async () => {
   const dirs = [
     "/System/Library/Fonts",
@@ -43,28 +65,30 @@ setLocalFontSource(async () => {
   ];
   const fonts = [];
   for (const dir of dirs.filter((d) => fs.existsSync(d)))
-    for (const name of fs.readdirSync(dir)) {
-      if (!/\.(ttf|otf)$/i.test(name)) continue;
-      const bytes = fs.readFileSync(path.join(dir, name));
-      const buffer = bytes.buffer.slice(
-        bytes.byteOffset,
-        bytes.byteOffset + bytes.length,
-      );
-      try {
-        const font = opentype.parse(buffer, { lowMemory: true });
-        // getEnglishName misses a name kept only per platform (Kefa III's).
-        const name = (key) =>
-          ["windows", "macintosh", "unicode"]
-            .map((p) => font.names[p]?.[key]?.en)
-            .find(Boolean);
-        if (name("fontFamily"))
-          fonts.push({
-            family: name("fontFamily"),
-            style: name("fontSubfamily") ?? "",
-            blob: async () => new Blob([buffer]),
-          });
-      } catch {
-        // A font opentype.js can't read, which the app can't load either.
+    for (const file of fs.readdirSync(dir)) {
+      // Fusion can't set text in colour emoji, and its file is 190 MB.
+      if (!/\.(ttf|otf|ttc)$/i.test(file) || /emoji/i.test(file)) continue;
+      for (const face of faces(fs.readFileSync(path.join(dir, file)))) {
+        const buffer = face.buffer.slice(
+          face.byteOffset,
+          face.byteOffset + face.length,
+        );
+        try {
+          const font = opentype.parse(buffer, { lowMemory: true });
+          // getEnglishName misses a name kept only per platform (Kefa III's).
+          const name = (key) =>
+            ["windows", "macintosh", "unicode"]
+              .map((p) => font.names[p]?.[key]?.en)
+              .find(Boolean);
+          if (name("fontFamily"))
+            fonts.push({
+              family: name("fontFamily"),
+              style: name("fontSubfamily") ?? "",
+              blob: async () => new Blob([buffer]),
+            });
+        } catch {
+          // A font opentype.js can't read, which the app can't load either.
+        }
       }
     }
   return fonts;
@@ -121,12 +145,12 @@ it.skipIf(!dump)(
       // The mesh files the probe wrote beside the dump, as the app is handed
       // them when they're chosen with it.
       const meshFiles = new Map();
-      for (const st of plan.steps)
+      for (const st of [...plan.steps, ...[...plan.fallbacks.values()].flat()])
         if (st.file && !meshFiles.has(st.file)) {
           const at = path.join(path.dirname(fs.realpathSync(dump)), st.file);
           if (fs.existsSync(at)) meshFiles.set(st.file, fs.readFileSync(at));
         }
-      result = await executeFusionPlan(plan, { meshFiles });
+      result = await executeFusionPlan(plan, { meshFiles, patience: 240 });
     } catch (err) {
       result = {
         ok: false,
@@ -138,6 +162,12 @@ it.skipIf(!dump)(
     }
     record.ok = result.ok;
     record.failed = result.failed;
+    // By place in the timeline and Fusion's name, for scripts/fusion-wanted.mjs.
+    const raw = JSON.parse(fs.readFileSync(dump, "utf8")).timeline ?? [];
+    record.unbuilt = (result.unbuilt ?? []).map((index) => ({
+      index,
+      name: raw[index].name,
+    }));
     record.notes = result.notes.slice(plan.report.length);
     record.built = result.built.length;
     record.phase = "measure";
@@ -145,27 +175,22 @@ it.skipIf(!dump)(
     const items = useStore.getState().items;
     record.ours = [];
     for (const item of items) {
-      if (item.type === "sketch" || item.visible === false) continue;
-      if (!item.geometryData && !item.regenerator && item.type !== "extrude")
+      // Every body, a plain box or cylinder included: they have no mesh or
+      // recipe of their own, and were once counted as missing.
+      if (["sketch", "plane"].includes(item.type) || item.visible === false)
         continue;
       let volume = null;
       let error;
       try {
-        // As every op in the app sees it: a union or cut's inputs as they
-        // were when it was built.  Read from the items as they are now, a
-        // combine measured its kept tool's later steps too -- a tape
-        // dispenser's Lower moved when a fillet on its Upper did.
-        const { item: placed } = attachInputsAt({
-          item,
+        // Through the client, as every op in the app gets its bodies: with
+        // the inputs as they were when a union was built, and live profiles
+        // in all of them.  Built straight from the store's items, a tape
+        // dispenser imported exactly read as two bodies wrong.
+        volume = await itemVolume({
+          source: item,
           allItems: items,
           printPrecision: activePrecision(),
         });
-        volume = Math.abs(
-          occAddon.shapeVolume(
-            buildItemShapeLocal(placed, items, activePrecision()),
-            1e-6,
-          ),
-        );
       } catch (err) {
         error = err.message;
       }

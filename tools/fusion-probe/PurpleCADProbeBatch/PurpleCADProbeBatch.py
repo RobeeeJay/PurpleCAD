@@ -133,6 +133,15 @@ def plan(todo, out):
 LOG = "batch-probe.log"
 
 
+def wanted_since(json_path):
+    """Whether a list of steps to bring the bodies of is newer than the dump."""
+    wanted = os.path.splitext(json_path)[0] + ".wanted"
+    return (
+        os.path.exists(wanted)
+        and os.path.getmtime(wanted) > os.path.getmtime(json_path)
+    )
+
+
 def probed_version(json_path):
     """The probe version a dump says it was written by, 0 if it doesn't say.
 
@@ -189,11 +198,12 @@ def probe_all(app, probe, planned, out, progress, fingerprint):
             continue
         # A dump from an older probe is missing whatever the newer one
         # writes (version 7 added a timeline group's features), so it is
-        # probed again over the top.
+        # probed again over the top.  So is one the import has since found
+        # steps in that it couldn't build.
         older = None
         if os.path.exists(json_path):
             version = probed_version(json_path)
-            if version >= probe.VERSION:
+            if version >= probe.VERSION and not wanted_since(json_path):
                 done["skipped"].append(where)
                 continue
             older = version

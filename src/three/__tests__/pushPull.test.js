@@ -547,6 +547,31 @@ describe("an Offset Faces result is a solid later steps can build on", () => {
     expect(Math.abs(v - want), `volume ${v}, want ${want}`).toBeLessThan(1e-9);
   });
 
+  // It used to come back as an empty shape with an id, as if it had worked,
+  // and the body vanished.  OCC's offset can lose a body in the same way at a
+  // distance that fits (a scanned speaker's back, 320 cm3, became two faces
+  // turned inside out); no simple shape found does that, so this is the case
+  // that holds the check.
+  it("refuses a face pushed out through the far side of the body", () => {
+    const slab = addon.makeExtrude(
+      new Float64Array([-2, -2, 2, -2, 1.5, 2, -1.5, 2]),
+      [],
+      0,
+      0,
+      1,
+    );
+    const n = Math.hypot(4, 0.5);
+    const side = {
+      faces: [{ nx: 4 / n, ny: 0.5 / n, nz: 0, cx: 1.75, cy: 0, cz: 0.5 }],
+    };
+    expect(() => addon.pushPullFaces(slab, side, -5, true)).toThrow(
+      "Push/pull failed — try a smaller distance (nothing of the body would be left)",
+    );
+    // Nearly through still leaves what is left.
+    const left = addon.shapeVolume(addon.pushPullFaces(slab, side, -3.6, true));
+    expect(left).toBeGreaterThan(0.2);
+  });
+
   // A cut can leave a body in two lumps, which Fusion keeps as one body when
   // it names neither apart (a tape dispenser's sliver).  BRepOffset refuses
   // shells that aren't connected, so the lump holding the face is offset on

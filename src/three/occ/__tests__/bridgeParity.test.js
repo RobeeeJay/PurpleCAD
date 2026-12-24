@@ -375,6 +375,46 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     }
   }, 60000);
 
+  it("an item's volume, as it is drawn", async () => {
+    const oval = cube(5, {
+      type: "cylinder",
+      scale: { x: 2, y: 3, z: 1 },
+    });
+    const args = { source: oval, allItems: [oval], printPrecision: 0.1 };
+    const volume = await ops.itemVolume(args);
+    // Two across and two high before the stretch.
+    expect(volume).toBeCloseTo(2 * Math.PI * 6, 5);
+    expect(bridge.itemVolume(args)).toBe(volume);
+  });
+
+  // The limit is the kernel's, so each implementation reads and lifts it.
+  it("time limit, passed and lifted", async () => {
+    const box = cube(22);
+    const bore = cube(23, {
+      type: "cylinder",
+      scale: { x: 0.5, y: 2, z: 0.5 },
+    });
+    for (const run of [ops, bridge]) {
+      expect(await run.limitTime({ seconds: 0.001 })).toBe(false);
+      await new Promise((r) => setTimeout(r, 5));
+      const cut = {
+        selectedItems: [box, bore],
+        allItems: [box, bore],
+        operation: "difference",
+        printPrecision: 0.1,
+      };
+      const given = await Promise.resolve()
+        .then(() => run.performCsg(cut))
+        .catch(() => null);
+      expect(given?.geometryData?.positions?.length ?? 0).toBe(0);
+      expect(await run.limitTime({ seconds: 0 })).toBe(true);
+      expect(
+        (await run.performCsg(cut)).geometryData.positions.length,
+      ).toBeGreaterThan(0);
+      expect(await run.limitTime({ seconds: 0 })).toBe(false);
+    }
+  });
+
   // A stretched box, and a cylinder stretched alike across its section, are
   // built at their size; an oval cylinder is still stretched.  One
   // implementation doing the other's would mesh the plate differently.
@@ -1623,6 +1663,66 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     const a = await ops.importStep(JSON.parse(JSON.stringify(args)));
     const b = await bridge.importStep(JSON.parse(JSON.stringify(args)));
     expect(summarize(b)).toEqual(summarize(a));
+  }, 30000);
+
+  it("importStepSolids gives each solid of a STEP file, where the file has it", async () => {
+    // Two boxes in one file, the second moved: one solid each, in place.
+    const items = [
+      cube(16, { position: { x: 0, y: 1, z: 0 } }),
+      cube(17, {
+        position: { x: 5, y: 1, z: 0 },
+        scale: { x: 1, y: 2, z: 1 },
+      }),
+    ];
+    const stepText = await ops.exportSTEP({
+      items,
+      allItems: items,
+      precision: 0.1,
+    });
+    const args = { stepText, printPrecision: 0.1 };
+    const a = await ops.importStepSolids(JSON.parse(JSON.stringify(args)));
+    const b = await bridge.importStepSolids(JSON.parse(JSON.stringify(args)));
+    expect(a.map((s) => s.volume / 1000).map((v) => +v.toFixed(6))).toEqual([
+      8, 16,
+    ]);
+    const midX = (s) => {
+      const xs = s.positions.filter((_, i) => i % 3 === 0);
+      return (Math.min(...xs) + Math.max(...xs)) / 2;
+    };
+    expect(a.map((s) => +midX(s).toFixed(4))).toEqual([0, 50]);
+    expect(b).toEqual(a);
+    // The two asked for together are one shape, as a Fusion body of two lumps.
+    const both = { ...args, groups: [[0, 1]] };
+    const [one, ...rest] = await ops.importStepSolids(both);
+    expect(rest).toEqual([]);
+    expect(one.volume / 1000).toBeCloseTo(24, 6);
+    expect(await bridge.importStepSolids(both)).toEqual([one]);
+  }, 30000);
+
+  // Fusion wrote an embossed cylinder whose 85 faces OCC read as a bare shell,
+  // and its body was reported missing from the file.
+  it("importStepSolids gives a solid OCC reads as a bare shell", async () => {
+    const box = cube(16);
+    const stepText = await ops.exportSTEP({
+      items: [box],
+      allItems: [box],
+      precision: 0.1,
+    });
+    const [shell, list] = /CLOSED_SHELL\('',\(([^)]*)\)\)/.exec(stepText);
+    const faces = list.split(",");
+    for (const f of faces) {
+      const args = {
+        stepText: stepText.replace(
+          shell,
+          `CLOSED_SHELL('',(${faces.filter((x) => x !== f).join(",")}))`,
+        ),
+        printPrecision: 0.1,
+      };
+      const a = await ops.importStepSolids(args);
+      expect(a, `without ${f}`).toHaveLength(1);
+      expect(await bridge.importStepSolids(args)).toEqual(a);
+      expect(a[0].volume).toBeGreaterThan(0);
+    }
   }, 30000);
 
   it("releaseShape frees a retained id and tolerates an unknown one", async () => {

@@ -308,6 +308,21 @@ static TopoDS_Shape OffsetSolid(const TopoDS_Shape& shape,
   return moved;
 }
 
+// The id of an offset's result, refusing one that isn't a body any more.  A
+// face pushed out through the far side leaves an empty shape, and BRepOffset
+// turned a speaker's back of 1,437 faces into two faces, inside out (320 cm3
+// into -0.05) and called it done: both passed as the moved body.
+static int StoreMoved(const TopoDS_Shape& before, const TopoDS_Shape& after) {
+  GProp_GProps was, is;
+  BRepGProp::VolumeProperties(before, was);
+  if (!after.IsNull()) BRepGProp::VolumeProperties(after, is);
+  if (was.Mass() * is.Mass() <= 0)
+    throw std::runtime_error(
+        "Push/pull failed — try a smaller distance (nothing of the body would "
+        "be left)");
+  return StoreShape(after);
+}
+
 // pushPullFaces(id, subGeo, distance[, offset]) → newShapeId
 // Moves each selected planar face along its OUTWARD normal by `distance`
 // (signed: +pull grows the solid, -push shrinks it).  Each face is swept into
@@ -369,6 +384,7 @@ Val PushPullFaces(Js& js) {
   const TopoDS_Shape ringCut =
       oneWay ? TopoDS_Shape() : RingMatchingOffset(shape, faces, distance);
   auto offsetTogether = [&]() -> Val {
+    TopoDS_Shape moved;
     try {
       // A body of several solids -- the lumps a cut left, which Fusion names
       // apart -- can't be offset as one: BRepOffset refuses shells that
@@ -378,26 +394,29 @@ Val PushPullFaces(Js& js) {
       std::vector<TopoDS_Shape> solids;
       for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next())
         solids.push_back(ex.Current());
-      if (solids.size() < 2)
-        return js.makeNumber(
-            StoreShape(OffsetSolid(shape, faces, distance)));
-      BRep_Builder bb;
-      TopoDS_Compound out;
-      bb.MakeCompound(out);
-      for (const auto& solid : solids) {
-        TopTools_IndexedMapOfShape own;
-        TopExp::MapShapes(solid, TopAbs_FACE, own);
-        std::vector<TopoDS_Face> mine;
-        for (const auto& face : faces)
-          if (own.Contains(face)) mine.push_back(face);
-        bb.Add(out, mine.empty() ? solid : OffsetSolid(solid, mine, distance));
+      if (solids.size() < 2) {
+        moved = OffsetSolid(shape, faces, distance);
+      } else {
+        BRep_Builder bb;
+        TopoDS_Compound out;
+        bb.MakeCompound(out);
+        for (const auto& solid : solids) {
+          TopTools_IndexedMapOfShape own;
+          TopExp::MapShapes(solid, TopAbs_FACE, own);
+          std::vector<TopoDS_Face> mine;
+          for (const auto& face : faces)
+            if (own.Contains(face)) mine.push_back(face);
+          bb.Add(out,
+                 mine.empty() ? solid : OffsetSolid(solid, mine, distance));
+        }
+        moved = out;
       }
-      return js.makeNumber(StoreShape(out));
     } catch (const std::exception& e) {
       throw std::runtime_error(
           std::string("Push/pull failed — try a smaller distance (") +
           e.what() + ")");
     }
+    return js.makeNumber(StoreMoved(shape, moved));
   };
   const std::vector<TopoDS_Shape> sweeps =
       !oneWay && ringCut.IsNull() && asOffset
@@ -519,7 +538,7 @@ Val PushPullFaces(Js& js) {
     } catch (const std::exception&) {
       // keep the un-unified result
     }
-    return js.makeNumber(StoreShape(result));
+    return js.makeNumber(StoreMoved(shape, result));
   }
   // An offset's prisms split the walls of revolution beside them -- a bore
   // in three, where a chamfer round it was filled, swept and cut again.
@@ -540,7 +559,7 @@ Val PushPullFaces(Js& js) {
     for (TopExp_Explorer ex(unifier.Shape(), TopAbs_FACE); ex.More(); ex.Next())
       if (WiderThanATurn(TopoDS::Face(ex.Current()))) withinATurn = false;
     if (withinATurn && BRepCheck_Analyzer(unifier.Shape()).IsValid())
-      return js.makeNumber(StoreShape(unifier.Shape()));
+      return js.makeNumber(StoreMoved(shape, unifier.Shape()));
   } catch (const std::exception&) {
     // try again keeping the round seams
   }
@@ -565,11 +584,11 @@ Val PushPullFaces(Js& js) {
     unifier.KeepShapes(keep);
     unifier.Build();
     if (BRepCheck_Analyzer(unifier.Shape()).IsValid())
-      return js.makeNumber(StoreShape(unifier.Shape()));
+      return js.makeNumber(StoreMoved(shape, unifier.Shape()));
   } catch (const std::exception&) {
     // keep the un-unified result
   }
-  return js.makeNumber(StoreShape(result));
+  return js.makeNumber(StoreMoved(shape, result));
 }
 
 }  // namespace occ

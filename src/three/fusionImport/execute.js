@@ -15,8 +15,9 @@ import {
 } from "../cameraControls/extrudeBoolean.js";
 import { resolveItemDepth } from "../geometryParams.js";
 import { variablesToMap } from "../../utils/formulas.js";
-import { touchingItems } from "../occClient.js";
+import { limitTime, touchingItems } from "../occClient.js";
 import {
+  bevelParts,
   addBevel,
   addEmboss,
   addPushPull,
@@ -31,8 +32,11 @@ import { polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
 import { extrudeProfile } from "../../api/profiles.js";
 import { waitForSettled } from "../../api/settle.js";
 import { duplicateBody, patternBody } from "../duplicateBody.js";
-import { addLoft, addRevolve, addSweep } from "./sweeps.js";
+import { addLoft, addRevolve, addSweep, lumpNames } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
+import { addSolids, removeBody } from "./solids.js";
+import { stepCheck } from "./check.js";
+import { taperBody } from "./taper.js";
 import { moveBody, placeComponents } from "./components.js";
 import { commitBoolean } from "../booleanCommit.js";
 import {
@@ -45,6 +49,11 @@ import {
 // Fusion's areas and volumes are exact, so a body unchanged since its
 // extrude agrees with its prism far inside this.
 const VOLUME_MATCH = 1e-4;
+
+// How long a step may take when the dump has Fusion's own bodies for it: a
+// combine with a tool of ten thousand faces runs for longer than anyone waits.
+const STEP_SECONDS = 120;
+const CHECK_SECONDS = 30;
 
 function addSketch(step, hostSolidId) {
   const s = useStore.getState();
@@ -265,7 +274,23 @@ async function addExtrude(
     bodies.set(name, id);
   };
 
-  if (step.op === "new" && profiles.length === 1) {
+  if (step.taperDeg) {
+    // As a body of its own first, under the step's name when it is a tool.
+    const maxId = maxItemId(store.history);
+    const id = maxId + 1;
+    const name = shown(step.op === "new" ? step.bodyNames[0] : step.name);
+    if (profiles.length === 1) store.addItem({ ...defsFrom(id)[0], name });
+    else {
+      await runExtrudeUnion(defsFrom(maxId + 2), [], id);
+      if (!itemExists(id))
+        throw new Error(`${step.name}: its profiles don't make one body`);
+      useStore.getState().renameItem(id, name);
+    }
+    const [def] = defsFrom(0);
+    const vars = variablesToMap(useStore.getState().variables);
+    const depth = resolveItemDepth(def, vars);
+    await taperBody(step, id, { def, regions, depth }, bodies);
+  } else if (step.op === "new" && profiles.length === 1) {
     const id = maxItemId(store.history) + 1;
     store.addItem({ ...defsFrom(id)[0], name: shown(step.bodyNames[0]) });
     bodies.set(step.bodyNames[0], id);
@@ -372,8 +397,9 @@ async function addExtrude(
       const id = bodies.get(name);
       hosts.set(id, [...(hosts.get(id) ?? []), name]);
     }
-    const lumps = step.targets.length === 1 ? step.bodyNames : [];
     for (const [host, names] of hosts) {
+      const lumps =
+        step.targets.length === 1 ? lumpNames(step, host, bodies) : [];
       const maxId = maxItemId(useStore.getState().history);
       await runCutExtrudes(defsFrom(maxId + 2), host, maxId + 1);
       if (!itemExists(maxId + 1))
@@ -405,43 +431,6 @@ function embossProfiles(step, sketches, sketchTexts) {
       textRegions(textSketch, i).map((r) => extrudeProfile(textSketch, r)),
     ),
   ];
-}
-
-// A bevel Fusion ran on several bodies at once, as one bevel per body: each
-// pick goes to the body whose bounds hold it.  A drum stick holder rounds a
-// face of the holder and the same face of its copy in one fillet, and on the
-// holder alone the copy's face was nowhere to be found.  When a pick is in no
-// body's bounds, or in several, the whole bevel goes to the first body, as
-// it always did.
-function bevelParts(step, bodies) {
-  const first = bodies.get(step.bodyName);
-  const ids = [
-    ...new Set((step.bodyNames ?? []).map((n) => bodies.get(n))),
-  ].filter((id) => id != null);
-  if (ids.length < 2) return [[first, step]];
-  const items = useStore.getState().items;
-  const boxes = ids.map((id) =>
-    worldBox(items.find((i) => i.id === id))?.expandByScalar(1e-3),
-  );
-  const owner = (points) => {
-    const holds = ids.filter((_, k) =>
-      points.every((p) => boxes[k]?.containsPoint(new THREE.Vector3(...p))),
-    );
-    return holds.length === 1 ? holds[0] : null;
-  };
-  const edgeOwners = step.edges.map((e) => owner([e.a, e.b]));
-  const faceOwners = step.faces.map((f) => owner([f.point]));
-  if ([...edgeOwners, ...faceOwners].includes(null)) return [[first, step]];
-  return ids
-    .map((id) => [
-      id,
-      {
-        ...step,
-        edges: step.edges.filter((_, k) => edgeOwners[k] === id),
-        faces: step.faces.filter((_, k) => faceOwners[k] === id),
-      },
-    ])
-    .filter(([, part]) => part.edges.length || part.faces.length);
 }
 
 // Which prisms of a join go into which body.  A join that Fusion says leaves
@@ -512,9 +501,20 @@ async function joinGroups(step, hosts, defs, bodies) {
 // Returns what was built, every note on the way, and the steps that failed.
 // A step that throws taints what it writes (plan.js#stepIO): a later step
 // that reads any of it is skipped, saying why, and every other step is built.
-// `meshFiles`: the probe's mesh files by name (ArrayBuffer or bytes), which
-// sit beside the dump and are chosen with it.
-export async function executeFusionPlan(plan, { meshFiles } = {}) {
+// `meshFiles`: the probe's mesh and STEP files by name (ArrayBuffer or bytes),
+// which sit beside the dump and are chosen with it.  `stepSeconds`: how long a
+// step may take before Fusion's bodies are used, and `patience` the same for a
+// step the dump has none for, which then fails.  `checkSeconds`: how long
+// working out one body's volume may take before it goes unchecked.
+export async function executeFusionPlan(
+  plan,
+  {
+    meshFiles,
+    stepSeconds = STEP_SECONDS,
+    patience = 0,
+    checkSeconds = CHECK_SECONDS,
+  } = {},
+) {
   const notes = [...plan.report];
   const built = [];
   const s = useStore.getState();
@@ -538,22 +538,91 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
   const planes = new Map();
   const hiddenRefs = [];
   const meshes = new Map();
+  // Each STEP file's solids, read once however many components are in it.
+  const read = new Map();
   // Per sketch id, the shape each of its planned texts became (or null).
   const sketchTexts = new Map();
   const bodies = new BodyNames();
   // Each name a failed step wrote, with the step it failed at.
   const tainted = new Map();
   const failed = [];
-  for (const step of plan.steps) {
+  // The timeline entries with a step that wasn't built, and those whose
+  // bodies came from Fusion's result instead.
+  const unbuilt = new Set(plan.skipped);
+  const replaced = new Set();
+  const addBrought = async (step) => {
+    const { made, missing } = await addSolids(step, {
+      files: meshFiles,
+      read,
+      bodies,
+      notes,
+      shown,
+    });
+    for (const id of made) built.push({ step: step.name, id });
+    // Fusion's own result, so a step that failed on one before is mended by
+    // it.
+    for (const b of step.bodies) tainted.delete(`body:${b.name}`);
+    for (const n of missing) tainted.set(`body:${n}`, step.name);
+  };
+  // Brings Fusion's own bodies after a step that can't be built here, so what
+  // follows has something right to work on.  False if the dump has none.
+  const bringInstead = async (step, entry, why) => {
+    unbuilt.add(entry);
+    const steps = plan.fallbacks?.get(entry);
+    if (!steps) return false;
+    try {
+      for (const s of steps)
+        if (s.kind === "remove") {
+          if (bodies.has(s.bodyName)) await removeBody(s, bodies, notes);
+          tainted.delete(`body:${s.bodyName}`);
+        } else
+          await addBrought({
+            ...s,
+            bodies: s.bodies.map((b) => ({
+              ...b,
+              replaces: bodies.has(b.name),
+            })),
+          });
+    } catch (err) {
+      notes.push(err.message);
+      return false;
+    }
+    replaced.add(entry);
+    notes.push(
+      `${step.name}: taken from Fusion's result instead, because ${why}`,
+    );
+    return true;
+  };
+  const checkStep = stepCheck({
+    plan,
+    bodies,
+    files: meshFiles,
+    read,
+    notes,
+    shown,
+    unbuilt,
+    bringInstead,
+    seconds: checkSeconds,
+  });
+  let gaveUp = 0;
+  for (const [i, step] of plan.steps.entries()) {
+    const entry = plan.entries?.[i];
+    if (replaced.has(entry)) continue;
     const blocked = step.reads.find((r) => tainted.has(r));
     if (blocked) {
       const at = tainted.get(blocked);
-      notes.push(
-        `${step.name}: not built, because ${blocked.replace(/^\w+:/, "")} failed at ${at}`,
-      );
+      const why = `${blocked.replace(/^\w+:/, "")} failed at ${at}`;
+      if (await bringInstead(step, entry, why)) continue;
+      notes.push(`${step.name}: not built, because ${why}`);
       for (const w of step.writes) tainted.set(w, at);
       continue;
     }
+    // Each step given up halves the wait for the next: a lamp shade's six
+    // Combines are alike, and waited 12 minutes to give up on them all.
+    const limit =
+      (plan.fallbacks?.has(entry) ? stepSeconds : patience) / 2 ** gaveUp;
+    const tooLong = `it took longer than ${Number(limit.toPrecision(2))} s`;
+    if (limit) await limitTime(limit);
     try {
       if (step.kind === "sketch") {
         const id = addSketch(
@@ -649,6 +718,8 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
           shown,
         });
         built.push({ step: step.name, id });
+      } else if (step.kind === "solids") {
+        await addBrought(step);
       } else if (step.kind === "primitive") {
         // As the Box dialog adds one, placed and turned where Fusion's is.
         const store = useStore.getState();
@@ -707,29 +778,7 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
           { step: step.name, id: kept },
         );
       } else if (step.kind === "remove") {
-        const id = bodies.get(step.bodyName);
-        // Lumps or copies Fusion named apart are one body here; removing it
-        // would take the others too.
-        const shared = [...bodies]
-          .filter(([n, i]) => i === id && n !== step.bodyName)
-          .map(([n]) => n);
-        const live = useStore
-          .getState()
-          .items.find((i) => i.id === id && i.visible !== false);
-        if (shared.length)
-          notes.push(
-            `${step.name}: ${step.bodyName} left in, because it is one body here with ${shared.join(", ")}`,
-          );
-        else if (!live)
-          // A later step consumed it: deleting it would undo that step.
-          throw new Error(
-            `${step.name}: ${step.bodyName} is no longer a body of its own here`,
-          );
-        else {
-          useStore.getState().deleteItem(id);
-          await waitForSettled();
-        }
-        bodies.delete(step.bodyName);
+        await removeBody(step, bodies, notes);
       } else if (step.kind === "pattern") {
         // As the Pattern dialog commits one.  Fusion's copies are separate
         // bodies; here every copy's name stands for this one.
@@ -788,11 +837,19 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
           built.push({ step: step.name, id });
         }
       }
+      // Work given up can come back as an empty body and no error.
+      if (limit && (await limitTime(0))) throw new Error(tooLong);
     } catch (err) {
+      const late = (limit && (await limitTime(0))) || err.message === tooLong;
+      if (late) gaveUp++;
       // Some failures name their step and some don't.
-      const why = err.message.startsWith(`${step.name}: `)
-        ? err.message.slice(step.name.length + 2)
-        : err.message;
+      const why = late
+        ? tooLong
+        : err.message.startsWith(`${step.name}: `)
+          ? err.message.slice(step.name.length + 2)
+          : err.message;
+      await waitForSettled();
+      if (await bringInstead(step, entry, why)) continue;
       notes.push(`Failed: ${step.name}: ${why}`);
       failed.push(step.name);
       for (const w of step.writes) tainted.set(w, step.name);
@@ -800,6 +857,7 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
       // on a settled model.
       await waitForSettled();
     }
+    if (plan.entries?.[i + 1] !== entry) await checkStep(step, entry);
   }
   // Hidden at the end only, so a plane or axis shows at the steps that use it.
   for (const id of hiddenRefs) useStore.getState().toggleItemVisibility(id);
@@ -815,5 +873,11 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
     notes.push(
       `Not finished, left as they were before the step that failed: ${unfinished.join(", ")}`,
     );
-  return { ok: failed.length === 0, built, notes, failed };
+  return {
+    ok: failed.length === 0,
+    built,
+    notes,
+    failed,
+    unbuilt: [...unbuilt].filter((e) => e != null),
+  };
 }

@@ -1000,13 +1000,18 @@ Val MakeLoft(Js& js) {
   TopoDS_Wire wb = WorldWireArg(js, b, js.argc() > 3 ? js[3] : nullptr, true);
   if (wa.IsNull() || wb.IsNull())
     throw std::runtime_error("loft needs two closed profiles");
-  BRepOffsetAPI_ThruSections loft(Standard_True /*solid*/,
-                                  Standard_False /*ruled → smooth*/);
-  loft.AddWire(wa);
-  loft.AddWire(wb);
-  loft.Build(CancelRange());
-  if (!loft.IsDone()) throw std::runtime_error("loft failed");
-  return js.makeNumber(StoreShape(loft.Shape()));
+  // Pairing up the corners of two outlines measures every edge against every
+  // other, 168 s for a cupcake's, and each later step rebuilds the body.
+  const TopoDS_Shape made = RememberedOr(DigestOf("loft", {wa, wb}), [&] {
+    BRepOffsetAPI_ThruSections loft(Standard_True /*solid*/,
+                                    Standard_False /*ruled → smooth*/);
+    loft.AddWire(wa);
+    loft.AddWire(wb);
+    loft.Build(CancelRange());
+    if (!loft.IsDone()) throw std::runtime_error("loft failed");
+    return loft.Shape();
+  });
+  return js.makeNumber(StoreShape(made));
 }
 
 // ════════════════════════════════════════════════════════════════════════

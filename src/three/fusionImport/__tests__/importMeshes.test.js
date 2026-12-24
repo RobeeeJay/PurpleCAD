@@ -164,6 +164,33 @@ describe("Fusion mesh bodies", () => {
     );
   });
 
+  // Version 18 of the probe wrote a mesh's quads twice: in Fusion's triangle
+  // list, and again as two triangles each at the end of the file.
+  it("leaves out the quads version 18 wrote a second time", async () => {
+    state().newDocument();
+    const probe = meshProbe();
+    for (const e of probe.timeline)
+      for (const m of e.meshBodies ?? e.entity.inputBodies)
+        m.split = { quads: 2, polygons: 0 };
+    const twice = files();
+    for (const [name, stl] of twice) {
+      const out = new Uint8Array(stl.byteLength + 200);
+      out.set(new Uint8Array(stl));
+      // The box's first four triangles, its first two faces, again.
+      out.set(new Uint8Array(stl, 84, 200), stl.byteLength);
+      new DataView(out.buffer).setUint32(80, 16, true);
+      twice.set(name, out);
+    }
+    const result = await executeFusionPlan(planFromProbe(probe), {
+      meshFiles: twice,
+    });
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const [body] = state().items.filter(
+      (i) => i.type === "csg" && i.visible !== false,
+    );
+    expect(body.geometryData.indices.length / 3).toBe(12);
+  });
+
   // A mesh read wrongly -- another file, a wrong frame, a bad weld -- would
   // carry on into every step on it; Fusion's own volume catches it first.
   it("fails a mesh whose file doesn't hold Fusion's volume", async () => {

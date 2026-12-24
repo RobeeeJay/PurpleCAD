@@ -1983,6 +1983,36 @@ function importStep({ stepText, printPrecision }) {
   };
 }
 
+// Every solid of a STEP file on its own (mirrors occOps.js#importStepSolids).
+function importStepSolids({ stepText, printPrecision, groups }) {
+  const id = occ.importSTEP(stepText);
+  if (!id) throw new Error("STEP import produced no shape.");
+  const solids = occ.shapeSolids(id);
+  occ.releaseShape(id);
+  try {
+    const shapes = groups
+      ? groups.map((group) => {
+          const all = occ.makeCompound(group.map((k) => solids[k]));
+          solids.push(all);
+          return all;
+        })
+      : solids;
+    return shapes.map((solid) => {
+      const tess = occ.tessellate(solid, printPrecision ?? 0.5);
+      if (!tess) throw new Error("A solid in the STEP file drew as nothing.");
+      return {
+        positions: Array.from(tess.positions),
+        indices: Array.from(tess.indices),
+        edges: tess.edges ? Array.from(tess.edges) : null,
+        brep: importedShapeBrep(solid, tess.positions),
+        volume: Math.abs(occ.shapeVolume(solid, 1e-7)),
+      };
+    });
+  } finally {
+    solids.forEach((s) => occ.releaseShape(s));
+  }
+}
+
 // The imported shape in its item's frame, as BREP text (mirrors occOps.js).
 function importedShapeBrep(id, positions) {
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -2451,6 +2481,35 @@ function tessellateItem({ source, sourceShapeId, allItems, printPrecision }) {
   }
 }
 
+// Mirrors occOps.js#limitTime.
+// Gives up whatever OCC is still doing `seconds` from now, across ops, until it
+// is set again; 0 lifts it.  Returns whether the limit before was passed.
+function limitTime({ seconds }) {
+  return occ.timeLimit(seconds) === 1;
+}
+
+// An item's exact volume at the scale it is drawn, or null when it has no
+// solid.
+// Mirrors occOps.js#itemVolume.
+function itemVolume({ source, sourceShapeId, allItems, printPrecision }) {
+  const { id, owns } = resolveSourceSolid(
+    sourceShapeId,
+    source,
+    allItems,
+    printPrecision,
+  );
+  if (id == null) return null;
+  try {
+    // Adaptive, as the fixed-order default misreads ruled faces, but to no
+    // more than a caller comparing two bodies needs: 1e-4 took 48 s on a
+    // freeform flower.
+    const { x, y, z } = source.scale ?? { x: 1, y: 1, z: 1 };
+    return Math.abs(occ.shapeVolume(id, 1e-6) * x * y * z);
+  } finally {
+    if (owns) occ.releaseShape(id);
+  }
+}
+
 // Sew a baked mesh into a retained OCC solid (JIT cache input fallback).
 function solidFromMesh({ positions, indices }) {
   if (!positions || positions.length < 9) return null;
@@ -2595,6 +2654,6 @@ function setCancelBuffer(view) {
 }
 
 module.exports = {
-  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, deleteFacesItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, releaseShape, solidFromMesh, tessellateItem, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
+  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, deleteFacesItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, importStepSolids, releaseShape, solidFromMesh, tessellateItem, itemVolume, limitTime, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
 // Internals the unit tests check against occOps.js's copies.
 module.exports.__test = { embossVolumeHolds };

@@ -2691,6 +2691,54 @@ describe("executeFusionPlan", () => {
     expect(box(), "after a full recalculation").toEqual(expected);
   }, 60000);
 
+  // An Align gives Fusion's API no definition, and a point-to-point move gives
+  // its two points as they are after it, one on the other.  Both used to be
+  // left out, and every later step was built on a body in the wrong place.
+  it("moves a body by the feature's own matrix when its kind says nothing", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const plate = [{ type: "adsk::fusion::BRepBody", name: "Plate" }];
+    const at = { geometry: { array: [1, 1, 1] } };
+    const move = (name, definition, array) => ({
+      name,
+      entityType: "adsk::fusion::MoveFeature",
+      entity: { bodies: { items: plate }, definition, transform: { array } },
+      inputs: { inputEntities: { items: plate } },
+    });
+    probe.timeline.push(
+      move(
+        "Align1",
+        { error: "2 : InternalValidationError : false" },
+        // A quarter turn about Z.
+        [0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      ),
+      move(
+        "Move1",
+        {
+          type: "adsk::fusion::MoveFeaturePointToPointDefinition",
+          originPoint: at,
+          targetPoint: at,
+        },
+        [1, 0, 0, 0.3, 0, 1, 0, 0, 0, 0, 1, 0.1, 0, 0, 0, 1],
+      ),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const p = useStore
+      .getState()
+      .items.filter((i) => i.name === "Plate" && i.visible !== false)
+      .at(-1);
+    const { lo, hi } = measure(p);
+    // 20 x 10 x 8 mm from the origin, turned to x -10..0 and y 0..20, then
+    // +3 mm in x and +1 mm up.
+    expect(
+      [...lo, ...hi].map((v) => +v.toFixed(3) + 0),
+      result.notes.join("\n"),
+    ).toEqual([-7, 0, 1, 3, 20, 9]);
+  }, 60000);
+
   // The coaster's pattern: copy a body, then turn only the copy.  The copy
   // must start exactly on the original and keep its own place after a full
   // recalculation, while the original doesn't move.
@@ -2748,6 +2796,82 @@ describe("executeFusionPlan", () => {
         Math.abs(copy.volume - plate.volume),
         `volumes ${copy.volume} and ${plate.volume} ${when}`,
       ).toBeLessThan(1e-6 * plate.volume);
+    };
+    check("after the import");
+    await recalculateTimeline(true);
+    check("after a full recalculation");
+  }, 60000);
+
+  // A Combine into a new component leaves its target as it was and makes the
+  // result a body of its own.  Without the copy the plate itself would be cut
+  // and the new body missing.
+  it("cuts a copy of the target when a Combine makes a new component", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const body = (...names) => ({
+      count: names.length,
+      items: names.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+    });
+    probe.timeline.push(
+      {
+        name: "Copy",
+        entityType: "adsk::fusion::CopyPasteBody",
+        entity: { sourceBody: body("Plate"), bodies: body("Tool") },
+      },
+      {
+        name: "Turn",
+        entityType: "adsk::fusion::MoveFeature",
+        entity: { bodies: body("Tool") },
+        inputs: {
+          inputEntities: body("Tool"),
+          definition: {
+            type: "adsk::fusion::MoveFeatureRotateDefinition",
+            angle: { value: Math.PI / 2 },
+            axisEntity: {
+              geometry: {
+                origin: { array: [0.5, 0, 0] },
+                direction: { array: [0, 0, 1] },
+              },
+            },
+          },
+        },
+      },
+      {
+        name: "Cut",
+        component: "Component1",
+        entityType: "adsk::fusion::CombineFeature",
+        entity: {
+          operation: 1,
+          isNewComponent: true,
+          isKeepToolBodies: true,
+          bodies: body("Plate", "Result", "Tool"),
+        },
+        inputs: {
+          targetBody: { type: "adsk::fusion::BRepBody", name: "Plate" },
+          toolBodies: body("Tool"),
+        },
+      },
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    // The tool takes the plate's 5 x 10 x 5 mm end, less the half of the
+    // plate's own 4 mm hole that lies in it, and less the quarter of the
+    // tool's hole that turned onto the plate's corner.
+    const taken = 250 - Math.PI * 4 * 5 * (1 / 2 + 1 / 4);
+    const check = (when) => {
+      const volume = (name) => {
+        const all = useStore
+          .getState()
+          .items.filter((i) => i.name === name && i.visible !== false);
+        expect(all.length, `visible bodies called ${name} ${when}`).toBe(1);
+        return measure(all[0]).volume;
+      };
+      const [plate, tool, made] = ["Plate", "Tool", "Result"].map(volume);
+      const said = `Plate ${plate}, Tool ${tool}, Result ${made} ${when}`;
+      expect(Math.abs(plate - tool), said).toBeLessThan(1e-3);
+      expect(Math.abs(plate - made - taken), said).toBeLessThan(0.5);
     };
     check("after the import");
     await recalculateTimeline(true);
@@ -3240,6 +3364,48 @@ describe("executeFusionPlan", () => {
     // Cut, the copy would be a second item of its name.
     const lids = items.filter((i) => i.name === "Lid").map((i) => i.id);
     expect(lids.length, `items named Lid: ${lids}`).toBe(1);
+  }, 60000);
+
+  // Fusion also lists a body the cut only met.  Taken for a lump of the cut
+  // body, it went with that body: a display holder's board and case
+  // vanished when the holder was next replaced.
+  it("keeps a body of its own apart from the one a cut lists it beside", async () => {
+    useStore.getState().newDocument();
+    const probe = ringsProbe();
+    const body = (name) => ({ type: "adsk::fusion::BRepBody", name });
+    const cut = (name, target, lists) => {
+      const s = structuredClone(probe.timeline[2]);
+      Object.assign(s.entity, { operation: 1, bodies: { items: lists } });
+      // The ring's profile for the ring, the disc's for the spindle.
+      s.entity.profile.items = [
+        probe.timeline[1].entity.profile.items[target === "Ring" ? 1 : 0],
+      ];
+      s.entity.extentOne.distance = { expression: "1 mm", value: 0.1 };
+      return {
+        ...s,
+        name,
+        inputs: { participantBodies: [body(target)] },
+      };
+    };
+    probe.timeline.splice(
+      2,
+      1,
+      cut("Cut1", "Ring", [body("Ring"), body("Spindle")]),
+      cut("Cut2", "Spindle", [body("Spindle")]),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const volumes = Object.fromEntries(
+      useStore
+        .getState()
+        .items.filter((i) => i.type !== "sketch" && i.visible !== false)
+        .map((i) => [i.name, measureRebuilt(i).volume]),
+    );
+    expect(Object.keys(volumes).sort()).toEqual(["Ring", "Spindle"]);
+    // 1 mm off each: the ring once, not once more by the spindle's cut.
+    // In mm3, off a mesh within 0.1%.
+    expect(volumes.Ring / (Math.PI * 75 * 2.6)).toBeCloseTo(1, 2);
+    expect(volumes.Spindle / (Math.PI * 25 * 2.6)).toBeCloseTo(1, 2);
   }, 60000);
 
   // The coaster's Combine1: cut a copy out of a body and keep the copy.  The

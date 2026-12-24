@@ -3071,6 +3071,41 @@ async function importStep({ stepText, printPrecision }) {
   };
 }
 
+// Every solid of a STEP file on its own, where the file places it, as
+// importStep gives a whole file: its mesh (raw file mm), its exact shape and
+// its volume in mm3.  The Fusion import finds each body among them by its size
+// and place, since Fusion doesn't always give a solid its body's name.  With
+// `groups`, lists of those solids by their place in the answer, it gives each
+// list as one shape instead: a Fusion body in several lumps is several solids.
+async function importStepSolids({ stepText, printPrecision, groups }) {
+  const id = occ.importSTEP(stepText);
+  if (!id) throw new Error("STEP import produced no shape.");
+  const solids = occ.shapeSolids(id);
+  occ.releaseShape(id);
+  try {
+    const shapes = groups
+      ? groups.map((group) => {
+          const all = occ.makeCompound(group.map((k) => solids[k]));
+          solids.push(all);
+          return all;
+        })
+      : solids;
+    return shapes.map((solid) => {
+      const tess = occ.tessellate(solid, printPrecision ?? 0.5);
+      if (!tess) throw new Error("A solid in the STEP file drew as nothing.");
+      return {
+        positions: Array.from(tess.positions),
+        indices: Array.from(tess.indices),
+        edges: tess.edges ? Array.from(tess.edges) : null,
+        brep: importedShapeBrep(solid, tess.positions),
+        volume: Math.abs(occ.shapeVolume(solid, 1e-7)),
+      };
+    });
+  } finally {
+    solids.forEach((s) => occ.releaseShape(s));
+  }
+}
+
 // An imported shape moved into its item's frame -- what finalizeImportedMesh
 // does to the mesh: file mm and Z-up to scene units and Y-up ((x, y, z) to
 // (x, z, -y), a -pi/2 turn about X), then centred on the MESH's bounding box,
@@ -3122,6 +3157,33 @@ function tessellateItem({ source, sourceShapeId, allItems, printPrecision }) {
   try {
     const tess = occ.tessellate(id, printPrecision ?? 0.5);
     return tess ? { geometryData: tess } : null;
+  } finally {
+    if (owns) occ.releaseShape(id);
+  }
+}
+
+// Gives up whatever OCC is still doing `seconds` from now, across ops, until it
+// is set again; 0 lifts it.  Returns whether the limit before was passed.
+function limitTime({ seconds }) {
+  return occ.timeLimit(seconds) === 1;
+}
+
+// An item's exact volume at the scale it is drawn, or null when it has no
+// solid.
+function itemVolume({ source, sourceShapeId, allItems, printPrecision }) {
+  const { id, owns } = resolveSourceSolid(
+    sourceShapeId,
+    source,
+    allItems,
+    printPrecision,
+  );
+  if (id == null) return null;
+  try {
+    // Adaptive, as the fixed-order default misreads ruled faces, but to no
+    // more than a caller comparing two bodies needs: 1e-4 took 48 s on a
+    // freeform flower.
+    const { x, y, z } = source.scale ?? { x: 1, y: 1, z: 1 };
+    return Math.abs(occ.shapeVolume(id, 1e-6) * x * y * z);
   } finally {
     if (owns) occ.releaseShape(id);
   }
@@ -3301,9 +3363,12 @@ export const ops = {
   exportSTL,
   exportSTEP,
   importStep,
+  importStepSolids,
   releaseShape,
   solidFromMesh,
   tessellateItem,
+  itemVolume,
+  limitTime,
   weldMesh,
   simplifyMesh,
   recognizeSurfaces,

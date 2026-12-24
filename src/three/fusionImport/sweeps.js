@@ -68,10 +68,22 @@ function sectionSource(sketch, section, name) {
   };
 }
 
+// The names a cut of `host` lists that are its lumps.  Fusion also lists a
+// body the cut only met, which is another body here and stays one.
+export function lumpNames(step, host, bodies) {
+  const { items } = useStore.getState();
+  return step.bodyNames.filter((n) => {
+    const id = bodies.get(n);
+    return (
+      id === host || !items.some((i) => i.id === id && i.visible !== false)
+    );
+  });
+}
+
 // A body a sweep made, named and joined or cut as its step says.  The sweep
 // tools only make new bodies, so a join or a cut is a Boolean step after
 // it, as a person would do it.  Returns the ids it built, in order.
-async function finishBody(step, id, bodies) {
+export async function finishBody(step, id, bodies) {
   await waitForSettled();
   if (step.op === "new") {
     bodies.set(step.bodyNames[0], id);
@@ -82,13 +94,17 @@ async function finishBody(step, id, bodies) {
   const ordered = [bodies.get(target), id].map((n) =>
     s.items.find((i) => i.id === n),
   );
+  const lumps =
+    step.op === "cut"
+      ? lumpNames(step, bodies.get(target), bodies)
+      : step.bodyNames;
   const done = await commitBoolean(
     ordered,
     step.op === "join" ? "union" : "difference",
   );
   if (done == null)
     throw new Error(`${step.name}: the ${step.op} produced nothing`);
-  for (const n of [target, ...step.bodyNames]) bodies.set(n, done);
+  for (const n of [target, ...lumps]) bodies.set(n, done);
   await waitForSettled();
   return [id, done];
 }

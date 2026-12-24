@@ -595,6 +595,17 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   to 7.67 rad, and its rim wouldn't fillet (below). The bevels' unify retries
   use it too.
 
+- **A slow boolean's result is remembered under its inputs' exact shape**
+  (`RememberedOr`, occ_kernel.cc).  Every op rebuilds its body from the whole
+  recipe, so each later step ran the first slow boolean again: a Fusion
+  speaker's import did one 7 s cut nine times in its first two minutes and
+  hadn't finished after 18; it takes 124 s now.  The digest is of the shapes
+  as written out (`BinTools`), never of ids or addresses, so an answer can't
+  go stale, and a copy is kept and a copy handed back, because OCC widens
+  tolerances in place.  A test that replays a boolean of over 0.1 s to see
+  whether it varies has to call `clearAll` between runs, or it compares a
+  result with itself.
+
 ## OCC cancellation (long-op abort) — how it works, what breaks it
 
 A long OCC build is ONE synchronous native call. The worker thread hosting it
@@ -849,6 +860,15 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   the distance (`MakeThickSolidBySimple`; it can come back inside out, so
   reverse a negative volume before classifying) and cuts or fuses them all
   in one boolean, kept only when the volume moved is the sweeps' own.
+  **BRepOffset can also lose the body and call it done.** One flat face of a
+  Rock Speaker's back pushed 0.2 mm came back as a closed shell of TWO faces,
+  inside out, for a body of 1,437 (320 cm3 into -0.05), the same at every
+  distance; a face pushed out through the far side came back as an empty
+  shape with a valid id. `StoreMoved` (occ_pushpull.cc) refuses a result
+  whose volume isn't of the body's own sign, so an import falls back to
+  Fusion's bodies. It was first read as a sealed cavity's shell taken in
+  place of the outer one; counting the shells and faces showed there is only
+  the one, so there is nothing to put back together.
 - **`MakeChamfer` / `MakeFillet` can say `IsDone()` and hand back a broken
   solid.** A bevel wider than the material it runs along -- 1 mm off both
   sides of a cog's 1.4 mm tooth tips, 0.6 mm off both rims of a 1.0 mm wall --

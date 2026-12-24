@@ -8,6 +8,7 @@
 // design's world IS the scene frame (Y up); a Z-up one is the user frame,
 // internal (x, z, -y).
 
+import { entriesPastMarker } from "./marker.js";
 import { textBoxLines } from "./texts.js";
 import { patternStep, rectangularPatternSteps } from "./patterns.js";
 import { builtFrames, componentFrames, planComponents } from "./components.js";
@@ -22,14 +23,23 @@ import {
 } from "./placement.js";
 import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
-import { extrudeStep, kind, loftStep, revolveStep } from "./features.js";
+import {
+  OPERATIONS,
+  extrudeStep,
+  items,
+  kind,
+  loftStep,
+  revolveStep,
+  shortOf,
+} from "./features.js";
 import { pipeSteps, sweepStep } from "./sweepPlan.js";
 import { primitiveStep } from "./primitivePlan.js";
 import { keepDeletedTriangles, meshStepIO, meshSteps } from "./meshes.js";
+import { broughtSteps, finishedSteps } from "./solids.js";
 import { sketchLevel, sketchStep } from "./sketchPlan.js";
 import {
   bevelSteps,
-  combineStep,
+  combineSteps,
   copyStep,
   offsetFacesStep,
   deleteFacesStep,
@@ -49,7 +59,7 @@ export function fusionDesignName(probe, fileName = "") {
 
 // The probe version this importer was written against: VERSION in
 // tools/fusion-probe/PurpleCADProbe/PurpleCADProbe.py.
-export const PROBE_VERSION = 18;
+export const PROBE_VERSION = 21;
 
 // A first line for the import's alert when the dump isn't from the current
 // probe: an older one can't carry everything (and the notes below may come
@@ -78,6 +88,8 @@ export function stepIO(step) {
     case "mesh":
     case "meshConvert":
       return meshStepIO(step);
+    case "solids":
+      return { reads: [], writes: bodies(step.bodies.map((b) => b.name)) };
     // A sketch on a plane that failed is still drawn where Fusion's is,
     // just not on the plane.
     case "plane":
@@ -158,17 +170,70 @@ export function stepIO(step) {
 // one body here, so a step must take all of them or none: turning one copy
 // would turn them all.
 function splitPattern(step, patterns) {
-  const takes = new Set(
-    stepIO(step)
+  const takes = new Set([
+    ...stepIO(step)
       .reads.filter((r) => r.startsWith("body:"))
       .map((r) => r.slice("body:".length)),
-  );
+    ...(step.kind === "solids"
+      ? step.bodies.filter((b) => b.replaces).map((b) => b.name)
+      : []),
+  ]);
   for (const [name, copies] of patterns) {
     const n = copies.filter((c) => takes.has(c)).length;
     if (n > 0 && n < copies.length)
       return `it changes only some of ${name}'s copies`;
   }
   return null;
+}
+
+const NOT_IMPORTED = ": not imported yet, because ";
+
+// Timeline entries that make no body, so nothing is lost when they plan none.
+const NO_BODIES = new Set([
+  "Sketch",
+  "Canvas",
+  "Occurrence",
+  "ConstructionPlane",
+  "ConstructionAxis",
+  "ConstructionPoint",
+  "Snapshot",
+  "Joint",
+  "AsBuiltJoint",
+  "RigidGroup",
+]);
+
+// A new-body extrude of faces with only the bodies it made in its list.
+// Fusion's list also names the body whose face it took (an LCR meter's
+// Extrude13 makes Body9 off the LCR Meter), and the step then seems to make
+// two bodies from one face.  A body an earlier step listed was there already,
+// and so was one the probe found before the step (`sides`, version 11).
+function withBodiesItMade(entry, listed) {
+  const f = entry.entity;
+  const op = entry.inputs?.operation ?? f?.operation;
+  if (OPERATIONS[op] !== "new" || shortOf(f.bodies, "bodies")) return entry;
+  // Only a picked face brings its body along.  A sketch's extrude can share a
+  // name with an earlier step that is a body moved in from elsewhere since.
+  const faces = items(entry.inputs?.profile ?? f.profile);
+  if (!faces.some((p) => kind(p.type) === "BRepFace")) return entry;
+  const all = items(f.bodies);
+  const before = new Set(
+    (entry.sides?.faces ?? []).flatMap((x) =>
+      (x.samples ?? []).flatMap((s) => Object.keys(s.before ?? {})),
+    ),
+  );
+  // The samples go by Fusion's own names, so one that two of these share
+  // tells neither.
+  const own = (b) => b.fusionName ?? b.name;
+  const made = all.filter(
+    (b) =>
+      !listed.has(b.name) &&
+      !(before.has(own(b)) && all.filter((x) => own(x) === own(b)).length < 2),
+  );
+  if (!made.length || made.length === all.length) return entry;
+  return {
+    ...entry,
+    entity: { ...f, bodies: { ...f.bodies, count: made.length, items: made } },
+  };
 }
 
 // The same for a Combine that cuts or intersects a pattern's copies with
@@ -239,6 +304,13 @@ export function planFromProbe(probe, { up } = {}) {
   // Every step below knows a body, sketch or feature by its name.
   const unique = uniqueNames(probe);
   probe = unique.probe;
+  const past = entriesPastMarker(probe);
+  if (past.length) {
+    probe = { ...probe, timeline: probe.timeline.slice(0, -past.length) };
+    report.push(
+      `${past.map((e) => e.name).join(", ")}: left out, because the design was saved with Fusion's timeline marker before ${past.length > 1 ? "them" : "it"}`,
+    );
+  }
 
   // Fusion makes a model parameter for every dimension and feature, named
   // like d36, and an expression can name one: four of the EMC probes' offsets
@@ -306,7 +378,19 @@ export function planFromProbe(probe, { up } = {}) {
     const f = frames.get(component);
     return f ? toScene.clone().multiply(f) : toScene;
   };
-  for (const entry of probe.timeline ?? []) {
+  // Which entry of the timeline each step is from; Fusion's own bodies after
+  // an entry, for when a step of it can't be built (execute.js); and the
+  // entries that left nothing here, for the probe to bring their bodies.
+  const entryOf = new Map();
+  const fallbacks = new Map();
+  const skipped = [];
+  // What each entry's bodies measured in Fusion just after it (version 20).
+  const measured = new Map();
+  // Every body a step so far has listed as its own, imported or not.
+  const listed = new Set();
+  for (const [at, read] of (probe.timeline ?? []).entries()) {
+    const entry = withBodiesItMade(read, listed);
+    for (const b of items(read.entity?.bodies)) listed.add(b.name);
     // Probes before version 7 didn't write a group's features at all, and
     // nothing else in the dump says what they were.
     if (entry.isGroup && (probe.version ?? 0) < 7)
@@ -314,8 +398,10 @@ export function planFromProbe(probe, { up } = {}) {
         `${entry.name}: the features in this timeline group aren't in the dump, which a probe before version 7 couldn't read`,
       );
     if (entry.isSuppressed || entry.isGroup) continue;
+    if (entry.volumes?.length) measured.set(at, entry.volumes);
     const k = kind(entry.entityType);
     const before = new Set(bodies);
+    const reported = report.length;
     // A feature's geometry is in its component's frame, placed where the
     // component's occurrence puts it; a dump before version 12 doesn't say
     // which component, and builds in the root's.
@@ -357,6 +443,7 @@ export function planFromProbe(probe, { up } = {}) {
           );
       }
       steps.push(Object.assign(step, tag));
+      entryOf.set(step, at);
     } else if (k === "ExtrudeFeature")
       planned = [
         extrudeStep(
@@ -447,7 +534,7 @@ export function planFromProbe(probe, { up } = {}) {
     else if (k === "ChamferFeature")
       planned = bevelSteps(entry, bodies, here, report, true);
     else if (k === "CombineFeature")
-      planned = [combineStep(entry, bodies, report)];
+      planned = combineSteps(entry, bodies, report);
     else if (k === "CopyPasteBody") planned = [copyStep(entry, bodies, report)];
     else if (k === "OffsetFacesFeature")
       planned = [offsetFacesStep(entry, bodies, here, report)];
@@ -473,6 +560,9 @@ export function planFromProbe(probe, { up } = {}) {
       (k === "Feature" && entry.meshBodies?.some((b) => !meshes.has(b.name)))
     )
       planned = meshSteps(entry, meshes, bodies, frameOf, report);
+    // Bodies with no recipe in the dump, whatever kind of step it was.
+    else if (entry.solids?.files)
+      planned = broughtSteps(entry, bodies, frameOf, report);
     // Made from the design's occurrences at the end (planComponents).
     else if (k === "Occurrence") continue;
     else if (k === "Canvas") {
@@ -487,12 +577,50 @@ export function planFromProbe(probe, { up } = {}) {
     } else
       report.push(`${entry.name}: ${k || "this step"} is not imported yet`);
     planned = planned.filter(Boolean);
-    const why = planned
-      .flatMap((s) => [
-        splitPattern(s, patterns),
-        patternWithItself(s, patterns),
-      ])
-      .find(Boolean);
+    const clash = (made) =>
+      made
+        .flatMap((s) => [
+          splitPattern(s, patterns),
+          patternWithItself(s, patterns),
+        ])
+        .find(Boolean);
+    const why = clash(planned);
+    // A fillet of two bodies plans the one that was imported.
+    const partial = report
+      .slice(reported)
+      .some((line) => line.includes("not imported"));
+    if (entry.solids?.files && !planned.some((s) => s.kind === "solids")) {
+      const after = new Set(before);
+      const said = [];
+      const brought = broughtSteps(entry, after, frameOf, said);
+      const usable = brought.length > 0 && !clash(brought);
+      if (usable && planned.length && !why && !partial)
+        fallbacks.set(
+          at,
+          brought.map((s) => ({ ...s, ...(s.component ? {} : tag) })),
+        );
+      else if (usable) {
+        if (why)
+          report.push(
+            `${entry.name}: not rebuilt, because ${why}, which PurpleCAD makes as one body`,
+          );
+        for (let i = reported; i < report.length; i++)
+          report[i] = report[i].replace(
+            NOT_IMPORTED,
+            ": not rebuilt, because ",
+          );
+        report.push(...said);
+        bodies.clear();
+        for (const b of after) bodies.add(b);
+        for (const s of brought) {
+          entryOf.set(s, at);
+          steps.push(Object.assign(s, s.component ? {} : tag));
+        }
+        continue;
+      }
+    }
+    if ((!planned.length || why || partial) && !NO_BODIES.has(k))
+      skipped.push(at);
     if (why) {
       report.push(
         `${entry.name}: not imported yet, because ${why}, which PurpleCAD makes as one body`,
@@ -504,9 +632,15 @@ export function planFromProbe(probe, { up } = {}) {
     for (const s of planned) {
       if (s.kind === "pattern") patterns.set(s.bodyName ?? s.name, s.copies);
       if (s.kind === "revolve") addAxisLine(s, steps, sketchCurves);
-      steps.push(Object.assign(s, tag));
+      entryOf.set(s, at);
+      // A step that names its component is in that one, not the entry's.
+      steps.push(Object.assign(s, s.component ? {} : tag));
     }
   }
+  if (!probe.timeline?.length)
+    steps.push(
+      ...finishedSteps(probe, bodies, meshes, frames, toScene, frameOf, report),
+    );
   // Last, so a canvas also reaches the sketches drawn after it; insertions
   // go from the back so earlier positions stay put.
   for (const c of canvases.reverse())
@@ -546,6 +680,11 @@ export function planFromProbe(probe, { up } = {}) {
   return {
     variables,
     steps: finished,
+    // Entry by entry of the timeline, for a step that can't be built.
+    entries: steps.map((s) => entryOf.get(s)),
+    fallbacks,
+    skipped,
+    measured,
     components,
     report,
     bodyCentres,

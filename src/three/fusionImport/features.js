@@ -486,17 +486,18 @@ export function extrudeStep(
   };
   if (!op) return skip("only new-body, join and cut extrudes are imported");
   if (f.isThinExtrude) return skip("it is thin");
-  const tapers = [
-    f.taperAngleOne,
-    f.taperAngleTwo,
-    f.symmetricExtent?.taperAngle,
-  ];
-  if (tapers.some((t) => Math.abs(t?.value ?? 0) > 1e-12))
-    return skip("it is tapered");
+  const tapered = (t) => Math.abs(t?.value ?? 0) > 1e-12;
+  const taper = tapered(f.taperAngleOne) ? f.taperAngleOne.value : 0;
+  if (tapered(f.taperAngleTwo) || tapered(f.symmetricExtent?.taperAngle))
+    return skip("it is tapered both ways");
+  if (taper && (f.hasTwoExtents || f.symmetricExtent))
+    return skip("it is tapered and runs both ways");
   const cut =
     shortOf(f.profile, "profiles") ?? shortOf(entry.entity.bodies, "bodies");
   if (cut) return skip(cut);
   const all = items(f.profile);
+  if (taper && all.some((p) => kind(p.type) !== "Profile"))
+    return skip("it tapers faces or text");
   if (all.length && all.every((p) => kind(p.type) === "BRepFace"))
     return f.hasTwoExtents || f.symmetricExtent
       ? skip("it extrudes faces both ways")
@@ -593,6 +594,10 @@ export function extrudeStep(
     return skip(
       `it makes ${bodyNames.length} bodies from ${profiles.length} profiles`,
     );
+  if (taper && (op === "new" ? bodyNames : targets).length !== 1)
+    return skip(
+      `it tapers ${op === "new" ? "into" : "on"} several bodies at once`,
+    );
   if (span.note) report.push(`${name}: ${span.note}`);
   extrudeLeaves(bodies, op, bodyNames, targets);
   return {
@@ -602,6 +607,7 @@ export function extrudeStep(
     bodyNames,
     targets,
     sketch,
+    ...(taper && { taperDeg: THREE.MathUtils.radToDeg(taper) }),
     profiles: profiles.map((p) => ({
       centroid: p.centroid.slice(0, 2),
       area: p.area,

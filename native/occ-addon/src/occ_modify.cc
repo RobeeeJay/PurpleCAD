@@ -59,12 +59,8 @@ Unified UnifyWithinATurn(const TopoDS_Shape& body) {
 
 // booleanOp(shapeIds: number[], operation: "union"|"difference"|"intersection")
 // → newShapeId
-Val BooleanOp(Js& js) {
-  Val ids = js[0];
-  std::string op  = js.string(js[1]);
-  if (js.length(ids) < 2)
-    throw std::runtime_error("booleanOp requires at least 2 shape ids");
-
+static TopoDS_Shape BuildBoolean(const std::string& op,
+                                 const std::vector<TopoDS_Shape>& in) {
   // A small fuzzy value lets the fuse weld hairline gaps where independently
   // built solids touch (e.g. several extruded parts that abut) — each prism is
   // built in its own centroid-local frame and transformed back, so shared
@@ -88,28 +84,25 @@ Val BooleanOp(Js& js) {
     into.Append(s);
   };
 
-  TopoDS_Shape result = FetchShape(js.int32(js.at(ids, 0)));
+  TopoDS_Shape result = in[0];
   // A difference takes all its tools in ONE cut: A - B - C is A - (B + C).
   // Cut one tool at a time, every pass re-intersected the whole of A, which
   // is most of a cut's cost on a curved body: a flag cut by the 26 regions of
   // a traced graphic spent 11-12 s on each, 310 s in all, against 19 s for one
   // pass with the same volume.  An intersection stays a chain, since a cut's
   // or common's tools count as one group (A & (B + C) is not A & B & C).
-  if (op == "difference" && js.length(ids) > 2) {
+  if (op == "difference" && in.size() > 2) {
     TopTools_ListOfShape args, tools;
     appendSolids(result, args);
-    for (uint32_t i = 1; i < js.length(ids); i++)
-      appendSolids(FetchShape(js.int32(js.at(ids, i))), tools);
+    for (size_t i = 1; i < in.size(); i++) appendSolids(in[i], tools);
     BRepAlgoAPI_Cut cut;
     cut.SetArguments(args);
     cut.SetTools(tools);
     cut.Build(CancelRange());
-    result = cut.Shape();
-    if (result.IsNull()) return js.makeNumber(0);
-    return js.makeNumber(StoreShape(result));
+    return cut.Shape();
   }
-  for (uint32_t i = 1; i < js.length(ids); i++) {
-    TopoDS_Shape tool = FetchShape(js.int32(js.at(ids, i)));
+  for (size_t i = 1; i < in.size(); i++) {
+    const TopoDS_Shape& tool = in[i];
     TopTools_ListOfShape args, tools;
     appendSolids(result, args);
     appendSolids(tool, tools);
@@ -142,17 +135,30 @@ Val BooleanOp(Js& js) {
   // on ("geometry rejected the operation").  Unify the same-domain faces/edges
   // so the body has clean single faces.  Only for union (the case that creates
   // those internal seams); fall back to the raw result if unification rejects.
-  // A build that was cancelled (or failed) leaves an empty shape.  Returning
-  // its id as a result let a caller go on to mesh it, which faulted and took
-  // the app down; 0 is the "no result" every caller already handles.
-  if (result.IsNull()) return js.makeNumber(0);
-  if (op == "union") {
+  if (!result.IsNull() && op == "union") {
     try {
       result = UnifyWithinATurn(result).shape;
     } catch (const std::exception&) {
       // keep the un-unified fuse result
     }
   }
+  return result;
+}
+
+Val BooleanOp(Js& js) {
+  Val ids = js[0];
+  const std::string op = js.string(js[1]);
+  if (js.length(ids) < 2)
+    throw std::runtime_error("booleanOp requires at least 2 shape ids");
+  std::vector<TopoDS_Shape> in;
+  for (uint32_t i = 0; i < js.length(ids); i++)
+    in.push_back(FetchShape(js.int32(js.at(ids, i))));
+  const TopoDS_Shape result = RememberedOr(
+      DigestOf("boolean " + op, in), [&] { return BuildBoolean(op, in); });
+  // A build that was cancelled (or failed) leaves an empty shape.  Returning
+  // its id as a result let a caller go on to mesh it, which faulted and took
+  // the app down; 0 is the "no result" every caller already handles.
+  if (result.IsNull()) return js.makeNumber(0);
   return js.makeNumber(StoreShape(result));
 }
 
@@ -190,8 +196,14 @@ Val DraftFaces(Js& js) {
     bool any = false;
     for (const auto& face : faces) {
       draft.Add(face, pullDir, angle, neutralPlane);
-      if (draft.AddDone()) any = true;
-      else draft.Remove(face);  // skip a face the draft can't take
+      if (draft.AddDone()) {
+        any = true;
+        continue;
+      }
+      // Faces known to be the ones meant (a Fusion taper's) go together or not
+      // at all: one left upright is a different body, with nothing said.
+      if (spec.faces.front().onFace) return js.makeNumber(0);
+      draft.Remove(face);  // skip a face the draft can't take
     }
     if (!any) return js.makeNumber(0);
     draft.Build(CancelRange());

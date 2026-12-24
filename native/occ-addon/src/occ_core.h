@@ -131,6 +131,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
+#include <functional>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -217,6 +219,9 @@ struct SelectedEdge {
 Message_ProgressRange CancelRange();
 bool CancelRequested();
 void SetCancelFlag(volatile int32_t* flag);
+// Gives up any work still running `seconds` from now; 0 lifts the limit.
+// Returns whether the limit before this one was passed.
+bool SetTimeLimit(double seconds);
 
 int StoreRecord(const TopoDS_Shape& s,
                 std::map<std::string, TopoDS_Shape> faces,
@@ -226,6 +231,14 @@ TopoDS_Shape FetchShape(int id);
 ShapeRecord FetchRecord(int id);
 void ReleaseStored(int id);
 void ClearStore();
+
+// A slow op's result, kept under a digest of the shapes it was built from
+// (and `op`, which must hold every other argument).
+using Digest = std::pair<uint64_t, uint64_t>;
+Digest DigestOf(const std::string& op, const std::vector<TopoDS_Shape>& in);
+TopoDS_Shape RememberedOr(const Digest& key,
+                          const std::function<TopoDS_Shape()>& build);
+int RememberedHits();
 size_t StoreSize();
 
 gp_Trsf BuildTransform(double tx, double ty, double tz, double rx, double ry,
@@ -375,8 +388,11 @@ Val ShapeFromBrep(Js& js);
 Val ClearAll(Js& js);
 Val ShapeCount(Js& js);
 Val SetCancelBuffer(Js& js);
+Val TimeLimit(Js& js);
 Val ExportSTEP(Js& js);
 Val ImportSTEP(Js& js);
+Val ShapeSolids(Js& js);
+Val MakeCompound(Js& js);
 Val MakeSolidFromMesh(Js& js);
 Val RebuildSurfaces(Js& js);
 Val MakeCubeTessellated(Js& js);

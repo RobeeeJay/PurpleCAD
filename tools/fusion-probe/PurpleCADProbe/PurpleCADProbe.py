@@ -102,6 +102,31 @@ feature such as Convert Mesh takes, every mesh body after each Base Mesh
 Feature and mesh feature (an inserted mesh is listed by no property of the
 feature that inserted it), and every mesh body at the end, in "meshBodies".
 The same mesh read twice is written once.
+
+Version 19 writes the bodies of a step PurpleCAD can't rebuild, as Fusion left
+them.  A Base Feature holds bodies made outside the timeline, a feature inside
+some groups can't be read at all ("Associated feature is invalid"), and others
+(a thicken, a shell, a mirror) have no counterpart in the import yet.  For
+each, every solid that is new or changed just after the step is listed in
+"solids" with its volume and bounds, and exported to a STEP file per component
+beside the dump, with the timeline rolled to just after the step; "gone" lists
+the bodies it used up.  Bodies say whether they are shown, since Fusion may
+leave a hidden one out of a STEP file.  A mesh's quads are no longer written
+twice: its triangle list already has them.
+
+Version 20 opens a timeline group before reading its items.  Fusion can't read
+an item of a collapsed group, so versions 7 to 19 wrote each one's name and
+"Associated feature is invalid": 226 steps in 20 sample designs.  It also
+lights the Bodies folder and the occurrences of a component whose solids it
+exports: 10 of version 19's 100 files came out empty, 8 of them for a body
+whose own light bulb was on.  It writes the bodies of any other step listed
+in a "<dump>.wanted" beside the dump, for one the import knows but couldn't
+build, and the volume of each body a feature names just after it.
+
+Version 21 shows every body while it exports the finished design, when the
+design has no timeline: 22 bodies of two such samples weren't in their files.
+And when a step's body still can't be seen with version 20's lights on, it
+lights every occurrence and lifts any isolation.
 """
 import base64
 import hashlib
@@ -113,7 +138,7 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = 18
+VERSION = 21
 MAX_DEPTH = 3
 MAX_ITEMS = 25
 MAX_EDGES = 200
@@ -776,7 +801,7 @@ def sides(o, e, after_names):
     return {"bodies": names, "faces": out}
 
 
-def timeline_entry(o, index):
+def timeline_entry(o, index, design=None):
     entry = {"index": index}
     for key in (
         "name", "isSuppressed", "isGroup", "healthState",
@@ -828,6 +853,9 @@ def timeline_entry(o, index):
                 after_names = names_of(e.bodies)
             except Exception:
                 pass
+            # What each body measured after the step, to find the first one an
+            # import gets wrong.
+            attempt(entry, "volumes", lambda: volumes_after(e))
             rolled_back = roll(o, True)
             before = reflect(rolled_back, 0)
             # Only what differs: the inputs that exist solely before the
@@ -840,50 +868,71 @@ def timeline_entry(o, index):
                 entry.pop("sides", None)
     except Exception as e:
         entry["entityError"] = short_error(e)
+    if (
+        design is not None
+        and not entry.get("isSuppressed")
+        and (
+            entry.get("entityType") not in REBUILT
+            or (index, entry.get("name")) in WANTED
+        )
+    ):
+        attempt(entry, "solids", lambda: brought_solids(o, design))
+        if entry.get("solids") is None:
+            entry.pop("solids", None)
     return entry
 
 
-def in_group(o):
+def group_of(o):
     try:
-        return bool(o.parentGroup)
+        return o.parentGroup
     except Exception:
-        return False
+        return None
 
 
 def timeline(design):
-    # The timeline lists a collapsed group but not what is in it, so up to
-    # version 6 a group's features were never written: 20 of a hub's 201
-    # designs had a group, and not one dump listed a feature inside it.  Each
-    # group is now followed by its own items, read from the group.  A feature
-    # the timeline lists that is in a group (as it may when the group is
-    # expanded) was written with its group, so it is passed over.
+    # The timeline lists a collapsed group but not what is in it, so each group
+    # is followed by its own items, read from the group.  It has to be open
+    # while they are: an item of a collapsed group isn't in the timeline, and
+    # neither its feature nor rollTo can be had ("Associated feature is
+    # invalid", all 226 steps in groups up to version 19).  An open group is not
+    # in the timeline itself, only its items are, so the first of them brings
+    # the group and the rest are passed over.
     items = []
+    groups = []
     tl = design.timeline
     marker = tl.markerPosition
     try:
-        for i in range(tl.count):
+        i = 0
+        # The count is read afresh: a group that won't close again leaves its
+        # items in the timeline, and a count from before would miss the end.
+        while i < tl.count:
             o = tl.item(i)
-            if in_group(o):
-                continue
-            entry = timeline_entry(o, len(items))
+            i += 1
+            if group_of(o):
+                o = group_of(o)
+                if o in groups:
+                    continue
+            entry = timeline_entry(o, len(items), design)
             items.append(entry)
             if not entry.get("isGroup"):
                 continue
+            groups.append(o)
             group = downcast(o)
+            collapsed = False
             try:
                 collapsed = group.isCollapsed
-            except Exception:
-                collapsed = None
-            try:
+                if collapsed:
+                    group.isCollapsed = False
                 for j in range(group.count):
-                    items.append(timeline_entry(group.item(j), len(items)))
+                    items.append(timeline_entry(group.item(j), len(items), design))
             except Exception as e:
                 entry["groupError"] = short_error(e)
             finally:
-                # Rolling to a feature inside may open the group up.
                 try:
-                    if collapsed is not None and group.isCollapsed != collapsed:
-                        group.isCollapsed = collapsed
+                    if collapsed:
+                        # Out of the group before it closes over the marker.
+                        tl.markerPosition = tl.count
+                        group.isCollapsed = True
                 except Exception:
                     pass
     finally:
@@ -904,6 +953,7 @@ def bodies(design):
                 entry["max"] = arr(bb.maxPoint)
                 entry["faces"] = b.faces.count
                 entry["edges"] = b.edges.count
+                entry["shown"] = b.isLightBulbOn
             except Exception as e:
                 entry["error"] = short_error(e)
             out.append(entry)
@@ -914,12 +964,179 @@ def bodies(design):
 # less ".json", and each mesh's file by the hash of its points and triangles.
 MESH_FILES = {"stem": None, "written": {}}
 
+# Steps whose bodies are wanted though the import rebuilds their kind: it
+# couldn't build these.  (index, name) in the timeline as a dump lists it,
+# from the "<dump>.wanted" beside the dump (scripts/fusion-wanted.mjs).
+WANTED = set()
+
+
+def read_wanted(stem):
+    WANTED.clear()
+    try:
+        with open(stem + ".wanted", encoding="utf-8") as f:
+            WANTED.update((w["index"], w["name"]) for w in json.load(f)["steps"])
+    except FileNotFoundError:
+        pass
+
+# What the import rebuilds from the feature itself, and what holds no solid.
+# Any other step's bodies are written out (brought_solids).
+REBUILT = {"adsk::fusion::" + k for k in (
+    "Sketch", "Canvas", "ConstructionPlane", "ConstructionAxis",
+    "ConstructionPoint", "Snapshot", "Joint", "AsBuiltJoint", "RigidGroup",
+    "ExtrudeFeature", "RevolveFeature", "SweepFeature", "PipeFeature",
+    "LoftFeature", "BoxFeature", "CylinderFeature", "SphereFeature",
+    "TorusFeature", "EmbossFeature", "FilletFeature", "ChamferFeature",
+    "CombineFeature", "CopyPasteBody", "CutPasteBody", "OffsetFacesFeature",
+    "DeleteFaceFeature", "MoveFeature", "SplitBodyFeature", "RemoveFeature",
+    "CircularPatternFeature", "RectangularPatternFeature",
+    "MeshConvertFeature",
+)}
+
+
+def volumes_after(feature):
+    """The volume of each solid the feature names, just after it."""
+    try:
+        own = each(feature.bodies)
+    except Exception:
+        return []
+    return [{**ref(b), "volume": b.volume} for b in own if b.isSolid]
+
+
+def solid_states(design):
+    """Each solid body by component, name and place among its namesakes, with
+    the numbers that change when the body does."""
+    out = {}
+    for comp in each(design.allComponents):
+        for b in each(comp.bRepBodies):
+            if not b.isSolid:
+                continue
+            n = sum(1 for k in out if k[:2] == (comp.name, b.name))
+            bb = b.boundingBox
+            out[(comp.name, b.name, n)] = {
+                "component": comp, "body": b, "ref": ref(b),
+                "state": [
+                    float("%.7g" % b.volume), b.faces.count, b.edges.count,
+                    *[round(x, 6) for x in arr(bb.minPoint) + arr(bb.maxPoint)],
+                ],
+            }
+    return out
+
+
+def turned(settings, changed):
+    """Set each (owner, property, value), noting in `changed` what each was."""
+    for owner, name, value in settings:
+        try:
+            was = getattr(owner, name)
+            if was != value:
+                setattr(owner, name, value)
+                changed.append((owner, name, was))
+        except Exception:
+            pass
+
+
+def turned_back(changed):
+    for owner, name, was in reversed(changed):
+        setattr(owner, name, was)
+
+
+def every_occurrence_seen(design):
+    """What shows every occurrence.  Isolating one hides everything else,
+    whatever its light bulb says."""
+    placed = list(each(design.rootComponent.allOccurrences))
+    return [(o, "isIsolated", False) for o in placed] + [
+        (o, "isLightBulbOn", True) for o in placed
+    ]
+
+
+def export_solids(design, component, bodies, written):
+    """The component's STEP file as the timeline stands, `bodies` shown;
+    `written` is what the dump says of each, and is told which could be seen."""
+    files = MESH_FILES["solids"] = MESH_FILES.get("solids", 0) + 1
+    path = "{}-solids-{}.step".format(MESH_FILES["stem"], files)
+    # Fusion leaves out a body that can't be seen, whichever light bulb hides
+    # it: its own, its Bodies folder's or an occurrence's of its component.
+    lights = [(b, "isLightBulbOn", True) for b in bodies]
+    lights.append((component, "isBodiesFolderLightBulbOn", True))
+    try:
+        placed = design.rootComponent.allOccurrencesByComponent(component)
+        lights += [(o, "isLightBulbOn", True) for o in each(placed)]
+    except Exception:
+        pass
+    changed = []
+    try:
+        turned(lights, changed)
+        # Something further off hides it: an occurrence around its
+        # component's, or another one isolated.
+        if not all(b.isVisible for b in bodies):
+            turned(every_occurrence_seen(design), changed)
+        for b, w in zip(bodies, written):
+            attempt(w, "visible", lambda: b.isVisible)
+        em = design.exportManager
+        if not em.execute(em.createSTEPExportOptions(path, component)):
+            raise RuntimeError("STEP export returned false")
+    finally:
+        turned_back(changed)
+    return os.path.basename(path)
+
+
+def brought_solids(o, design):
+    """The solids a step made or changed, exported, and those it used up."""
+    if MESH_FILES["stem"] is None:
+        return None
+    if not o.rollTo(True):
+        raise RuntimeError("rollTo(True) refused")
+    before = solid_states(design)
+    if not o.rollTo(False):
+        raise RuntimeError("rollTo(False) refused")
+    after = solid_states(design)
+    changed = {
+        k: s for k, s in after.items()
+        if k not in before or before[k]["state"] != s["state"]
+    }
+    gone = {k: s for k, s in before.items() if k not in after}
+    # A body moved into another component, unchanged, is the same body.
+    for k in list(gone):
+        moved = next(
+            (c for c in changed
+             if c not in before and changed[c]["state"] == gone[k]["state"]),
+            None,
+        )
+        if moved:
+            del gone[k], changed[moved]
+    if not changed and not gone:
+        return None
+    out = {"files": [], "gone": [s["ref"] for s in gone.values()]}
+    for name in dict.fromkeys(k[0] for k in changed):
+        own = [s for k, s in changed.items() if k[0] == name]
+        entry = {"component": name, "bodies": []}
+        for s in own:
+            b, bb = s["body"], s["body"].boundingBox
+            entry["bodies"].append({
+                **s["ref"], "component": name, "isSolid": True,
+                "volume": b.volume,
+                "min": arr(bb.minPoint), "max": arr(bb.maxPoint),
+                "shown": b.isLightBulbOn,
+            })
+        attempt(
+            entry, "file",
+            lambda: export_solids(
+                design, own[0]["component"], [s["body"] for s in own], entry["bodies"]
+            ),
+        )
+        out["files"].append(entry)
+    return out
+
 
 def mesh_triangles(m):
     """A PolygonMesh's points (flat, cm) and its faces as triangles (flat)."""
     points = list(m.nodeCoordinatesAsDouble)
     # Each list getter raises when its list is empty, so the counts decide.
-    tris = list(m.triangleNodeIndices) if m.triangleCount else []
+    # The triangle list already holds every quad as two triangles, though the
+    # API doesn't say so: a closed mesh with 17 quads had two triangles for
+    # each of its 122 nodes before them.  Version 18 added the quads again.
+    if m.triangleCount:
+        return points, list(m.triangleNodeIndices)
+    tris = []
     if m.quadCount:
         q = list(m.quadNodeIndices)
         for i in range(0, len(q), 4):
@@ -968,7 +1185,7 @@ def mesh_body(b):
         points, tris = mesh_triangles(m)
         out["nodes"] = len(points) // 3
         out["triangles"] = len(tris) // 3
-        out["split"] = {"quads": m.quadCount, "polygons": m.polygonCount}
+        out["quads"], out["polygons"] = m.quadCount, m.polygonCount
         key = hashlib.sha1(
             struct.pack("<%dd" % len(points), *points)
             + struct.pack("<%dI" % len(tris), *tris)
@@ -1007,11 +1224,25 @@ def occurrences(design):
     return out
 
 
-def export_step(design, path):
-    em = design.exportManager
-    opts = em.createSTEPExportOptions(path, design.rootComponent)
-    if not em.execute(opts):
-        raise RuntimeError("STEP export returned false")
+def export_step(design, path, hidden_too=False):
+    """The finished design's STEP file.  Fusion leaves out what is hidden,
+    unless `hidden_too` shows it all for as long as the export takes."""
+    changed = []
+    try:
+        if hidden_too:
+            for c in each(design.allComponents):
+                turned(
+                    [(c, "isBodiesFolderLightBulbOn", True)]
+                    + [(b, "isLightBulbOn", True) for b in each(c.bRepBodies)],
+                    changed,
+                )
+            turned(every_occurrence_seen(design), changed)
+        em = design.exportManager
+        opts = em.createSTEPExportOptions(path, design.rootComponent)
+        if not em.execute(opts):
+            raise RuntimeError("STEP export returned false")
+    finally:
+        turned_back(changed)
     return os.path.basename(path)
 
 
@@ -1047,6 +1278,8 @@ def probe(app, document, design, json_path):
     attempt(data, "upPreference", lambda: up_preference(app))
     MESH_FILES["stem"] = os.path.splitext(json_path)[0]
     MESH_FILES["written"] = {}
+    MESH_FILES["solids"] = 0
+    read_wanted(MESH_FILES["stem"])
     try:
         if parametric:
             data["timeline"] = timeline(design)
@@ -1055,7 +1288,11 @@ def probe(app, document, design, json_path):
     finally:
         MESH_FILES["stem"] = None
     step_path = os.path.splitext(json_path)[0] + ".step"
-    attempt(data, "step", lambda: export_step(design, step_path))
+    # With no timeline the file is all the import has to build from.
+    attempt(
+        data, "step",
+        lambda: export_step(design, step_path, hidden_too=not parametric),
+    )
 
     with open(json_path, "w") as f:
         json.dump(data, f, indent=1, default=repr)
