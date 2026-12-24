@@ -39,10 +39,15 @@ export function componentFrames(probe) {
 // (`steps` with their reads and writes, each tagged with its component).
 export function builtFrames(steps, frames) {
   const builtIn = new Map();
-  for (const s of steps)
+  for (const s of steps) {
+    // A pasted body keeps the place it was built in under its new name.
+    for (const [from, to] of s.kind === "paste" ? s.pairs : [])
+      if (builtIn.has(from) && !builtIn.has(to))
+        builtIn.set(to, builtIn.get(from));
     for (const w of s.writes ?? [])
       if (w.startsWith("body:") && !builtIn.has(w.slice(5)))
         builtIn.set(w.slice(5), frames.get(s.component) ?? new THREE.Matrix4());
+  }
   return builtIn;
 }
 

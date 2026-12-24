@@ -276,6 +276,43 @@ export function copyStep(entry, bodies, report) {
   return { kind: "copy", name, from: from[0].name, to: to[0].name };
 }
 
+// Bodies cut from one component and pasted into another: the same bodies,
+// under the names Fusion gave them there.  `pairs` holds only those renamed;
+// uniqueNames.js already carries a body that kept its name.  Several are
+// paired in the order the dump lists them.
+export function pasteStep(entry, bodies, patterns, report) {
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const names = (list) => items(list).map((b) => b.name);
+  const listed = names(entry.inputs?.sourceBody);
+  const made = names(entry.entity.bodies);
+  const from = listed.filter((n) => !made.includes(n));
+  const to = made.filter((n) => !listed.includes(n));
+  if (!listed.length) return skip("the dump doesn't say which bodies it moves");
+  if (to.length && from.length !== to.length)
+    return skip(
+      `it moves ${from.length} bodies and leaves ${to.length}, and the dump doesn't say which is which`,
+    );
+  const gone = from.find((n) => !bodies.has(n));
+  if (to.length && gone) return skip(`its body ${gone} was not imported`);
+  const pairs = to.map((n, i) => [from[i], n]);
+  const renamed = new Map(pairs);
+  for (const [a, b] of pairs) {
+    bodies.delete(a);
+    bodies.add(b);
+  }
+  // A pattern's copies are one body here, by whatever names they go.
+  for (const [k, copies] of patterns)
+    patterns.set(
+      k,
+      copies.map((n) => renamed.get(n) ?? n),
+    );
+  return { kind: "paste", name, pairs };
+}
+
 // A Fusion Split by a plane as PurpleCAD's plane-cut Split: one body into
 // the piece on each side.  The plane is a flat face's or a construction
 // plane's, extended to cut the whole body.  Fusion keeps the body's name for

@@ -8,6 +8,7 @@ import { applyDerivedShapes } from "../../sketchDerived.js";
 import { extrudeStep, loftStep } from "../features.js";
 import { tokenIdentity } from "../uniqueNames.js";
 import zlib from "zlib";
+import { pasteStep } from "../bodySteps.js";
 
 const read = (name) =>
   JSON.parse(fs.readFileSync(`test-files/${name}`, "utf8"));
@@ -114,6 +115,44 @@ describe("planFromProbe", () => {
     expect(planFromProbe(probe).report).toContain(
       "Both: not imported yet, because it puts 2 bodies in a new component, not one",
     );
+  });
+
+  // Cut and pasted bodies are the same bodies under new names.  A pattern's
+  // copies are one body here, so the renamed ones must still count as copies:
+  // a step on one of them would otherwise change them all.
+  it("renames pasted bodies, and still knows a pattern's copies by the new names", () => {
+    const body = (...names) => ({
+      items: names.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+    });
+    const paste = (from, to) => ({
+      name: "Paste",
+      entityType: "adsk::fusion::CutPasteBody",
+      entity: { bodies: body(...to) },
+      inputs: { sourceBody: body(...from) },
+    });
+    const run = (from, to) => {
+      const bodies = new Set(["A", "B", "Lid"]);
+      const patterns = new Map([["A", ["A", "B"]]]);
+      const report = [];
+      const step = pasteStep(paste(from, to), bodies, patterns, report);
+      return { step, bodies: [...bodies].sort(), patterns, report };
+    };
+    const both = run(["A", "B"], ["Foot", "Foot (1)"]);
+    expect(both.step.pairs).toEqual([
+      ["A", "Foot"],
+      ["B", "Foot (1)"],
+    ]);
+    expect(both.bodies).toEqual(["Foot", "Foot (1)", "Lid"]);
+    expect(both.patterns.get("A")).toEqual(["Foot", "Foot (1)"]);
+
+    const kept = run(["Lid"], ["Lid"]);
+    expect(kept.step.pairs).toEqual([]);
+    expect(kept.report).toEqual([]);
+
+    const uneven = run(["A", "B"], ["Foot"]);
+    expect(uneven.step).toBeNull();
+    expect(uneven.bodies).toEqual(["A", "B", "Lid"]);
+    expect(uneven.report[0]).toContain("moves 2 bodies and leaves 1");
   });
 
   // Fusion's CopyPasteBody names its source and its copy; with more than one

@@ -41,6 +41,7 @@ import {
   bevelSteps,
   combineSteps,
   copyStep,
+  pasteStep,
   offsetFacesStep,
   deleteFacesStep,
   moveStep,
@@ -133,6 +134,11 @@ export function stepIO(step) {
       };
     case "copy":
       return { reads: bodies([step.from]), writes: bodies([step.to]) };
+    case "paste":
+      return {
+        reads: bodies(step.pairs.map(([from]) => from)),
+        writes: bodies(step.pairs.flat()),
+      };
     case "primitive":
       return { reads: [], writes: bodies(step.bodyNames) };
     case "move":
@@ -536,6 +542,8 @@ export function planFromProbe(probe, { up } = {}) {
     else if (k === "CombineFeature")
       planned = combineSteps(entry, bodies, report);
     else if (k === "CopyPasteBody") planned = [copyStep(entry, bodies, report)];
+    else if (k === "CutPasteBody")
+      planned = [pasteStep(entry, bodies, patterns, report)];
     else if (k === "OffsetFacesFeature")
       planned = [offsetFacesStep(entry, bodies, here, report)];
     else if (k === "DeleteFaceFeature")

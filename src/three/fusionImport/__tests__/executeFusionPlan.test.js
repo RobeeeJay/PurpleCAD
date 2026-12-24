@@ -2739,6 +2739,41 @@ describe("executeFusionPlan", () => {
     ).toEqual([-7, 0, 1, 3, 20, 9]);
   }, 60000);
 
+  // An arm cuff's plate, cut from one component and pasted into another: the
+  // step was skipped, so the body kept its old name and every later step on
+  // the new one was refused.
+  it("carries a cut and pasted body on under its new name", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const body = (name) => ({
+      items: [{ type: "adsk::fusion::BRepBody", name }],
+    });
+    probe.timeline.push(
+      {
+        name: "CutPasteBodies1",
+        entityType: "adsk::fusion::CutPasteBody",
+        entity: { bodies: body("Lid") },
+        inputs: { sourceBody: body("Plate") },
+      },
+      {
+        name: "CopyPasteBodies1",
+        entityType: "adsk::fusion::CopyPasteBody",
+        entity: { sourceBody: body("Lid"), bodies: body("Lid (1)") },
+      },
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    const notes = result.notes.join("\n");
+    expect(result.ok, notes).toBe(true);
+    expect(notes).not.toContain("not imported");
+    const names = useStore
+      .getState()
+      .items.filter((i) => i.type !== "sketch" && i.visible !== false)
+      .map((i) => i.name);
+    expect(names.sort()).toEqual(["Lid", "Lid (1)"]);
+  }, 60000);
+
   // The coaster's pattern: copy a body, then turn only the copy.  The copy
   // must start exactly on the original and keep its own place after a full
   // recalculation, while the original doesn't move.

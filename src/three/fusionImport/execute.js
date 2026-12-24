@@ -758,6 +758,15 @@ export async function executeFusionPlan(
         bodies.set(step.to, id);
         built.push({ step: step.name, id });
         await waitForSettled();
+      } else if (step.kind === "paste") {
+        const store = useStore.getState();
+        const ids = step.pairs.map(([from]) => bodies.get(from));
+        for (const [from] of step.pairs) bodies.delete(from);
+        // Backwards, so a pattern's copies, one body here, take the first name.
+        step.pairs.forEach(([, to], i) => bodies.set(to, ids[i]));
+        for (const [, to] of step.pairs.toReversed())
+          store.renameItem(bodies.get(to), shown(to));
+        built.push(...ids.map((id) => ({ step: step.name, id })));
       } else if (step.kind === "move") {
         for (const id of new Set(step.bodyNames.map((n) => bodies.get(n)))) {
           moveBody(id, step.matrix);
