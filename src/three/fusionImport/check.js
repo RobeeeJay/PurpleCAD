@@ -89,8 +89,13 @@ export function stepCheck({
   unbuilt,
   bringInstead,
 }) {
-  // Bodies already said to be wrong, which later steps on them are too.
-  const wrong = new Set();
+  // Bodies already said to be wrong, and by how much: later steps on them are
+  // wrong too, and only worth saying again when it has got much worse.  Said
+  // once and never again, a speaker's back was reported 1.4% too small and
+  // ended as a sliver of it.
+  const wrong = new Map();
+  const known = (b) =>
+    wrong.has(b.name) && apart(b.ours, b.fusion) <= 3 * wrong.get(b.name);
   return async (step, entry) => {
     const measured = plan.measured?.get(entry);
     if (!measured || unbuilt.has(entry) || step.kind === "solids") return;
@@ -117,8 +122,8 @@ export function stepCheck({
         return;
       }
     }
-    if (off.every((b) => wrong.has(b.name))) return;
-    for (const b of off) wrong.add(b.name);
+    if (off.every(known)) return;
+    for (const b of off) wrong.set(b.name, apart(b.ours, b.fusion));
     unbuilt.add(entry);
     notes.push(
       `${step.name}: ${off.map((b) => offBy(b, shown(b.name))).join(", ")}, against Fusion's`,

@@ -474,6 +474,16 @@ describe("Fusion bodies with no timeline", () => {
       expect(said).toContain("Move1: Base came out 61% too small");
     }, 30000);
 
+    it("are asked for again when a body that was a little off gets much worse", async () => {
+      const { result, said } = await withBase(
+        move(2 * Math.PI * 1.01),
+        move(16),
+      );
+      expect(result.unbuilt, said).toEqual([1, 2]);
+      expect(said).toContain("Base came out 0.99% too small");
+      expect(said).toContain("Base came out 61% too small");
+    }, 30000);
+
     it("stay out when only Fusion's figure for the volume is off", async () => {
       // 0.5% off the cylinder's, whose solid in the file is the exact one.
       const { result, drawn, said } = await withBase({
