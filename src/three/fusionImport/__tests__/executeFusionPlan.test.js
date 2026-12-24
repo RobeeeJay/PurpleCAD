@@ -2691,6 +2691,54 @@ describe("executeFusionPlan", () => {
     expect(box(), "after a full recalculation").toEqual(expected);
   }, 60000);
 
+  // An Align gives Fusion's API no definition, and a point-to-point move gives
+  // its two points as they are after it, one on the other.  Both used to be
+  // left out, and every later step was built on a body in the wrong place.
+  it("moves a body by the feature's own matrix when its kind says nothing", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const plate = [{ type: "adsk::fusion::BRepBody", name: "Plate" }];
+    const at = { geometry: { array: [1, 1, 1] } };
+    const move = (name, definition, array) => ({
+      name,
+      entityType: "adsk::fusion::MoveFeature",
+      entity: { bodies: { items: plate }, definition, transform: { array } },
+      inputs: { inputEntities: { items: plate } },
+    });
+    probe.timeline.push(
+      move(
+        "Align1",
+        { error: "2 : InternalValidationError : false" },
+        // A quarter turn about Z.
+        [0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      ),
+      move(
+        "Move1",
+        {
+          type: "adsk::fusion::MoveFeaturePointToPointDefinition",
+          originPoint: at,
+          targetPoint: at,
+        },
+        [1, 0, 0, 0.3, 0, 1, 0, 0, 0, 0, 1, 0.1, 0, 0, 0, 1],
+      ),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const p = useStore
+      .getState()
+      .items.filter((i) => i.name === "Plate" && i.visible !== false)
+      .at(-1);
+    const { lo, hi } = measure(p);
+    // 20 x 10 x 8 mm from the origin, turned to x -10..0 and y 0..20, then
+    // +3 mm in x and +1 mm up.
+    expect(
+      [...lo, ...hi].map((v) => +v.toFixed(3) + 0),
+      result.notes.join("\n"),
+    ).toEqual([-7, 0, 1, 3, 20, 9]);
+  }, 60000);
+
   // The coaster's pattern: copy a body, then turn only the copy.  The copy
   // must start exactly on the original and keep its own place after a full
   // recalculation, while the original doesn't move.

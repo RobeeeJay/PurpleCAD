@@ -29,11 +29,38 @@ beforeAll(async () => {
   if (dump) await ensureOcc();
 }, 60000);
 
+// A font collection (.ttc) as one font file per face, each with its tables
+// copied out, and a plain font file as itself.
+function faces(bytes) {
+  if (bytes.toString("latin1", 0, 4) !== "ttcf") return [bytes];
+  return Array.from({ length: bytes.readUInt32BE(8) }, (_, k) => {
+    const at = bytes.readUInt32BE(12 + 4 * k);
+    const count = bytes.readUInt16BE(at + 4);
+    const head = Buffer.from(bytes.subarray(at, at + 12 + 16 * count));
+    const parts = [head];
+    let end = head.length;
+    for (let t = 0; t < count; t++) {
+      const entry = 12 + 16 * t;
+      const [from, size] = [entry + 8, entry + 12].map((o) =>
+        head.readUInt32BE(o),
+      );
+      head.writeUInt32BE(end, entry + 8);
+      const padded = Buffer.alloc((size + 3) & ~3);
+      bytes.copy(padded, 0, from, from + size);
+      parts.push(padded);
+      end += padded.length;
+    }
+    return Buffer.concat(parts);
+  });
+}
+
 // The app finds installed fonts through the browser, which hands back each
-// font file; this lists the same files from the OS's font folders (macOS's;
-// elsewhere none are found and texts are left out as before).  A collection
-// (.ttc) is left out: the app's font loader can't read one either.  Read only
-// when a design has text, about 0.6 s for this Mac's 266 fonts.
+// face as a font file of its own, one from a collection included (measured in
+// Electron: Futura.ttc's Bold comes as 176,800 of its 465,140 bytes).  This
+// lists the same faces from the OS's font folders (macOS's; elsewhere none
+// are found and texts are left out as before).  Collections used to be left
+// out as unreadable, which they never were in the app: five designs lost
+// texts here that import there.  Read only when a design has text.
 setLocalFontSource(async () => {
   const dirs = [
     "/System/Library/Fonts",
@@ -43,28 +70,30 @@ setLocalFontSource(async () => {
   ];
   const fonts = [];
   for (const dir of dirs.filter((d) => fs.existsSync(d)))
-    for (const name of fs.readdirSync(dir)) {
-      if (!/\.(ttf|otf)$/i.test(name)) continue;
-      const bytes = fs.readFileSync(path.join(dir, name));
-      const buffer = bytes.buffer.slice(
-        bytes.byteOffset,
-        bytes.byteOffset + bytes.length,
-      );
-      try {
-        const font = opentype.parse(buffer, { lowMemory: true });
-        // getEnglishName misses a name kept only per platform (Kefa III's).
-        const name = (key) =>
-          ["windows", "macintosh", "unicode"]
-            .map((p) => font.names[p]?.[key]?.en)
-            .find(Boolean);
-        if (name("fontFamily"))
-          fonts.push({
-            family: name("fontFamily"),
-            style: name("fontSubfamily") ?? "",
-            blob: async () => new Blob([buffer]),
-          });
-      } catch {
-        // A font opentype.js can't read, which the app can't load either.
+    for (const file of fs.readdirSync(dir)) {
+      // Fusion can't set text in colour emoji, and its file is 190 MB.
+      if (!/\.(ttf|otf|ttc)$/i.test(file) || /emoji/i.test(file)) continue;
+      for (const face of faces(fs.readFileSync(path.join(dir, file)))) {
+        const buffer = face.buffer.slice(
+          face.byteOffset,
+          face.byteOffset + face.length,
+        );
+        try {
+          const font = opentype.parse(buffer, { lowMemory: true });
+          // getEnglishName misses a name kept only per platform (Kefa III's).
+          const name = (key) =>
+            ["windows", "macintosh", "unicode"]
+              .map((p) => font.names[p]?.[key]?.en)
+              .find(Boolean);
+          if (name("fontFamily"))
+            fonts.push({
+              family: name("fontFamily"),
+              style: name("fontSubfamily") ?? "",
+              blob: async () => new Blob([buffer]),
+            });
+        } catch {
+          // A font opentype.js can't read, which the app can't load either.
+        }
       }
     }
   return fonts;
