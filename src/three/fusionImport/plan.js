@@ -10,7 +10,11 @@
 
 import { entriesPastMarker } from "./marker.js";
 import { textBoxLines } from "./texts.js";
-import { patternStep, rectangularPatternSteps } from "./patterns.js";
+import {
+  mirrorSteps,
+  patternStep,
+  rectangularPatternSteps,
+} from "./patterns.js";
 import { builtFrames, componentFrames, planComponents } from "./components.js";
 import { uniqueNames } from "./uniqueNames.js";
 import {
@@ -134,6 +138,8 @@ export function stepIO(step) {
       };
     case "copy":
       return { reads: bodies([step.from]), writes: bodies([step.to]) };
+    case "mirror":
+      return { reads: bodies([step.source]), writes: bodies([step.to]) };
     case "paste":
       return {
         reads: bodies(step.pairs.map(([from]) => from)),
@@ -558,6 +564,11 @@ export function planFromProbe(probe, { up } = {}) {
       planned = [patternStep(entry, bodies, here, report)];
     else if (k === "RectangularPatternFeature")
       planned = rectangularPatternSteps(entry, bodies, here, report);
+    else if (k === "MirrorFeature")
+      planned = mirrorSteps(entry, bodies, here, report, (token, own) => {
+        const plane = planes.get(token);
+        return plane && liesOnPlane(own, plane) ? token : null;
+      });
     // A generic Feature is a mesh inserted only if it brought a new mesh
     // body; Fusion lists other kinds the same way (Modify, MoveFace).
     else if (

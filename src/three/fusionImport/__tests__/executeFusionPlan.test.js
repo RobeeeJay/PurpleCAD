@@ -2739,6 +2739,86 @@ describe("executeFusionPlan", () => {
     ).toEqual([-7, 0, 1, 3, 20, 9]);
   }, 60000);
 
+  // A mirror used to come in as Fusion's finished body, which no variable
+  // changes.  The plate is 20 x 10 x 8 mm from the origin.
+  describe("a mirrored body", () => {
+    const mirrored = async (plane, isCombine, made, ...before) => {
+      useStore.getState().newDocument();
+      const probe = JSON.parse(
+        fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+      );
+      const body = (name) => ({ type: "adsk::fusion::BRepBody", name });
+      probe.timeline.push(...before, {
+        name: "Mirror1",
+        entityType: "adsk::fusion::MirrorFeature",
+        entity: {
+          isCombine,
+          bodies: { items: [...made, "Plate"].map(body) },
+          mirrorPlane: plane,
+        },
+        inputs: { inputEntities: { items: [body("Plate")] } },
+      });
+      const result = await executeFusionPlan(planFromProbe(probe));
+      expect(result.failed, result.notes.join("\n")).toEqual([]);
+      const { items } = useStore.getState();
+      const boxes = Object.fromEntries(
+        items
+          .filter((i) => i.geometryData && i.visible !== false)
+          .map((i) => {
+            const { lo, hi } = measure(i);
+            return [i.name, [...lo, ...hi].map((v) => +v.toFixed(3) + 0)];
+          }),
+      );
+      return { boxes, planes: items.filter((i) => i.type === "plane") };
+    };
+    const face = {
+      type: "adsk::fusion::BRepFace",
+      centroid: [2, 0.5, 0.4],
+      normal: [1, 0, 0],
+    };
+
+    it("follows its Plane, a hidden one where Fusion mirrored in a face", async () => {
+      const { boxes, planes } = await mirrored(face, false, ["Other"]);
+      expect(boxes.Other).toEqual([20, 0, 0, 40, 10, 8]);
+      expect(planes.map((p) => [p.name, p.visible])).toEqual([
+        ["Mirror1 plane", false],
+      ]);
+      const other = useStore
+        .getState()
+        .items.find((i) => i.name === "Other").regenerator;
+      expect(other).toMatchObject({
+        patternType: "mirror",
+        planeId: planes[0].id,
+      });
+    }, 60000);
+
+    it("is joined to its source where Fusion joined them", async () => {
+      const { boxes } = await mirrored(face, true, []);
+      expect(boxes).toEqual({ Plate: [0, 0, 0, 40, 10, 8] });
+    }, 60000);
+
+    it("uses the design's own construction plane", async () => {
+      const at = {
+        type: "adsk::fusion::ConstructionPlane",
+        name: "Middle",
+        entityToken: "middle",
+        geometry: {
+          origin: { array: [0, -1, 0] },
+          normal: { array: [0, 1, 0] },
+          uDirection: { array: [1, 0, 0] },
+          vDirection: { array: [0, 0, -1] },
+        },
+      };
+      const { boxes, planes } = await mirrored(at, false, ["Other"], {
+        name: "Middle",
+        entityType: "adsk::fusion::ConstructionPlane",
+        entity: at,
+      });
+      expect(boxes.Other).toEqual([0, -30, 0, 20, -20, 8]);
+      expect(planes.map((p) => p.name)).toEqual(["Middle"]);
+    }, 60000);
+  });
+
   // An arm cuff's plate, cut from one component and pasted into another: the
   // step was skipped, so the body kept its old name and every later step on
   // the new one was refused.

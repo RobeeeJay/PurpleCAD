@@ -51,6 +51,18 @@ export function builtFrames(steps, frames) {
   return builtIn;
 }
 
+// Gives pasted bodies their new names (bodySteps.js#pasteStep); returns their
+// ids.  Renamed backwards, so a pattern's copies, one body here, end with the
+// first one's name.
+export function pasteBodies(step, bodies, shown) {
+  const ids = step.pairs.map(([from]) => bodies.get(from));
+  for (const [from] of step.pairs) bodies.delete(from);
+  step.pairs.forEach(([, to], i) => bodies.set(to, ids[i]));
+  for (const [, to] of step.pairs.toReversed())
+    useStore.getState().renameItem(bodies.get(to), shown(to));
+  return ids;
+}
+
 export function planComponents(
   probe,
   toScene,

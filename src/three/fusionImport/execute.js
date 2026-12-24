@@ -31,13 +31,13 @@ import { activePrecision } from "../resolution.js";
 import { polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
 import { extrudeProfile } from "../../api/profiles.js";
 import { waitForSettled } from "../../api/settle.js";
-import { duplicateBody, patternBody } from "../duplicateBody.js";
+import { duplicateBody, mirrorBody, patternBody } from "../duplicateBody.js";
 import { addLoft, addRevolve, addSweep, lumpNames } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
 import { addSolids, removeBody } from "./solids.js";
 import { canBring, stepCheck } from "./check.js";
 import { taperBody } from "./taper.js";
-import { moveBody, placeComponents } from "./components.js";
+import { moveBody, pasteBodies, placeComponents } from "./components.js";
 import { commitBoolean } from "../booleanCommit.js";
 import {
   isSliver,
@@ -759,14 +759,17 @@ export async function executeFusionPlan(
         built.push({ step: step.name, id });
         await waitForSettled();
       } else if (step.kind === "paste") {
-        const store = useStore.getState();
-        const ids = step.pairs.map(([from]) => bodies.get(from));
-        for (const [from] of step.pairs) bodies.delete(from);
-        // Backwards, so a pattern's copies, one body here, take the first name.
-        step.pairs.forEach(([, to], i) => bodies.set(to, ids[i]));
-        for (const [, to] of step.pairs.toReversed())
-          store.renameItem(bodies.get(to), shown(to));
-        built.push(...ids.map((id) => ({ step: step.name, id })));
+        for (const id of pasteBodies(step, bodies, shown))
+          built.push({ step: step.name, id });
+      } else if (step.kind === "mirror") {
+        const id = await mirrorBody(
+          bodies.get(step.source),
+          planes.get(step.plane),
+          shown(step.to),
+        );
+        bodies.set(step.to, id);
+        built.push({ step: step.name, id });
+        await waitForSettled();
       } else if (step.kind === "move") {
         for (const id of new Set(step.bodyNames.map((n) => bodies.get(n)))) {
           moveBody(id, step.matrix);
