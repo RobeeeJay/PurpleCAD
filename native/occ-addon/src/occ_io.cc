@@ -291,6 +291,9 @@ Val ReleaseShape(Js& js) {
   return js.makeUndefined();
 }
 
+// How often a remembered result was handed back, for tests.
+Val RememberedHitCount(Js& js) { return js.makeNumber(RememberedHits()); }
+
 Val ClearAll(Js& js) {
   ClearStore();
   return js.makeUndefined();
@@ -928,6 +931,7 @@ const std::vector<occjs::Op>& occjs::Ops() {
       {"shapeFromBrep", Guarded<ShapeFromBrep>},
       {"clearAll", Guarded<ClearAll>},
       {"shapeCount", Guarded<ShapeCount>},
+      {"rememberedHits", Guarded<RememberedHitCount>},
       {"setCancelBuffer", Guarded<SetCancelBuffer>},
   };
   return ops;

@@ -131,6 +131,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
+#include <functional>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -226,6 +228,14 @@ TopoDS_Shape FetchShape(int id);
 ShapeRecord FetchRecord(int id);
 void ReleaseStored(int id);
 void ClearStore();
+
+// A slow op's result, kept under a digest of the shapes it was built from
+// (and `op`, which must hold every other argument).
+using Digest = std::pair<uint64_t, uint64_t>;
+Digest DigestOf(const std::string& op, const std::vector<TopoDS_Shape>& in);
+TopoDS_Shape RememberedOr(const Digest& key,
+                          const std::function<TopoDS_Shape()>& build);
+int RememberedHits();
 size_t StoreSize();
 
 gp_Trsf BuildTransform(double tx, double ty, double tz, double rx, double ry,

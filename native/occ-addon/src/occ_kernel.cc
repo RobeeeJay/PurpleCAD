@@ -3,6 +3,11 @@
 #include "occ_core.h"
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <TColStd_Array1OfInteger.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
+#include <BinTools.hxx>
+#include <chrono>
+#include <list>
+#include <streambuf>
 
 namespace occ {
 
@@ -75,9 +80,126 @@ void ReleaseStored(int id) {
   g_shapes.erase(id);
 }
 
+// ── Slow results, remembered by their input ─────────────────────────────
+// Every op rebuilds its body from the whole recipe, so a timeline of n steps
+// builds its first boolean n times over: a Fusion speaker spent 100 s of its
+// first two minutes on one 7 s cut.  A slow result is kept under a digest of
+// the exact shapes it was made from, and an identical request gets a copy.
+// The digest reads the shapes, not their ids or addresses, so nothing here
+// can go stale: any change to an input is another question.
+
+// Two FNV-style digests side by side; bytes go in and nothing is stored.
+class DigestBuf : public std::streambuf {
+ public:
+  Digest digest() {
+    if (used_ > 0) {
+      while (used_ < 8) word_[used_++] = 0;
+      Mix();
+    }
+    return {a_, b_ ^ bytes_};
+  }
+
+ protected:
+  int_type overflow(int_type c) override {
+    if (c != traits_type::eof()) Put(static_cast<char>(c));
+    return traits_type::not_eof(c);
+  }
+  std::streamsize xsputn(const char* s, std::streamsize n) override {
+    for (std::streamsize i = 0; i < n; i++) Put(s[i]);
+    return n;
+  }
+  // BinTools records where it is in the stream as it writes.
+  pos_type seekoff(off_type, std::ios_base::seekdir,
+                   std::ios_base::openmode) override {
+    return pos_type(static_cast<off_type>(bytes_));
+  }
+
+ private:
+  void Put(char c) {
+    word_[used_++] = c;
+    bytes_++;
+    if (used_ == 8) Mix();
+  }
+  void Mix() {
+    uint64_t w;
+    std::memcpy(&w, word_, 8);
+    a_ = (a_ ^ w) * 0x9E3779B97F4A7C15ull;
+    a_ ^= a_ >> 32;
+    b_ = (b_ + w) * 0xC2B2AE3D27D4EB4Full;
+    b_ ^= b_ >> 29;
+    used_ = 0;
+  }
+  char word_[8];
+  int used_ = 0;
+  uint64_t bytes_ = 0;
+  uint64_t a_ = 0xCBF29CE484222325ull, b_ = 0x84222325CBF29CE4ull;
+};
+
+struct Remembered {
+  Digest key;
+  TopoDS_Shape shape;
+  int faces;
+};
+static std::list<Remembered> g_remembered;  // the most recently used first
+static int g_rememberedFaces = 0;
+static int g_rememberedHits = 0;
+// Below this a rebuild costs about what the copy does.
+static const double kSlowSeconds = 0.1;
+// Bounds the memory: about ten bodies as heavy as the heaviest seen (a
+// texture-cut lamp shade), or every slow step of an ordinary design.
+static const int kRememberedFaces = 200000;
+
+Digest DigestOf(const std::string& op, const std::vector<TopoDS_Shape>& in) {
+  DigestBuf buf;
+  std::ostream out(&buf);
+  out << op << '|' << in.size() << '|';
+  for (const TopoDS_Shape& s : in) {
+    // Without the triangles: whether a body has been drawn changes nothing.
+    BinTools::Write(s, out, Standard_False, Standard_False,
+                    BinTools_FormatVersion_CURRENT);
+    out << '|';
+  }
+  return buf.digest();
+}
+
+TopoDS_Shape RememberedOr(const Digest& key,
+                          const std::function<TopoDS_Shape()>& build) {
+  // A copy both ways: OCC widens tolerances and hangs meshes on the shapes it
+  // is given, and what is kept must stay as it was built.
+  auto copyOf = [](const TopoDS_Shape& s) {
+    return BRepBuilderAPI_Copy(s, Standard_True, Standard_False).Shape();
+  };
+  for (auto it = g_remembered.begin(); it != g_remembered.end(); ++it) {
+    if (it->key != key) continue;
+    g_remembered.splice(g_remembered.begin(), g_remembered, it);
+    g_rememberedHits++;
+    return copyOf(g_remembered.front().shape);
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  TopoDS_Shape result = build();
+  const std::chrono::duration<double> took =
+      std::chrono::steady_clock::now() - t0;
+  if (result.IsNull() || CancelRequested() || took.count() < kSlowSeconds)
+    return result;
+  int faces = 0;
+  for (TopExp_Explorer f(result, TopAbs_FACE); f.More(); f.Next()) faces++;
+  if (faces > kRememberedFaces) return result;
+  g_remembered.push_front({key, copyOf(result), faces});
+  g_rememberedFaces += faces;
+  while (g_rememberedFaces > kRememberedFaces) {
+    g_rememberedFaces -= g_remembered.back().faces;
+    g_remembered.pop_back();
+  }
+  return result;
+}
+
+int RememberedHits() { return g_rememberedHits; }
+
 void ClearStore() {
   std::lock_guard<std::mutex> lk(g_mu);
   g_shapes.clear();
+  g_remembered.clear();
+  g_rememberedFaces = 0;
 }
 
 size_t StoreSize() {
