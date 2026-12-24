@@ -436,6 +436,19 @@ Val ShapeSolids(Js& js) {
   return out;
 }
 
+// makeCompound(ids) → one shape holding all of them as they are.  For solids
+// known to be apart: a union of the Jeff Cup's 25 lumps, 8,688 faces between
+// them, ran out of memory looking for where they meet.
+Val MakeCompound(Js& js) {
+  Val ids = js[0];
+  BRep_Builder builder;
+  TopoDS_Compound all;
+  builder.MakeCompound(all);
+  for (uint32_t i = 0; i < js.length(ids); i++)
+    builder.Add(all, FetchShape(js.int32(js.at(ids, i))));
+  return js.makeNumber(StoreShape(all));
+}
+
 // makeSolidFromMesh(positions: Float64Array, indices: Uint32Array|null) → shapeId
 // Sew a triangle soup into a shell and make a solid, so imported meshes (STL, or
 // a tessellated STEP) can take part in boolean operations.  Coplanar triangles
@@ -900,6 +913,7 @@ const std::vector<occjs::Op>& occjs::Ops() {
       {"exportSTEP", Guarded<ExportSTEP>},
       {"importSTEP", Guarded<ImportSTEP>},
       {"shapeSolids", Guarded<ShapeSolids>},
+      {"makeCompound", Guarded<MakeCompound>},
       {"makeSolidFromMesh", Guarded<MakeSolidFromMesh>},
       {"weldMesh", Guarded<WeldMesh>},
       {"simplifyMesh", Guarded<SimplifyMesh>},

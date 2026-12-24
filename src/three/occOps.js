@@ -3085,9 +3085,7 @@ async function importStepSolids({ stepText, printPrecision, groups }) {
   try {
     const shapes = groups
       ? groups.map((group) => {
-          const lumps = group.map((k) => solids[k]);
-          if (lumps.length < 2) return lumps[0];
-          const all = occ.booleanOp(lumps, "union");
+          const all = occ.makeCompound(group.map((k) => solids[k]));
           solids.push(all);
           return all;
         })
@@ -3175,7 +3173,9 @@ function itemVolume({ source, sourceShapeId, allItems, printPrecision }) {
   );
   if (id == null) return null;
   try {
-    // Adaptive: the fixed-order default misreads ruled faces.
+    // Adaptive, as the fixed-order default misreads ruled faces, but to no
+    // more than a caller comparing two bodies needs: 1e-4 took 48 s on a
+    // freeform flower.
     const { x, y, z } = source.scale ?? { x: 1, y: 1, z: 1 };
     return Math.abs(occ.shapeVolume(id, 1e-6) * x * y * z);
   } finally {

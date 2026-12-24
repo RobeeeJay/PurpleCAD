@@ -378,6 +378,7 @@ Val SetCancelBuffer(Js& js);
 Val ExportSTEP(Js& js);
 Val ImportSTEP(Js& js);
 Val ShapeSolids(Js& js);
+Val MakeCompound(Js& js);
 Val MakeSolidFromMesh(Js& js);
 Val RebuildSurfaces(Js& js);
 Val MakeCubeTessellated(Js& js);
