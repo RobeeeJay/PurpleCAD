@@ -15,6 +15,7 @@
 #include <BRepGProp_Face.hxx>
 #include <BRepGProp_Vinert.hxx>
 #include <ShapeFix_Solid.hxx>
+#include <DESTEP_Parameters.hxx>
 
 namespace occ {
 
@@ -438,16 +439,50 @@ Val ShapeFromBrep(Js& js) {
   return js.makeNumber(StoreShape(shape));
 }
 
-Val ImportSTEP(Js& js) {
-  std::string content = js.string(js[0]);
+static TopoDS_Shape ReadStep(const std::string& content, double precision) {
   std::istringstream iss(content);
   STEPControl_Reader reader;
-  IFSelect_ReturnStatus status = reader.ReadStream("import.step", iss);
-  if (status != IFSelect_RetDone)
+  DESTEP_Parameters params;
+  params.InitFromStatic();
+  if (precision > 0) {
+    params.ReadPrecisionMode = DESTEP_Parameters::ReadMode_Precision_User;
+    params.ReadPrecisionVal = precision;
+  }
+  if (reader.ReadStream("import.step", params, iss) != IFSelect_RetDone)
     throw std::runtime_error("STEP read failed");
   reader.TransferRoots();
-  TopoDS_Shape shape = reader.OneShape();
+  return reader.OneShape();
+}
+
+// Solids of `shape` that are invalid and have a face turned inside out: its
+// outline walked the wrong way, so its area is negative.
+static int InsideOutSolids(const TopoDS_Shape& shape) {
+  int count = 0;
+  for (TopExp_Explorer so(shape, TopAbs_SOLID); so.More(); so.Next()) {
+    bool turned = false;
+    for (TopExp_Explorer f(so.Current(), TopAbs_FACE); f.More() && !turned;
+         f.Next()) {
+      GProp_GProps props;
+      BRepGProp::SurfaceProperties(f.Current(), props);
+      turned = props.Mass() < 0;
+    }
+    if (turned && !BRepCheck_Analyzer(so.Current()).IsValid()) count++;
+  }
+  return count;
+}
+
+Val ImportSTEP(Js& js) {
+  const std::string content = js.string(js[0]);
+  TopoDS_Shape shape = ReadStep(content, 0);
   if (shape.IsNull()) throw std::runtime_error("STEP file produced no shape");
+  // The file states its accuracy (Fusion: 0.01 mm), and OCC takes an edge
+  // shorter than that for a point.  An outline with a real edge that short can
+  // come apart: a cupcake's walls read inside out, a third of its volume gone.
+  // Not read this tightly from the start: that turns faces of other files.
+  if (const int broken = InsideOutSolids(shape)) {
+    const TopoDS_Shape tight = ReadStep(content, 1e-5);
+    if (!tight.IsNull() && InsideOutSolids(tight) < broken) shape = tight;
+  }
   return js.makeNumber(StoreShape(shape));
 }
 
