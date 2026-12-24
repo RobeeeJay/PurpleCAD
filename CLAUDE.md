@@ -594,6 +594,14 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   disc wall (open at the hook) and ring wall became one cylinder face from 0
   to 7.67 rad, and its rim wouldn't fillet (below). The bevels' unify retries
   use it too.
+  **The unifier can also break a round face it leaves unmerged, and draw it
+  right.** Half a part joined to its mirror image, a bore centred on the
+  mirror plane, came back invalid with one half-cylinder's area negative (22
+  of 28 simple cases; a Fusion chip holder measured 110.7 cm3 for 68.5).
+  `UnifyWithinATurn` checks its round faces and keeps the edges of a broken
+  one on a second go. Both goes work on COPIES: the unifier writes to the
+  body it is given, so a second go on the same body stayed broken, and a
+  bevel's retry spoiled the stored body (`filletPicks.test.js`).
 
 - **A slow boolean's result is remembered under its inputs' exact shape**
   (`RememberedOr`, occ_kernel.cc).  Every op rebuilds its body from the whole

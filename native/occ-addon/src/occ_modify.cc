@@ -1,6 +1,7 @@
 #include "occ_core.h"
 #include <TopoDS_Iterator.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <functional>
 
 namespace occ {
@@ -18,43 +19,81 @@ bool WiderThanATurn(const TopoDS_Face& face) {
          (s.IsVPeriodic() && v1 - v0 > s.VPeriod() + 1e-6);
 }
 
-// UnifySameDomain, except where unifying merged faces of one periodic surface
-// into a face that goes more than a full turn round it.  The Fusion medal's
-// ring wall and its backing disc became one cylinder face from 0 to 7.67 rad
-// -- the disc's wall, open at the hook, glued to the ring's full turn across
-// the period -- and MakeFillet's walk along its rim failed at any radius
-// (StripeStatus WalkingFailure).  BRepCheck calls the face valid; nothing but
-// a fillet minds.  Those faces are unified again with the edges between them
-// kept, so they stay apart, each within a turn.
+// UnifySameDomain, except where unifying spoils a round face:
+//
+// - It merges faces of one periodic surface into a face that goes more than a
+//   full turn round it.  The Fusion medal's ring wall and its backing disc
+//   became one cylinder face from 0 to 7.67 rad -- the disc's wall, open at
+//   the hook, glued to the ring's full turn across the period -- and
+//   MakeFillet's walk along its rim failed at any radius (StripeStatus
+//   WalkingFailure).  BRepCheck calls the face valid; nothing but a fillet
+//   minds.
+// - It breaks a face it doesn't even merge.  Half a part joined to its mirror
+//   image, with a bore centred on the mirror plane, has two half cylinders
+//   whose axes turn opposite ways; one came out with an edge a full turn off
+//   its surface.  It draws right, but it is invalid and has a negative area,
+//   so a chip holder measured 110.7 cm3 instead of 68.5.
+//
+// Either way it is done again with the edges of those faces kept.  Each go
+// works on a copy, because the unifier writes to the body it is given: a
+// second go on the first one's leavings stayed broken, and a bevel's retry
+// spoiled the stored body it was made from.
 Unified UnifyWithinATurn(const TopoDS_Shape& body) {
-  ShapeUpgrade_UnifySameDomain unifier(body, Standard_True, Standard_True,
-                                       Standard_True);
-  unifier.Build();
-  TopTools_IndexedMapOfShape wide;
-  for (TopExp_Explorer ex(unifier.Shape(), TopAbs_FACE); ex.More(); ex.Next())
-    if (WiderThanATurn(TopoDS::Face(ex.Current()))) wide.Add(ex.Current());
-  if (wide.IsEmpty()) return {unifier.Shape(), unifier.History()};
+  auto unify = [&](const std::function<void(ShapeUpgrade_UnifySameDomain&,
+                                            const TopoDS_Shape&)>& keep) {
+    BRepBuilderAPI_Copy copy(body);
+    TopTools_ListOfShape from;
+    from.Append(body);
+    Handle(BRepTools_History) history = new BRepTools_History(from, copy);
+    ShapeUpgrade_UnifySameDomain unifier(copy.Shape(), Standard_True,
+                                         Standard_True, Standard_True);
+    keep(unifier, copy.Shape());
+    unifier.Build();
+    history->Merge(unifier.History());
+    return Unified{unifier.Shape(), history};
+  };
+  const Unified first = unify([](auto&, const TopoDS_Shape&) {});
+  TopTools_IndexedMapOfShape wide, broken;
+  for (TopExp_Explorer ex(first.shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    const TopoDS_Face face = TopoDS::Face(ex.Current());
+    const BRepAdaptor_Surface s(face, false);
+    if (!s.IsUPeriodic() && !s.IsVPeriodic()) continue;
+    if (WiderThanATurn(face))
+      wide.Add(face);
+    else if (!BRepCheck_Analyzer(face).IsValid())
+      broken.Add(face);
+  }
+  if (wide.IsEmpty() && broken.IsEmpty()) return first;
 
-  // Which wide face each face of the body went into, if any.
-  const Handle(BRepTools_History) history = unifier.History();
-  auto wideImage = [&](const TopoDS_Shape& f) -> int {
-    if (wide.Contains(f)) return wide.FindIndex(f);
-    for (const TopoDS_Shape& m : history->Modified(f))
-      if (wide.Contains(m)) return wide.FindIndex(m);
+  // Which of `into` a face of the body went into, if any.
+  auto image = [&](const TopoDS_Shape& f,
+                   const TopTools_IndexedMapOfShape& into) -> int {
+    for (const TopoDS_Shape& m : first.history->Modified(f))
+      if (into.Contains(m)) return into.FindIndex(m);
     return 0;
   };
   TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
   TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
-  ShapeUpgrade_UnifySameDomain again(body, Standard_True, Standard_True,
-                                     Standard_True);
-  for (int i = 1; i <= edgeFaces.Extent(); ++i) {
-    const TopTools_ListOfShape& faces = edgeFaces(i);
-    if (faces.Extent() != 2 || faces.First().IsSame(faces.Last())) continue;
-    const int a = wideImage(faces.First());
-    if (a && a == wideImage(faces.Last())) again.KeepShape(edgeFaces.FindKey(i));
-  }
-  again.Build();
-  return {again.Shape(), again.History()};
+  return unify([&](ShapeUpgrade_UnifySameDomain& again,
+                   const TopoDS_Shape& copy) {
+    // A copy's parts come in the body's own order.
+    TopTools_IndexedMapOfShape copied;
+    TopExp::MapShapes(copy, TopAbs_EDGE, copied);
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(body, TopAbs_EDGE, edges);
+    for (int i = 1; i <= edgeFaces.Extent(); ++i) {
+      const TopTools_ListOfShape& faces = edgeFaces(i);
+      bool keep = false;
+      for (const TopoDS_Shape& f : faces) keep = keep || image(f, broken);
+      if (!keep && faces.Extent() == 2 &&
+          !faces.First().IsSame(faces.Last())) {
+        const int a = image(faces.First(), wide);
+        keep = a && a == image(faces.Last(), wide);
+      }
+      if (keep)
+        again.KeepShape(copied(edges.FindIndex(edgeFaces.FindKey(i))));
+    }
+  });
 }
 
 // booleanOp(shapeIds: number[], operation: "union"|"difference"|"intersection")

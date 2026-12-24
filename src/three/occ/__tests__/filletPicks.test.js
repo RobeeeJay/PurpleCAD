@@ -167,6 +167,36 @@ describe("a union's faces", () => {
   });
 });
 
+// Merging a union's faces broke a round centred on the mirror plane: its two
+// halves turn opposite ways about their axis, and one came out inside out by
+// measure.  It drew right, so only what builds on the body noticed.
+describe("half a part joined to its mirror image", () => {
+  it.each([0, 0.4, 1.176, 2, 3, 4.3, 5.5])(
+    "is twice the half, whichever way round its bore starts (%f rad)",
+    (turn) => {
+      const bore = occ.transformShape(
+        occ.makeCylinder(-2, 2, 4),
+        0,
+        0,
+        0,
+        Math.PI / 2,
+        turn,
+        0,
+      );
+      const half = occ.booleanOp(
+        [occ.makeBox(-6, -6, -0.5, 0, 6, 0.5), bore],
+        "difference",
+      );
+      const whole = occ.booleanOp(
+        [half, occ.mirrorShape(half, 0, 0, 0, 1, 0, 0)],
+        "union",
+      );
+      expect(occ.shapeVolume(half)).toBeCloseTo(72 - 2 * Math.PI, 6);
+      expect(occ.shapeVolume(whole)).toBeCloseTo(144 - 4 * Math.PI, 6);
+    },
+  );
+});
+
 // A distance-and-angle chamfer measures its distance on one of the edge's two
 // faces and its angle from that face, so the other face takes d tan(angle).
 // Which face is the one whose boundary runs along the edge the way the pick's

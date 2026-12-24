@@ -291,9 +291,10 @@ std::vector<TopoDS_Face> SelectSubGeoFaces(
     const TopoDS_Shape& shape, const EdgeFaceSpec& spec,
     const std::map<std::string, TopoDS_Shape>* namedFaces = nullptr);
 
-// UnifySameDomain on a body, except that faces of one periodic surface are
-// never merged into a face that goes more than a full turn round it
-// (occ_modify.cc).  `history` maps the body's edges and faces to the result's.
+// UnifySameDomain on a copy of a body, except that faces of one periodic
+// surface are never merged into a face that goes more than a full turn round
+// it, nor one left broken (occ_modify.cc).  `history` maps the body's edges and
+// faces to the result's.
 struct Unified {
   TopoDS_Shape shape;
   Handle(BRepTools_History) history;
