@@ -345,6 +345,56 @@ describe("Fusion bodies with no timeline", () => {
       // Only the fillet still leaves something out.
       expect(result.unbuilt).toEqual([1]);
     }, 30000);
+
+    // A step can be built and still be wrong.  A move changes no volume, so
+    // what Fusion measured after this one is all that sets the cases apart.
+    const move = (volume) => ({
+      name: "Move1",
+      entityType: "adsk::fusion::MoveFeature",
+      volumes: [{ type: "adsk::fusion::BRepBody", name: "Base", volume }],
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Base" }] },
+        definition: {
+          type: "adsk::fusion::MoveFeatureFreeMoveDefinition",
+          transform: {
+            array: [1, 0, 0, 3, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+          },
+        },
+      },
+    });
+    const moved = [["Base", [2, -1, -1, 4, 1, 1]]];
+
+    it("stand in when it builds a body of another size than Fusion's", async () => {
+      const { result, drawn, said } = await withBase({
+        ...move(16),
+        brings: bar,
+      });
+      expect(said).toContain(
+        "Move1: taken from Fusion's result instead, because Base came out 61% too small",
+      );
+      expect(drawn, said).toEqual(asBar);
+      // Still the probe's to bring, though it has.
+      expect(result.unbuilt).toEqual([1]);
+    }, 30000);
+
+    it("are asked for when it builds a body of another size and the dump has none", async () => {
+      const { result, drawn, said } = await withBase(move(16), move(16));
+      expect(drawn[0][1][0], said).toBe(5);
+      // Once: the second move is wrong only because the first was.
+      expect(result.unbuilt).toEqual([1]);
+      expect(said.match(/came out/g), said).toHaveLength(1);
+      expect(said).toContain("Move1: Base came out 61% too small");
+    }, 30000);
+
+    it("stay out when only Fusion's figure for the volume is off", async () => {
+      // 0.5% off the cylinder's, whose solid in the file is the exact one.
+      const { result, drawn, said } = await withBase({
+        ...move(2 * Math.PI * 1.005),
+        brings: {},
+      });
+      expect(drawn, said).toEqual(moved);
+      expect(result.unbuilt, said).toEqual([]);
+    }, 30000);
   });
 
   it("names the STEP file when it wasn't chosen with the dump", async () => {

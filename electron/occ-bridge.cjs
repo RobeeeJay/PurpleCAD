@@ -2474,6 +2474,26 @@ function tessellateItem({ source, sourceShapeId, allItems, printPrecision }) {
   }
 }
 
+// An item's exact volume at the scale it is drawn, or null when it has no
+// solid.
+// Mirrors occOps.js#itemVolume.
+function itemVolume({ source, sourceShapeId, allItems, printPrecision }) {
+  const { id, owns } = resolveSourceSolid(
+    sourceShapeId,
+    source,
+    allItems,
+    printPrecision,
+  );
+  if (id == null) return null;
+  try {
+    // Adaptive: the fixed-order default misreads ruled faces.
+    const { x, y, z } = source.scale ?? { x: 1, y: 1, z: 1 };
+    return Math.abs(occ.shapeVolume(id, 1e-6) * x * y * z);
+  } finally {
+    if (owns) occ.releaseShape(id);
+  }
+}
+
 // Sew a baked mesh into a retained OCC solid (JIT cache input fallback).
 function solidFromMesh({ positions, indices }) {
   if (!positions || positions.length < 9) return null;
@@ -2618,6 +2638,6 @@ function setCancelBuffer(view) {
 }
 
 module.exports = {
-  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, deleteFacesItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, importStepSolids, releaseShape, solidFromMesh, tessellateItem, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
+  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, deleteFacesItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, importStepSolids, releaseShape, solidFromMesh, tessellateItem, itemVolume, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
 // Internals the unit tests check against occOps.js's copies.
 module.exports.__test = { embossVolumeHolds };

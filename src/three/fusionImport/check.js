@@ -1,0 +1,127 @@
+// Each step's bodies against the volumes Fusion gave them just after it
+// (probe version 20).  A step can be built and still be wrong -- a fillet
+// short of two edges, a cut that took one lump too few -- and everything
+// after it then is too.
+
+import { useStore } from "../../store";
+import { unpackGeometryData } from "../../store/geometryPack.js";
+import { itemVolume } from "../occClient.js";
+import { activePrecision } from "../resolution.js";
+import { meshVolume } from "./meshes.js";
+import { findSolids } from "./solids.js";
+
+// How far a body's volume may be from Fusion's and still be the same body.
+const SAME = 1e-3;
+// A mesh this near Fusion's volume needs no exact measurement, which has to
+// build the body again.
+const MESH_SAME = 2e-4;
+
+const apart = (a, b) => Math.abs(a - b) / b;
+const sameVolume = (a, b) => apart(a, b) <= SAME;
+
+async function volumeOf(item, fusion) {
+  const mesh = unpackGeometryData(item.geometryData);
+  const drawn = mesh?.positions && Math.abs(meshVolume(mesh));
+  if (drawn && apart(drawn, fusion) <= MESH_SAME) return fusion;
+  const s = useStore.getState();
+  try {
+    return await itemVolume({
+      source: item,
+      allItems: s.items,
+      printPrecision: activePrecision(s),
+    });
+  } catch {
+    // A body OCC can't build again is still as big as it is drawn.
+    return drawn;
+  }
+}
+
+// The bodies of `measured` (names and Fusion's volumes) that differ here,
+// each with its volume here: 0 for one that isn't here at all.  Names that
+// share a body here are measured together, and left alone when Fusion hasn't
+// measured them all.
+async function bodiesOff(measured, bodies) {
+  const fusion = new Map(measured.map((b) => [b.name, b.volume]));
+  const off = [];
+  const done = new Set();
+  for (const { name, volume } of measured) {
+    if (!(volume > 0) || done.has(name)) continue;
+    const id = bodies.get(name);
+    const item = useStore.getState().items.find((i) => i.id === id);
+    if (!item) {
+      off.push({ name, ours: 0, fusion: volume });
+      continue;
+    }
+    const names = [...bodies].filter(([, i]) => i === id).map(([n]) => n);
+    for (const n of names) done.add(n);
+    if (!names.every((n) => fusion.has(n))) continue;
+    const all = names.reduce((sum, n) => sum + fusion.get(n), 0);
+    const ours = await volumeOf(item, all);
+    if (ours == null || !sameVolume(ours, all))
+      for (const n of names)
+        off.push({
+          name: n,
+          ours: ((ours ?? 0) * fusion.get(n)) / all,
+          fusion: fusion.get(n),
+        });
+  }
+  return off;
+}
+
+// "Lid came out 1.2% too big", for the import's alert.
+function offBy({ ours, fusion }, name) {
+  if (!ours) return `${name} wasn't made`;
+  const percent = (100 * Math.abs(ours - fusion)) / fusion;
+  return `${name} came out ${Number(percent.toPrecision(2))}% too ${ours > fusion ? "big" : "small"}`;
+}
+
+// Checks one step's bodies once every part of it is built.  A body that came
+// out another size than Fusion's is brought from there when the dump has it,
+// and is on the probe's list when it hasn't.  Fusion gives its volumes to
+// about 0.6%, so the solid in the file has the last word.
+export function stepCheck({
+  plan,
+  bodies,
+  files,
+  read,
+  notes,
+  shown,
+  unbuilt,
+  bringInstead,
+}) {
+  // Bodies already said to be wrong, which later steps on them are too.
+  const wrong = new Set();
+  return async (step, entry) => {
+    const measured = plan.measured?.get(entry);
+    if (!measured || unbuilt.has(entry) || step.kind === "solids") return;
+    let off = await bodiesOff(measured, bodies);
+    for (const b of measured)
+      if (!off.some((o) => o.name === b.name)) wrong.delete(b.name);
+    if (!off.length) return;
+    const brought = plan.fallbacks?.get(entry);
+    if (brought?.every((s) => s.kind === "remove" || files?.has(s.file))) {
+      const exact = new Map();
+      for (const s of brought.filter((x) => x.kind === "solids"))
+        (await findSolids(s, { files, read })).forEach((solid, k) => {
+          // The file is in mm.
+          if (solid) exact.set(s.bodies[k].name, solid.volume / 1000);
+        });
+      off = off
+        .filter((b) => exact.has(b.name))
+        .map((b) => ({ ...b, fusion: exact.get(b.name) }))
+        .filter((b) => !sameVolume(b.ours, b.fusion));
+      if (!off.length) return;
+      const why = off.map((b) => offBy(b, shown(b.name))).join(", ");
+      if (await bringInstead(step, entry, why)) {
+        for (const b of off) wrong.delete(b.name);
+        return;
+      }
+    }
+    if (off.every((b) => wrong.has(b.name))) return;
+    for (const b of off) wrong.add(b.name);
+    unbuilt.add(entry);
+    notes.push(
+      `${step.name}: ${off.map((b) => offBy(b, shown(b.name))).join(", ")}, against Fusion's`,
+    );
+  };
+}

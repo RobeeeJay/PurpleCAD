@@ -3153,6 +3153,25 @@ function tessellateItem({ source, sourceShapeId, allItems, printPrecision }) {
   }
 }
 
+// An item's exact volume at the scale it is drawn, or null when it has no
+// solid.
+function itemVolume({ source, sourceShapeId, allItems, printPrecision }) {
+  const { id, owns } = resolveSourceSolid(
+    sourceShapeId,
+    source,
+    allItems,
+    printPrecision,
+  );
+  if (id == null) return null;
+  try {
+    // Adaptive: the fixed-order default misreads ruled faces.
+    const { x, y, z } = source.scale ?? { x: 1, y: 1, z: 1 };
+    return Math.abs(occ.shapeVolume(id, 1e-6) * x * y * z);
+  } finally {
+    if (owns) occ.releaseShape(id);
+  }
+}
+
 // Sew a baked mesh into a retained OCC solid (JIT timeline cache).  Lets a
 // downstream op build on an upstream step's ALREADY-BUILT result (its display
 // mesh, the truth) instead of re-running the upstream recipe — which can fail to
@@ -3331,6 +3350,7 @@ export const ops = {
   releaseShape,
   solidFromMesh,
   tessellateItem,
+  itemVolume,
   weldMesh,
   simplifyMesh,
   recognizeSurfaces,

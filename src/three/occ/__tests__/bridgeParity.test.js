@@ -375,6 +375,18 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     }
   }, 60000);
 
+  it("an item's volume, as it is drawn", async () => {
+    const oval = cube(5, {
+      type: "cylinder",
+      scale: { x: 2, y: 3, z: 1 },
+    });
+    const args = { source: oval, allItems: [oval], printPrecision: 0.1 };
+    const volume = await ops.itemVolume(args);
+    // Two across and two high before the stretch.
+    expect(volume).toBeCloseTo(2 * Math.PI * 6, 5);
+    expect(bridge.itemVolume(args)).toBe(volume);
+  });
+
   // A stretched box, and a cylinder stretched alike across its section, are
   // built at their size; an oval cylinder is still stretched.  One
   // implementation doing the other's would mesh the plate differently.

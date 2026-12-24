@@ -145,6 +145,7 @@ try {
     "importStepSolids",
     "splitItem",
     "tessellateItem",
+    "itemVolume",
     "pattern3dItem",
     "releaseShape",
     "solidFromMesh",

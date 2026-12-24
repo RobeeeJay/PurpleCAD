@@ -207,9 +207,10 @@ export async function removeBody(step, bodies, notes) {
   bodies.delete(step.bodyName);
 }
 
-// Builds a "solids" step.  `files` are those chosen with the dump, by name,
-// and `read` keeps each file's solids for the design's other components.
-export async function addSolids(step, { files, read, bodies, notes, shown }) {
+// The step's solids, one for each of its bodies (null for one the file
+// lacks).  `files` are those chosen with the dump, by name, and `read` keeps
+// each file's solids for the design's other components.
+export async function findSolids(step, { files, read }) {
   if (!read.has(step.file)) {
     const bytes = files?.get(step.file);
     if (!bytes)
@@ -224,11 +225,16 @@ export async function addSolids(step, { files, read, bodies, notes, shown }) {
       }),
     );
   }
+  return matchSolids(step, read.get(step.file));
+}
+
+// Builds a "solids" step.
+export async function addSolids(step, { files, read, bodies, notes, shown }) {
+  const found = await findSolids(step, { files, read });
   const turn = new THREE.Matrix4()
     .fromArray(step.frame)
     .multiply(READ_FRAME.clone().invert());
   const rotation = new THREE.Euler().setFromRotationMatrix(turn);
-  const found = matchSolids(step, read.get(step.file));
   await clearReplaced(step, found, { bodies, notes, shown });
   const made = [];
   const missing = [];

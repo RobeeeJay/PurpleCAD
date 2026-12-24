@@ -376,6 +376,8 @@ export function planFromProbe(probe, { up } = {}) {
   const entryOf = new Map();
   const fallbacks = new Map();
   const skipped = [];
+  // What each entry's bodies measured in Fusion just after it (version 20).
+  const measured = new Map();
   // Every body a step so far has listed as its own, imported or not.
   const listed = new Set();
   for (const [at, read] of (probe.timeline ?? []).entries()) {
@@ -388,6 +390,7 @@ export function planFromProbe(probe, { up } = {}) {
         `${entry.name}: the features in this timeline group aren't in the dump, which a probe before version 7 couldn't read`,
       );
     if (entry.isSuppressed || entry.isGroup) continue;
+    if (entry.volumes?.length) measured.set(at, entry.volumes);
     const k = kind(entry.entityType);
     const before = new Set(bodies);
     const reported = report.length;
@@ -673,6 +676,7 @@ export function planFromProbe(probe, { up } = {}) {
     entries: steps.map((s) => entryOf.get(s)),
     fallbacks,
     skipped,
+    measured,
     components,
     report,
     bodyCentres,

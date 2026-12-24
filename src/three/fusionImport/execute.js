@@ -34,6 +34,7 @@ import { duplicateBody, patternBody } from "../duplicateBody.js";
 import { addLoft, addRevolve, addSweep } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
 import { addSolids, removeBody } from "./solids.js";
+import { stepCheck } from "./check.js";
 import { taperBody } from "./taper.js";
 import { moveBody, placeComponents } from "./components.js";
 import { commitBoolean } from "../booleanCommit.js";
@@ -611,6 +612,16 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
     );
     return true;
   };
+  const checkStep = stepCheck({
+    plan,
+    bodies,
+    files: meshFiles,
+    read,
+    notes,
+    shown,
+    unbuilt,
+    bringInstead,
+  });
   for (const [i, step] of plan.steps.entries()) {
     const entry = plan.entries?.[i];
     if (replaced.has(entry)) continue;
@@ -851,6 +862,7 @@ export async function executeFusionPlan(plan, { meshFiles } = {}) {
       // on a settled model.
       await waitForSettled();
     }
+    if (plan.entries?.[i + 1] !== entry) await checkStep(step, entry);
   }
   // Hidden at the end only, so a plane or axis shows at the steps that use it.
   for (const id of hiddenRefs) useStore.getState().toggleItemVisibility(id);

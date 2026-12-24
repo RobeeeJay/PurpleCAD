@@ -336,6 +336,11 @@ export function tessellateItem(args) {
   return runOp("tessellateItem", args);
 }
 
+// An item's exact volume, in scene units cubed.
+export function itemVolume(args) {
+  return runOp("itemVolume", args);
+}
+
 // The candidate bodies a set of new extrude prisms touches or overlaps.
 export function touchingItems(args) {
   return runOp("touchingItems", args);
