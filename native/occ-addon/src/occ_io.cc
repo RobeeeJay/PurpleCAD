@@ -315,7 +315,7 @@ Val ShapeCount(Js& js) {
 // refined for minutes, as a textured lamp shade's was, deaf to a cancel.
 // Sharing the error over the whole body instead was tried, and moved other
 // bodies' volumes by up to 3e-4, so the numbers are OCC's own.
-static double AdaptiveVolume(const TopoDS_Shape& shape, double eps) {
+double AdaptiveVolume(const TopoDS_Shape& shape, double eps) {
   // Measured from the middle of the vertices, as BRepGProp does.
   gp_XYZ sum(0, 0, 0);
   int vertices = 0;
@@ -533,8 +533,10 @@ Val SeparateSolids(Js& js) {
     GProp_GProps props;
     BRepGProp::VolumeProperties(ex.Current(), props);
     const gp_Pnt c = props.CentreOfMass();
-    lumps.push_back({{c.X(), c.Y(), c.Z(), std::cbrt(std::abs(props.Mass()))},
-                     ex.Current()});
+    lumps.push_back(
+        {{c.X(), c.Y(), c.Z(),
+          std::cbrt(std::abs(AdaptiveVolume(ex.Current(), 1e-5)))},
+         ex.Current()});
   }
   GProp_GProps whole;
   BRepGProp::VolumeProperties(shape, whole);

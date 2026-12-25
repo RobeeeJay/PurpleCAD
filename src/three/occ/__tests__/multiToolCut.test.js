@@ -128,5 +128,18 @@ describe("a union that loses one of its bodies", () => {
       occ.shapeVolume(occ.booleanOp([sewnBox(x, false), box()], "union"), 1e-9);
     expect(whole(1)).toBeCloseTo(27, 6);
     expect(whole(9)).toBeCloseTo(35, 6);
+    // Far apart too.  The check first used OCC's plain volume integral, which
+    // reads some imported bodies wrong by more the farther off they are, and
+    // refused good unions of them; no shape made here is one of those.
+    const ball = () => occ.makeTorus(3, 1);
+    const torus = 2 * Math.PI ** 2 * 3;
+    for (const x of [50, 500, 5000]) {
+      const far = occ.transformShape(ball(), x, x, 0, 0.3, 0.2, 0);
+      const both = occ.booleanOp([ball(), far], "union");
+      expect(both, `${x} away`).not.toBe(0);
+      const solids = occ.shapeSolids(both);
+      const sum = solids.reduce((a, s) => a + occ.shapeVolume(s, 1e-9), 0);
+      expect(sum, `${x} away`).toBeCloseTo(2 * torus, 4);
+    }
   });
 });

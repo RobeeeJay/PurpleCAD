@@ -99,17 +99,29 @@ Unified UnifyWithinATurn(const TopoDS_Shape& body) {
 // Whether a union is smaller than one of the bodies in it.  OCC's fuse of an
 // arm cuff and the cylinder that had cut it came back empty, whatever the
 // fuzzy value, with no error or warning, and an open body takes most of the
-// other one with it.  1%: the default integration can be 0.2% off.
+// other one with it.
 static bool LostABody(const TopoDS_Shape& result,
                       const std::vector<TopoDS_Shape>& in) {
+  // Solid by solid: a volume is integrated from the middle of what it is of,
+  // and the error grows with how far its faces are from there.
   auto volume = [](const TopoDS_Shape& s) {
-    GProp_GProps props;
-    BRepGProp::VolumeProperties(s, props);
-    return std::abs(props.Mass());
+    double sum = 0;
+    TopExp_Explorer ex(s, TopAbs_SOLID);
+    if (!ex.More()) return std::abs(AdaptiveVolume(s, 1e-3));
+    for (; ex.More(); ex.Next())
+      sum += std::abs(AdaptiveVolume(ex.Current(), 1e-3));
+    return sum;
   };
   const double whole = volume(result);
   return std::any_of(in.begin(), in.end(), [&](const TopoDS_Shape& s) {
-    return whole < 0.99 * volume(s);
+    // Most of a pattern's copies can't fill the whole even as boxes.
+    Bnd_Box box;
+    BRepBndLib::Add(s, box, false);
+    double x0, y0, z0, x1, y1, z1;
+    if (box.IsVoid()) return false;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    return (x1 - x0) * (y1 - y0) * (z1 - z0) > whole &&
+           whole < 0.99 * volume(s);
   });
 }
 

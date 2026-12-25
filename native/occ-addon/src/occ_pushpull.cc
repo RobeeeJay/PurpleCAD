@@ -313,10 +313,8 @@ static TopoDS_Shape OffsetSolid(const TopoDS_Shape& shape,
 // turned a speaker's back of 1,437 faces into two faces, inside out (320 cm3
 // into -0.05) and called it done: both passed as the moved body.
 static int StoreMoved(const TopoDS_Shape& before, const TopoDS_Shape& after) {
-  GProp_GProps was, is;
-  BRepGProp::VolumeProperties(before, was);
-  if (!after.IsNull()) BRepGProp::VolumeProperties(after, is);
-  if (was.Mass() * is.Mass() <= 0)
+  if (after.IsNull() ||
+      AdaptiveVolume(before, 1e-3) * AdaptiveVolume(after, 1e-3) <= 0)
     throw std::runtime_error(
         "Push/pull failed — try a smaller distance (nothing of the body would "
         "be left)");

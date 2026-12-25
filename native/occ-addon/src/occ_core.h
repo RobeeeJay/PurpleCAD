@@ -323,6 +323,11 @@ TopoDS_Shape FilletOverflow(const TopoDS_Shape& body,
 TopoDS_Wire PlanarLoopWire(const double* pts, size_t n, const double* runs,
                            size_t runsLen);
 
+// A shape's signed volume, each face to `eps` of what it adds (occ_io.cc).
+// BRepGProp's plain integral has a fixed order and was 6% off on a meter's
+// case, and -25 for 21 on two bodies 500 apart, so it can't decide anything.
+double AdaptiveVolume(const TopoDS_Shape& shape, double eps);
+
 // Offset Faces where the push/pull prism is the offset (occ_offset_prism.cc).
 // A column the prisms need beside them: `edge` swept along `a`, then `b`.
 struct EdgeColumn {
