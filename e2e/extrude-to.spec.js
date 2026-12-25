@@ -251,8 +251,7 @@ test("a second cut from a sketch goes into the body the first cut made", async (
 // 2 sits on the imported Pi board (hidden, and not in this fixture), so a
 // frame extruded from it 20 mm up into Base stood alone (Extrude 22 in the
 // Pi 3 case).
-test("an extrusion combines with the visible body it runs into", async () => {
-  test.setTimeout(240000);
+async function extrudePlate(hidden) {
   const doc = JSON.parse(
     fs.readFileSync("test-files/pi3-lid-counterbore.pcad", "utf8"),
   );
@@ -263,6 +262,10 @@ test("an extrusion combines with the visible body it runs into", async () => {
       return s.pendingOperations === 0 && s.regenProgress == null;
     });
   await expect.poll(idle, { timeout: 120000 }).toBe(true);
+  await page.evaluate((ids) => {
+    for (const id of ids) window.__store.getState().toggleItemVisibility(id);
+    window.__store.setState({ notification: null });
+  }, hidden);
   const steps = await page.evaluate(
     () => window.__store.getState().history.length,
   );
@@ -271,13 +274,13 @@ test("an extrusion combines with the visible body it runs into", async () => {
     window.__store.getState().setExtrudeSelectMode("profile"),
   );
   await page.waitForTimeout(600);
-  // Inside the frame between Sketch 2's outer rectangle and its inner one,
-  // on the -y side: sketch (x, y) is world (pos.x + x, pos.y, pos.z + y).
+  // Inside Sketch 2's outer rectangle, on the -y side: sketch (x, y) is world
+  // (pos.x + x, pos.y, pos.z + y).
   const at = await page.evaluate(() => {
     const s = window.__store.getState().items.find((i) => i.id === 2);
     return { x: s.position.x - 1.88, y: s.position.y, z: s.position.z - 7.7 };
   });
-  await clickView(await screen(at.x, at.y, at.z), "Sketch 2's frame");
+  await clickView(await screen(at.x, at.y, at.z), "Sketch 2's plate");
   await expect(page.locator(".sketch-distance-input-overlay")).toBeVisible({
     timeout: 5000,
   });
@@ -295,18 +298,54 @@ test("an extrusion combines with the visible body it runs into", async () => {
     })
     .toBe(steps + 1);
   await expect.poll(idle, { timeout: 60000 }).toBe(true);
-  const made = await page.evaluate(() => {
+  return page.evaluate(() => {
     const s = window.__store.getState();
     const i = s.history[s.history.length - 1].instruction;
+    const g = i.item?.geometryData;
+    let v = 0;
+    for (let t = 0; t < (g?.indices.length ?? 0); t += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => g.indices[t + k] * 3);
+      const Q = g.positions;
+      v +=
+        Q[a] * (Q[b + 1] * Q[c + 2] - Q[b + 2] * Q[c + 1]) -
+        Q[a + 1] * (Q[b] * Q[c + 2] - Q[b + 2] * Q[c]) +
+        Q[a + 2] * (Q[b] * Q[c + 1] - Q[b + 1] * Q[c]);
+    }
     return {
-      kind: i.item?.regenerator?.kind ?? i.item?.type,
+      kind: i.item?.regenerator?.kind ?? i.type,
       inputs: i.item?.regenerator?.inputIds ?? [],
-      lidVisible: s.items.find((x) => x.id === 19)?.visible !== false,
+      volume: v / 6,
+      shown: s.items
+        .filter((x) => x.type !== "sketch" && x.visible !== false)
+        .map((x) => x.id),
+      note: s.notification,
     };
   });
-  expect(made, "fused into Base").toMatchObject({ kind: "extrudeUnion" });
-  expect(made.inputs, "fused into Base").toContain(15);
-  expect(made.inputs, "not into the lid it doesn't touch").not.toContain(19);
+}
+
+test("an extrusion combines with the visible body it runs into", async () => {
+  test.setTimeout(240000);
+  // Without Extrude 18, which the next test is about.
+  const made = await extrudePlate([18]);
+  expect(made.kind, "fused into Base").toBe("extrudeUnion");
+  // Base, and not the lid (19) it doesn't touch.
+  expect(made.inputs).toEqual([15]);
+  // The plate's 203.19 and Base's 34.62: they touch and share nothing.
+  expect(made.volume).toBeGreaterThan(237);
+  expect(made.volume).toBeLessThan(239);
+});
+
+// Extrude 18 is a frame that meets Base only along the edges of its rim, and
+// OCC's fuse of the plate, Base and the frame comes back with nothing in it,
+// without an error.  The app took that for a result: Base and the frame were
+// used up and an empty body took their place, which this file's test passed,
+// having only looked at the recipe.
+test("an extrusion OCC can't join leaves the bodies it met alone", async () => {
+  test.setTimeout(240000);
+  const made = await extrudePlate([]);
+  expect(made.kind, "added on its own").toBe("createGroup");
+  expect(made.shown).toEqual(expect.arrayContaining([15, 18, 19]));
+  expect(made.note).toContain("couldn't be merged");
 });
 
 // A click on a body's flat face extrudes that face, read from the body's

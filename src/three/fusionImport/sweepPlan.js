@@ -1,8 +1,10 @@
-// A Fusion Sweep as PurpleCAD's Pipe tool makes one, in place: a closed
-// region carried along a chain of sketch curves from where the region is
-// drawn (sweep.js#inPlaceOf).  Split out of features.js.
+// A Fusion Sweep, Loft or Revolve as a PurpleCAD build step.  A sweep is what
+// the Pipe tool makes in place: a closed region carried along a chain of
+// sketch curves from where the region is drawn (sweep.js#inPlaceOf).  Split
+// out of features.js.
 
 import * as THREE from "three";
+import { angleFormula } from "./expressions.js";
 import { placement } from "./placement.js";
 import {
   OFF_PLANE,
@@ -359,4 +361,232 @@ export function pipeSteps(
       pathIdx: pieces[0].start,
     },
   ];
+}
+
+// A loft as PurpleCAD's Loft tool makes one: between two closed regions on
+// two sketches.  Fusion lets a section be several adjacent profiles at once
+// (the Glow Worm holder's ramps loft 2 into 5); together they bound a single
+// region of the sketch, so a section is planned as that region's area and
+// centre, and the executor finds it like an extrude's profile.
+export function loftStep(entry, bodies, report) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const op = OPERATIONS[f.operation];
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  if (!op) return skip("only new-body, join and cut lofts are imported");
+  if (f.isSolid === false) return skip("it makes a surface, not a solid");
+  if (f.isClosed) return skip("it closes back on its first section");
+  if (items(f.centerLineOrRails).length)
+    return skip("it follows a centre line or rails");
+  const cut =
+    shortOf(f.loftSections, "sections") ??
+    shortOf(entry.entity.bodies, "bodies");
+  if (cut) return skip(cut);
+  const sections = items(f.loftSections);
+  if (sections.length !== 2)
+    return skip(
+      `it has ${sections.length} sections, and PurpleCAD lofts between two`,
+    );
+  const planned = [];
+  for (const s of sections) {
+    // A held end bends the loft towards a direction PurpleCAD can't give.
+    const end = kind(s.endCondition?.type);
+    if (end && end !== "LoftFreeEndCondition")
+      return skip(`a section's end is held (${end})`);
+    const short = shortOf(s.entity, "profiles");
+    if (short) return skip(short);
+    const profiles = items(s.entity);
+    const other = profiles.find((p) => kind(p.type) !== "Profile");
+    if (!profiles.length || other)
+      return skip(
+        `a section is a ${kind(other?.type) || "nothing"} rather than profiles`,
+      );
+    if (new Set(profiles.map((p) => p.sketch)).size !== 1)
+      return skip("a section's profiles are not all from one sketch");
+    if (profiles.some((p) => offPlane(p)))
+      return skip("a section lies off its sketch's plane");
+    const area = profiles.reduce((a, p) => a + p.area, 0);
+    planned.push({
+      sketch: profiles[0].sketch,
+      // Each on its own too, for a sketch that offers only the pieces.
+      profiles: profiles.map((p) => ({
+        area: p.area,
+        centroid: p.centroid.slice(0, 2),
+      })),
+      area,
+      centroid: [0, 1].map(
+        (k) => profiles.reduce((a, p) => a + p.area * p.centroid[k], 0) / area,
+      ),
+    });
+  }
+  if (planned[0].sketch === planned[1].sketch)
+    return skip("both its sections are in one sketch");
+  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
+  // As for an extrude: the bodies Fusion was told to work on, else the ones
+  // it reports afterwards.
+  const participants = Array.isArray(f.participantBodies)
+    ? f.participantBodies.map((b) => b.name).filter(Boolean)
+    : [];
+  const targets = participants.length ? participants : bodyNames;
+  if (op !== "new") {
+    const missing = targets.filter((b) => !bodies.has(b));
+    if (!targets.length || missing.length)
+      return skip(`its body ${missing.join(", ")} was not imported`);
+    if (targets.length !== 1)
+      return skip(`it ${op}s ${targets.length} bodies at once`);
+  } else if (bodyNames.length !== 1)
+    return skip(`it makes ${bodyNames.length} bodies`);
+  for (const b of bodyNames) bodies.add(b);
+  return { kind: "loft", name, op, bodyNames, targets, sections: planned };
+}
+
+// A Fusion revolve's axis as two points in Fusion's frame, cm: a sketch
+// line's ends, or two points along a construction axis (an infinite line),
+// with the line's token when it is a sketch line.  Null for an axis the
+// import can't place (a body edge, a construction axis the dump has no
+// geometry for).
+function axisPoints(axis) {
+  const k = kind(axis?.type);
+  if (k === "SketchLine") {
+    const g = axis.worldGeometry ?? axis.geometry;
+    const [s, e] = [g?.startPoint?.array, g?.endPoint?.array];
+    return s && e ? { points: [s, e], token: axis.entityToken } : null;
+  }
+  if (k === "ConstructionAxis") {
+    const [o, d] = [axis.geometry?.origin?.array, axis.geometry?.direction];
+    const dir = d?.array;
+    if (!o || !dir || Math.hypot(...dir) < 1e-12) return null;
+    return { points: [o, o.map((v, i) => v + dir[i])], infinite: true };
+  }
+  return null;
+}
+
+// A revolve as PurpleCAD's Revolve tool makes one: a closed region turned
+// about a line.  The axis becomes a construction line in the profile's
+// sketch (plan.js#addAxisLine; dashed, so it bounds no region), and since
+// the tool turns right-handed about its line from start to end, the line
+// runs with the profile on its left.  That is the way Fusion's revolves set
+// off, towards their sketch's normal, whichever way their axis runs: the
+// Drill Dust Catcher's two half turns both go +Z off an XY sketch, one about
+// the Y axis and one about a sketch line drawn along -Y.  (Two revolves are
+// all the dumps hold that turn less than a full turn; a full turn ends
+// where it starts either way.)  Fusion's profiles are taken together, as a
+// loft's section is.
+export function revolveStep(
+  entry,
+  bodies,
+  sketchTransforms,
+  sketchLevels,
+  report,
+) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const op = OPERATIONS[f.operation];
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  if (!op) return skip("only new-body, join and cut revolves are imported");
+  if (f.isSolid === false) return skip("it makes a surface, not a solid");
+  const extent = f.extentDefinition;
+  if (kind(extent?.type) !== "AngleExtentDefinition")
+    return skip(
+      `it turns to a ${kind(extent?.type) || "limit the dump doesn't give"}, not through an angle`,
+    );
+  if (extent.isSymmetric) return skip("it turns both ways from its profile");
+  const angle = extent.angle?.value;
+  if (!Number.isFinite(angle) || Math.abs(angle) < 1e-9)
+    return skip("its angle isn't in the dump");
+  const cut =
+    shortOf(f.profile, "profiles") ?? shortOf(entry.entity.bodies, "bodies");
+  if (cut) return skip(cut);
+  const profiles = items(f.profile);
+  const other = profiles.find((p) => kind(p.type) !== "Profile");
+  if (!profiles.length || other)
+    return skip(
+      `it turns a ${kind(other?.type) || "nothing"} rather than profiles`,
+    );
+  const sketches = new Set(profiles.map((p) => p.sketch));
+  if (sketches.size !== 1)
+    return skip("its profiles are not all from one sketch");
+  const [sketch] = sketches;
+  if (!sketchTransforms.has(sketch))
+    return skip(`its sketch ${sketch} wasn't imported`);
+  const level = sketchLevels.get(sketch) ?? 0;
+  if (profiles.some((p) => offPlane(p, level)))
+    return skip("its profile lies off its sketch's plane");
+  const axis = axisPoints(f.axis);
+  if (!axis)
+    return skip(
+      `its axis is a ${kind(f.axis?.type) || "kind the dump doesn't give"}`,
+    );
+  const toSketch = new THREE.Matrix4()
+    .set(...sketchTransforms.get(sketch))
+    .invert();
+  let [p, q] = axis.points.map((v) =>
+    new THREE.Vector3(...v).applyMatrix4(toSketch),
+  );
+  if ([p, q].some((v) => Math.abs(v.z - level) > OFF_PLANE))
+    return skip("its axis is off its profile's sketch plane");
+  const area = profiles.reduce((a, x) => a + x.area, 0);
+  const centroid = [0, 1].map(
+    (k) => profiles.reduce((a, x) => a + x.area * x.centroid[k], 0) / area,
+  );
+  const along = new THREE.Vector2(q.x - p.x, q.y - p.y).normalize();
+  // The profile's centre's signed distance from the axis: left is positive.
+  const left = along.x * (centroid[1] - p.y) - along.y * (centroid[0] - p.x);
+  if (Math.abs(left) < OFF_PLANE)
+    return skip("its profile's centre lies on its axis");
+  if (axis.infinite) {
+    // A construction axis is endless; draw it across the profile.
+    const t = along.x * (centroid[0] - p.x) + along.y * (centroid[1] - p.y);
+    const half = Math.max(Math.sqrt(area), 0.5);
+    const at = (s) =>
+      new THREE.Vector3(p.x + along.x * (t + s), p.y + along.y * (t + s), p.z);
+    [p, q] = [at(-half), at(half)];
+  }
+  // A negative angle turns the other way.
+  if (left > 0 !== angle > 0) [p, q] = [q, p];
+  const bodyNames = items(entry.entity.bodies).map((b) => b.name);
+  const participants = Array.isArray(f.participantBodies)
+    ? f.participantBodies.map((b) => b.name).filter(Boolean)
+    : [];
+  const targets = participants.length ? participants : bodyNames;
+  if (op !== "new") {
+    const missing = targets.filter((b) => !bodies.has(b));
+    if (!targets.length || missing.length)
+      return skip(`its body ${missing.join(", ")} was not imported`);
+    if (targets.length !== 1)
+      return skip(`it ${op}s ${targets.length} bodies at once`);
+  } else if (bodyNames.length !== 1)
+    return skip(`it makes ${bodyNames.length} bodies`);
+  // PurpleCAD's revolve angle is a number: one Fusion works out from a
+  // parameter is held at its value.
+  const formula = angleFormula(extent.angle.expression ?? "");
+  if (extent.angle.expression && !/^-?\d+(\.\d+)?$/.test(formula ?? ""))
+    report.push(
+      `${name}: its angle "${extent.angle.expression}" is held at ${((Math.abs(angle) * 180) / Math.PI).toPrecision(6)} deg, as PurpleCAD's revolve angle takes no formula`,
+    );
+  for (const b of bodyNames) bodies.add(b);
+  return {
+    kind: "revolve",
+    name,
+    op,
+    bodyNames,
+    targets,
+    sketch,
+    // Each on its own too, for a sketch that offers only the pieces.
+    profiles: profiles.map((x) => ({
+      area: x.area,
+      centroid: x.centroid.slice(0, 2),
+    })),
+    area,
+    centroid,
+    angle: Math.abs(angle),
+    axis: { x1: p.x, y1: p.y, x2: q.x, y2: q.y },
+    ...(axis.token && { axisToken: axis.token }),
+  };
 }

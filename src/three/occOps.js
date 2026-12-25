@@ -12,6 +12,7 @@ import {
   applyEulerXYZ,
   applyInverseEulerXYZ,
   buildBrushTransform,
+  patternParams,
   chamferCenterOffset,
   extrudeWithLivePolygon,
   stretchOf,
@@ -815,17 +816,9 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
     // the rebuild must match it.
     if (r.kind === "pattern3d") {
       const src = (allItems || []).find((i) => i.id === r.sourceId);
-      const params =
-        r.patternType === "circular"
-          ? {
-              origin: r.axisOrigin,
-              axis: r.axisDir,
-              count: r.count,
-              angleRad: r.angleRad,
-              axialOffset: r.axialOffset,
-            }
-          : r;
-      const srcWorld = src ? buildWorldSolid(src, allItems, precision) : null;
+      const params = patternParams(r, allItems);
+      const srcWorld =
+        src && params ? buildWorldSolid(src, allItems, precision) : null;
       if (srcWorld) {
         let ids;
         try {
@@ -2513,15 +2506,71 @@ function splitHalvesWorld(target, plane, allItems, printPrecision) {
 function splitPieceLocal(r, allItems, precision) {
   const source = (allItems || []).find((i) => i.id === r.sourceId);
   if (!source) return null;
-  const { aId, bId } = splitHalvesWorld(source, r.plane, allItems, precision);
-  const keep = r.side === "a" ? aId : bId;
-  const drop = r.side === "a" ? bId : aId;
-  if (drop) occ.releaseShape(drop);
+  let keep;
+  if (r.lumps) {
+    const { ids } = lumpsWorld(source, r.lumps, allItems, precision);
+    keep = ids[r.lump];
+    ids.forEach((id) => id && id !== keep && occ.releaseShape(id));
+  } else {
+    const halves = splitHalvesWorld(source, r.plane, allItems, precision);
+    keep = r.side === "a" ? halves.aId : halves.bId;
+    const drop = r.side === "a" ? halves.bId : halves.aId;
+    if (drop) occ.releaseShape(drop);
+  }
   if (!keep) return null;
   const c = r.center;
   const localId = occ.transformShape(keep, -c.x, -c.y, -c.z, 0, 0, 0);
   occ.releaseShape(keep);
   return localId;
+}
+
+// A piece in world space as a mesh centred on its box, or null.
+function pieceMesh(id, printPrecision) {
+  if (!id) return null;
+  let tess;
+  try {
+    tess = occ.tessellate(id, printPrecision ?? 0.5);
+  } finally {
+    occ.releaseShape(id);
+  }
+  if (!tess || tess.positions.length === 0) return null;
+  const positions = Array.from(tess.positions);
+  const { minX, minY, minZ, maxX, maxY, maxZ } = bboxOf(positions);
+  const cx = (minX + maxX) / 2,
+    cy = (minY + maxY) / 2,
+    cz = (minZ + maxZ) / 2;
+  for (let i = 0; i < positions.length; i += 3) {
+    positions[i] -= cx;
+    positions[i + 1] -= cy;
+    positions[i + 2] -= cz;
+  }
+  return {
+    position: { x: cx, y: cy, z: cz },
+    geometryData: {
+      positions,
+      normals: null,
+      indices: Array.from(tess.indices),
+      edges: tess.edges ? Array.from(tess.edges) : null,
+    },
+  };
+}
+
+// A body's lumps as bodies of their own: `lumps` holds their
+// keys (the addon's separateSolids), none the first time.  Returns the keys as
+// they are now and a part a key, null for one with nothing left of it.
+async function separateItem({ target, lumps, allItems, printPrecision }) {
+  const { ids, keys } = lumpsWorld(target, lumps, allItems, printPrecision);
+  return { lumps: keys, parts: ids.map((id) => pieceMesh(id, printPrecision)) };
+}
+
+function lumpsWorld(source, lumps, allItems, precision) {
+  const solidId = buildWorldSolid(source, allItems, precision);
+  if (!solidId) throw new Error("Couldn't build the object to separate.");
+  try {
+    return occ.separateSolids(solidId, lumps ? new Float64Array(lumps) : null);
+  } finally {
+    occ.releaseShape(solidId);
+  }
 }
 
 // Slice a solid into two parts along a plane (origin = plane.position, normal =
@@ -2536,36 +2585,7 @@ async function splitItem({ target, plane, allItems, printPrecision }) {
     printPrecision,
   );
 
-  const part = (id) => {
-    if (!id) return null;
-    let tess;
-    try {
-      tess = occ.tessellate(id, printPrecision ?? 0.5);
-    } finally {
-      occ.releaseShape(id);
-    }
-    if (!tess || tess.positions.length === 0) return null;
-    const positions = Array.from(tess.positions);
-    const { minX, minY, minZ, maxX, maxY, maxZ } = bboxOf(positions);
-    const cx = (minX + maxX) / 2,
-      cy = (minY + maxY) / 2,
-      cz = (minZ + maxZ) / 2;
-    for (let i = 0; i < positions.length; i += 3) {
-      positions[i] -= cx;
-      positions[i + 1] -= cy;
-      positions[i + 2] -= cz;
-    }
-    return {
-      position: { x: cx, y: cy, z: cz },
-      geometryData: {
-        positions,
-        normals: null,
-        indices: Array.from(tess.indices),
-        edges: tess.edges ? Array.from(tess.edges) : null,
-      },
-    };
-  };
-
+  const part = (id) => pieceMesh(id, printPrecision);
   const partA = part(aId);
   const partB = part(bId);
   if (!partA && !partB)
@@ -3359,6 +3379,7 @@ export const ops = {
   loftItem,
   performCsg,
   splitItem,
+  separateItem,
   pattern3dItem,
   exportSTL,
   exportSTEP,

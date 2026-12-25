@@ -594,6 +594,14 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   disc wall (open at the hook) and ring wall became one cylinder face from 0
   to 7.67 rad, and its rim wouldn't fillet (below). The bevels' unify retries
   use it too.
+  **The unifier can also break a round face it leaves unmerged, and draw it
+  right.** Half a part joined to its mirror image, a bore centred on the
+  mirror plane, came back invalid with one half-cylinder's area negative (22
+  of 28 simple cases; a Fusion chip holder measured 110.7 cm3 for 68.5).
+  `UnifyWithinATurn` checks its round faces and keeps the edges of a broken
+  one on a second go. Both goes work on COPIES: the unifier writes to the
+  body it is given, so a second go on the same body stayed broken, and a
+  bevel's retry spoiled the stored body (`filletPicks.test.js`).
 
 - **A slow boolean's result is remembered under its inputs' exact shape**
   (`RememberedOr`, occ_kernel.cc).  Every op rebuilds its body from the whole
@@ -753,6 +761,22 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   the two-argument way returns just the body — "missing letters", no error.
   `BooleanOp` explodes compound args/tools into a `TopTools_ListOfShape` and uses
   `SetArguments`/`SetTools` for all three ops. Don't revert to the two-shape ctor.
+- **`BRepAlgoAPI_Fuse` can lose a body and say nothing.** An arm cuff joined
+  to the cylinder that had cut it came back EMPTY, with no error or warning,
+  at every fuzzy value and glue setting tried, and the next body of the join
+  was then the whole result. A body turned inside out takes the other one with
+  it. A union is never smaller than one of the bodies in it, so `BooleanOp`
+  returns 0 when it comes out so (`LostABody`, occ_modify.cc;
+  `multiToolCut.test.js`). A body that isn't closed has no volume to compare:
+  joins with an open mesh go ahead with a warning, and the first version of
+  the check refused them. Why the cuff's fuse is empty isn't found.
+  The Pi 3 case's is: Extrude 18 meets Base only along the four edges of its
+  rim, so four faces share each of those edges, and OCC can't sew the outer
+  faces back into a solid (`BOPAlgo_CellsBuilder` splits the bodies rightly
+  and fails at the same step). Every fuzzy value, order, glue setting and a
+  cut from the outside came back empty too. The app used up all three bodies
+  and kept the empty one; `extrude-to.spec.js` passed on that, since it only
+  read the recipe.
 - **A union is a COMPOUND, and an offset of a compound is not a solid.**
   `BooleanOp`'s union returns a compound even when it holds one solid (every
   extrudeUnion body). `BRepOffsetAPI_MakeOffsetShape` on that compound returns
@@ -860,6 +884,18 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   the distance (`MakeThickSolidBySimple`; it can come back inside out, so
   reverse a negative volume before classifying) and cuts or fuses them all
   in one boolean, kept only when the volume moved is the sweeps' own.
+  **The prism path also follows round and sloping walls** (`runsAlong`,
+  `BandUnderCylinder`, occ_offset_prism.cc), because BRepOffset refuses a
+  body for as little as an undercut channel that ends part way along the
+  face. A wall leaning away gets a column as wide as it runs, one sloping in
+  leaves a wedge standing, a cylinder (a part of one too) is cut as a band,
+  and pieces of one face that a seam divides move together
+  (`AddSeamPieces`): a groove cut by a rod whose seam ran down it moved by
+  half its width and passed for done. A flat slope that could be the face's
+  chamfer is left to BRepOffset (`CouldBeChamfer`), since Fusion carries a
+  chamfer along. Write a test for this path on a body BRepOffset REFUSES:
+  the first six written all passed on the old addon too, because it offsets a
+  plain body happily.
   **BRepOffset can also lose the body and call it done.** One flat face of a
   Rock Speaker's back pushed 0.2 mm came back as a closed shell of TWO faces,
   inside out, for a body of 1,437 (320 cm3 into -0.05), the same at every
@@ -1601,6 +1637,16 @@ Established landmines (each was a real bug — extend this list, never shrink it
   load (`backfillSplitRecipes`: the plane both pieces have a face in, facing
   each other, checked to separate them). Mesh-fallback splits get none
   (`splitResolution.test.js`).
+- **A piece of a body separated into its lumps finds its lump by a key, never
+  by index.** Such a piece is a Split's too, with `lumps` (every piece's key)
+  and `lump` (its own) in place of `plane` and `side`: OCC lists a shape's
+  solids in no order to rely on. A key is the lump's centre from the whole
+  body's and the cube root of its volume, and `separateSolids` (occ_io.cc)
+  hands each piece the lump nearest its key. The recalc stores the new keys
+  (`regenerateSplitGroup`), so a piece is followed through many small edits;
+  a test's lumps must differ by more than the edit moves them, or a swap is
+  right by the rule (`separateBody.test.js`). A Split Edit reads `plane`, so
+  it isn't offered for these.
 - **A combined body's `originalCenter` must follow its anchor on every
   recalc.** `performCsg` makes the mesh local to its FIRST input's brush
   position, and the recalc stored that as the body's `position` -- but left

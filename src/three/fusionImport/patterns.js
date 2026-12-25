@@ -4,6 +4,7 @@
 
 import * as THREE from "three";
 import { items, kind, shortOf } from "./features.js";
+import { planeStep } from "./placement.js";
 
 // A circular pattern of one body, as the Pattern tool makes one: a body that
 // holds the copies, beside the body it copies.  Fusion makes every copy a body
@@ -234,4 +235,89 @@ export function rectangularPatternSteps(entry, bodies, toScene, report) {
       grid: grid3,
     };
   });
+}
+
+// A mirrored body, as the Mirror tool makes one: a body that follows its
+// source and the Plane it is mirrored in.  Fusion mirrors in a construction
+// plane, one of the origin's or a flat face; `planeAt` gives the token of an
+// imported Plane lying where one of its own would, and with none the mirror
+// brings a hidden Plane, so its Edit has one to show.  Fusion can join the
+// two halves in the same step, which is a Boolean after it here.
+export function mirrorSteps(entry, bodies, toScene, report, planeAt) {
+  const f = { ...entry.entity, ...entry.inputs };
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return [];
+  };
+  const sources = items(f.inputEntities);
+  const other = sources.find((s) => kind(s.type) !== "BRepBody");
+  if (other) return skip(`it mirrors a ${kind(other.type)}, not a body`);
+  if (sources.length !== 1)
+    return skip(
+      sources.length
+        ? "it mirrors more than one body, and the dump doesn't say which mirror is which body's"
+        : "the dump doesn't say what it mirrors",
+    );
+  const source = sources[0].name;
+  if (!bodies.has(source)) return skip(`its body ${source} was not imported`);
+  const joined = !!entry.entity.isCombine;
+  const made = items(entry.entity.bodies)
+    .map((b) => b.name)
+    .filter((b) => b !== source);
+  if (made.length !== (joined ? 0 : 1))
+    return skip(
+      `it makes ${made.length || "no"} other bodies, where a mirror ${joined ? "joined to its source makes none" : "makes one"}`,
+    );
+  // A face's plane can only be read rolled back, so the one with a position
+  // is used, whichever half of the dump it is in.
+  const [at] = [entry.inputs?.mirrorPlane, entry.entity.mirrorPlane]
+    .map((p) => ({
+      token: p?.entityToken,
+      origin: p?.geometry?.origin?.array ?? p?.centroid,
+      normal: p?.geometry?.normal?.array ?? p?.normal,
+    }))
+    .filter((p) => p.origin && p.normal);
+  if (!at) return skip("the dump doesn't say which plane it mirrors in");
+  const n = new THREE.Vector3(...at.normal).normalize();
+  const u = new THREE.Vector3(...(Math.abs(n.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]))
+    .cross(n)
+    .normalize();
+  const own = planeStep(
+    {
+      name: `${name} plane`,
+      entity: {
+        entityToken: `mirror plane of ${entry.entity.entityToken ?? name}`,
+        component: { name: entry.component },
+        isLightBulbOn: false,
+        geometry: {
+          origin: { array: at.origin },
+          normal: { array: n.toArray() },
+          uDirection: { array: u.toArray() },
+          vDirection: { array: n.clone().cross(u).toArray() },
+        },
+      },
+    },
+    toScene,
+    report,
+  );
+  const plane = planeAt(at.token, own);
+  const to = joined ? `${source} (mirror)` : made[0];
+  if (!joined) bodies.add(to);
+  return [
+    ...(plane ? [] : [own]),
+    { kind: "mirror", name, source, to, plane: plane ?? own.token },
+    ...(joined
+      ? [
+          {
+            kind: "combine",
+            name,
+            op: "union",
+            target: source,
+            tools: [to],
+            keepTools: false,
+          },
+        ]
+      : []),
+  ];
 }

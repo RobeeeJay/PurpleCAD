@@ -155,10 +155,7 @@ const createdEditInfo = (entry) => {
       begin: "beginPlaneEdit",
       tooltip: "Edit plane — base / rotation / offset",
     };
-  if (
-    inst?.type === "createGroup" &&
-    inst.items?.[0]?.regenerator?.kind === "split"
-  )
+  if (inst?.type === "createGroup" && inst.items?.[0]?.regenerator?.plane)
     return { begin: "beginSplitEdit", tooltip: "Edit split — object / cut" };
   if (inst?.type === "create" && inst.item?.optimisedFrom)
     return {

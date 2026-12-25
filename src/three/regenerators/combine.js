@@ -3,44 +3,17 @@
 // regenerator itself.  Split out of regenerateItems.js.
 
 import * as THREE from "three";
-import { withLivePolygons, hostFaceExtentAlongNormal } from "../csgUtils.js";
-import { pattern3dItem, performCsg, splitItem } from "../occClient.js";
-
-// Resolve a 3D pattern's live params: mirror/circular read the plane object's
-// frame (origin + normal); circular uses the normal as the rotation axis.
-function resolvePatternParams(r, items) {
-  if (r.patternType === "copy") return {};
-  if (r.patternType === "rectangular") {
-    return {
-      countX: r.countX,
-      countY: r.countY,
-      countZ: r.countZ,
-      dx: r.dx,
-      dy: r.dy,
-      dz: r.dz,
-    };
-  }
-  // A circular pattern carries a baked axis (a picked sketch line / face edge).
-  if (r.patternType === "circular" && r.axisOrigin && r.axisDir) {
-    return {
-      origin: r.axisOrigin,
-      axis: r.axisDir,
-      count: r.count,
-      angleRad: r.angleRad,
-      axialOffset: r.axialOffset,
-    };
-  }
-  const plane = items.find((i) => i.id === r.planeId);
-  if (!plane) return null;
-  const rot = plane.rotation || { x: 0, y: 0, z: 0 };
-  const nv = new THREE.Vector3(0, 0, 1).applyEuler(
-    new THREE.Euler(rot.x || 0, rot.y || 0, rot.z || 0),
-  );
-  const origin = plane.position || { x: 0, y: 0, z: 0 };
-  const normal = { x: nv.x, y: nv.y, z: nv.z };
-  if (r.patternType === "mirror") return { origin, normal };
-  return { origin, axis: normal, count: r.count, angleRad: r.angleRad };
-}
+import {
+  hostFaceExtentAlongNormal,
+  patternParams,
+  withLivePolygons,
+} from "../csgUtils.js";
+import {
+  pattern3dItem,
+  performCsg,
+  separateItem,
+  splitItem,
+} from "../occClient.js";
 
 export async function regenerate3dPattern(
   regenerator,
@@ -51,7 +24,7 @@ export async function regenerate3dPattern(
   const liveItems = accumulatedItems.map((i) =>
     withLivePolygons(i, accumulatedItems, printPrecision),
   );
-  const params = resolvePatternParams(regenerator, liveItems);
+  const params = patternParams(regenerator, liveItems);
   if (!params) return null;
   let result;
   try {
@@ -172,6 +145,14 @@ export async function regenerateSplitGroup(
   const r = pieces.find((p) => p?.regenerator?.kind === "split")?.regenerator;
   const source = r && accumulatedItems.find((i) => i.id === r.sourceId);
   if (!source) return null;
+  if (r.lumps)
+    return regenerateLumps(
+      pieces,
+      source,
+      r.lumps,
+      accumulatedItems,
+      printPrecision,
+    );
   let result;
   try {
     result = await splitItem({
@@ -229,5 +210,34 @@ export async function regenerateSplitGroup(
     return part
       ? { position: part.position, geometryData: part.geometryData }
       : null;
+  });
+}
+
+// The same for a body separated into its lumps: the recipe holds every piece's
+// key, and `lump` says which one a piece is.
+async function regenerateLumps(
+  pieces,
+  source,
+  lumps,
+  allItems,
+  printPrecision,
+) {
+  let result;
+  try {
+    result = await separateItem({
+      target: withLivePolygons(source, allItems, printPrecision),
+      lumps,
+      allItems,
+      printPrecision,
+    });
+  } catch (err) {
+    console.warn(
+      `Split regen couldn't separate its source (${err.message}); keeping previous geometry.`,
+    );
+    return null;
+  }
+  return pieces.map((p) => {
+    const part = result.parts[p?.regenerator?.lump];
+    return part ? { ...part, lumps: result.lumps } : null;
   });
 }

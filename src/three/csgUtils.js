@@ -535,3 +535,31 @@ export function shiftUnionAnchorForRetarget(item, extrudeId, delta) {
     },
   };
 }
+
+// A 3D pattern's arguments from its recipe.  A mirror, or a circular pattern
+// without a baked axis, is defined by a Plane object, so its frame is read
+// from the live items: origin, and normal or axis.  Null when that Plane is
+// gone.
+export function patternParams(r, items) {
+  if (r.patternType === "copy") return {};
+  if (r.patternType === "rectangular") {
+    const { countX, countY, countZ, dx, dy, dz } = r;
+    return { countX, countY, countZ, dx, dy, dz };
+  }
+  const { count, angleRad, axialOffset } = r;
+  if (r.patternType === "circular" && r.axisOrigin && r.axisDir)
+    return {
+      origin: r.axisOrigin,
+      axis: r.axisDir,
+      count,
+      angleRad,
+      axialOffset,
+    };
+  const plane = (items || []).find((i) => i.id === r.planeId);
+  if (!plane) return null;
+  const rot = plane.rotation || { x: 0, y: 0, z: 0 };
+  const origin = plane.position || { x: 0, y: 0, z: 0 };
+  const normal = applyEulerXYZ(0, 0, 1, rot.x || 0, rot.y || 0, rot.z || 0);
+  if (r.patternType === "mirror") return { origin, normal };
+  return { origin, axis: normal, count, angleRad };
+}

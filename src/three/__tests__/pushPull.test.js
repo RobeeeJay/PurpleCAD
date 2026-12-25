@@ -1042,6 +1042,128 @@ describe("an Offset Faces result is a solid later steps can build on", () => {
     expect(takesBoolean(wider), "a boolean takes the widened bore").toBe(true);
   });
 
+  // BRepOffset refuses every one of these bodies, as it did 53 Offset Faces
+  // of the sample Fusion designs: what sets it off here is a channel, wider
+  // below than at the top, that ends part way along.  Each push is a cut, and
+  // must come out as the body made that size to begin with.
+  describe("faces pushed in beside slopes and round walls", () => {
+    const at = (nx, ny, nz, cx, cy, cz) => ({
+      nx,
+      ny,
+      nz,
+      cx,
+      cy,
+      cz,
+      onFace: true,
+    });
+    const top = at(0, 1, 0, 0.2, 1, 1.7);
+    const offset = (id, faces, d) =>
+      addon.pushPullFaces(id, { faces }, -d, true);
+    const cut = (...ids) => addon.booleanOp(ids, "difference");
+    const block = (h) => addon.makeBox(0, 0, 0, 4, h, 3);
+    const extrude = (...pts) =>
+      addon.makeExtrude(new Float64Array(pts), [], 0, 0, 3);
+    // A rod along Z from half way through the 3 deep bodies here and out.
+    const rod = (x, y, r) =>
+      addon.transformShape(
+        addon.makeCylinder(0, r, 4),
+        x,
+        y,
+        1.5,
+        Math.PI / 2,
+        0,
+        0,
+      );
+    const channel = () => rod(1.8, 0.8, 0.4);
+    const bore = () =>
+      addon.transformShape(addon.makeCylinder(-3, 0.3, 9), 3, 0, 1.5, 0, 0, 0);
+
+    const cases = {
+      "round walls that run in under it": () => {
+        const body = (h) => cut(block(h), channel());
+        return [offset(body(1), [top], 0.1), body(0.9)];
+      },
+      "a round wall that runs away from it": () => {
+        const body = (h) => cut(block(h), channel(), rod(3, 1.1, 0.4));
+        return [offset(body(1), [top], 0.1), body(0.9)];
+      },
+      // The wall's foot runs on down its own slope.
+      "a slope standing on it": () => {
+        const body = (h) =>
+          cut(
+            extrude(0, 0, 4, 0, 4, 2, 3.5, 2, 3 - (1 - h) / 2, h, 0, h),
+            channel(),
+            bore(),
+          );
+        return [offset(body(1), [top], 0.1), body(0.9)];
+      },
+      "a seam that divides it": () => {
+        const mesh = addon.tessellate(block(1), 0.01, 0.1);
+        const sewn = addon.makeSolidFromMesh(
+          Float64Array.from(mesh.positions),
+          mesh.indices,
+          true,
+          true,
+        );
+        return [
+          offset(cut(sewn, channel()), [top], 0.1),
+          cut(block(0.9), channel()),
+        ];
+      },
+      "the ends of a round groove": () => {
+        const body = (r) => cut(block(1), rod(1.8, 1.05, r));
+        return [offset(body(0.3), [at(0, 1, 0, 1.8, 0.75, 2)], 0.1), body(0.4)];
+      },
+      // The cone of a drilled hole's tip runs on up as the hole widens.
+      "the cone at the end of a drilled hole": () => {
+        const body = (r) =>
+          cut(
+            block(1),
+            ...[
+              addon.makeCylinder(0.2 + r, r, 1),
+              addon.makeCone(0.2, 0, r, r),
+            ].map((id) => addon.transformShape(id, 2, 0, 1.5, 0, 0, 0)),
+          );
+        const wall = [at(-1, 0, 0, 2.3, 0.8, 1.5)];
+        return [offset(body(0.3), wall, 0.02), body(0.32)];
+      },
+      "the end of a slot with flat and round walls": () => {
+        const body = (r) =>
+          cut(
+            block(1),
+            rod(1, 0.5, r),
+            rod(2, 0.5, r),
+            addon.makeBox(1, 0.5 - r, 1.5, 2, 0.5 + r, 5),
+          );
+        const walls = [
+          at(0, 1, 0, 1.5, 0.3, 2),
+          at(0, -1, 0, 1.5, 0.7, 2),
+          at(1, 0, 0, 0.8, 0.5, 2),
+          at(-1, 0, 0, 2.2, 0.5, 2),
+        ];
+        return [offset(body(0.2), walls, 0.1), body(0.3)];
+      },
+    };
+    for (const [name, make] of Object.entries(cases))
+      it(`moves a face beside ${name}`, () => {
+        const [moved, want] = make();
+        const gap = apart(moved, want);
+        expect(gap, `volume apart ${gap}`).toBeLessThan(1e-7);
+        expect(takesBoolean(moved), "a boolean takes it").toBe(true);
+      });
+
+    // Fusion carries a chamfer along with the face it bevels, and one case
+    // of it doesn't say which slopes it takes for one.
+    it("refuses a face beside a slope that could be its chamfer", () => {
+      const body = cut(
+        extrude(0, 0, 3.5, 0, 3.5, 0.5, 3, 1, 0, 1),
+        channel(),
+        bore(),
+      );
+      expect(() => offset(body, [top], 0.1)).toThrow("Push/pull failed");
+    });
+  });
+
   // Two sides of a block pulled out meet past the corner between them, which
   // neither side's prism covers: a column along that edge fills it.
   it("pulls two sides of a block out to meet at their corner", () => {

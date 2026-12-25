@@ -283,17 +283,19 @@ async function runRecalcPass(force = false) {
         // does elsewhere.
         const stamped = inst.items.map((item, k) => {
           if (item.regenerator?.kind !== "split") return item;
-          const part = parts?.[k];
+          const { lumps, ...part } = parts?.[k] ?? {};
+          const cut = !!parts?.[k];
           return {
             ...item,
-            ...(part ?? null),
+            ...part,
             regenerator: {
               ...item.regenerator,
               // Where the new mesh is centred: a later op builds the piece
               // in this frame (see buildItemShapeLocal's "split" case).
-              ...(part ? { center: part.position } : null),
+              ...(cut ? { center: part.position } : null),
+              ...(lumps ? { lumps } : null),
               regeneratedAt: printPrecision,
-              regenFailed: !part,
+              regenFailed: !cut,
             },
           };
         });

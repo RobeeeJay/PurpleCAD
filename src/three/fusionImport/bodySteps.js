@@ -236,6 +236,14 @@ export function combineSteps(entry, bodies, report) {
     [made] = own;
     bodies.add(made);
   }
+  // The result in lumps: Fusion makes each a body of its own.  A body already
+  // here isn't one of them, only met by the tools.
+  const lumps = f.isNewComponent
+    ? []
+    : items(entry.entity.bodies)
+        .map((b) => b.name)
+        .filter((n) => n !== target && !tools.includes(n) && !bodies.has(n));
+  for (const n of lumps) bodies.add(n);
   // Tools that aren't kept are gone in Fusion from here on.
   if (!f.isKeepToolBodies) for (const t of tools) bodies.delete(t);
   return [
@@ -249,6 +257,7 @@ export function combineSteps(entry, bodies, report) {
       target: made,
       tools,
       keepTools: !!f.isKeepToolBodies,
+      ...(lumps.length && { lumps }),
     },
   ];
 }
@@ -276,6 +285,43 @@ export function copyStep(entry, bodies, report) {
   return { kind: "copy", name, from: from[0].name, to: to[0].name };
 }
 
+// Bodies cut from one component and pasted into another: the same bodies,
+// under the names Fusion gave them there.  `pairs` holds only those renamed;
+// uniqueNames.js already carries a body that kept its name.  Several are
+// paired in the order the dump lists them.
+export function pasteStep(entry, bodies, patterns, report) {
+  const name = entry.name;
+  const skip = (why) => {
+    report.push(`${name}: not imported yet, because ${why}`);
+    return null;
+  };
+  const names = (list) => items(list).map((b) => b.name);
+  const listed = names(entry.inputs?.sourceBody);
+  const made = names(entry.entity.bodies);
+  const from = listed.filter((n) => !made.includes(n));
+  const to = made.filter((n) => !listed.includes(n));
+  if (!listed.length) return skip("the dump doesn't say which bodies it moves");
+  if (to.length && from.length !== to.length)
+    return skip(
+      `it moves ${from.length} bodies and leaves ${to.length}, and the dump doesn't say which is which`,
+    );
+  const gone = from.find((n) => !bodies.has(n));
+  if (to.length && gone) return skip(`its body ${gone} was not imported`);
+  const pairs = to.map((n, i) => [from[i], n]);
+  const renamed = new Map(pairs);
+  for (const [a, b] of pairs) {
+    bodies.delete(a);
+    bodies.add(b);
+  }
+  // A pattern's copies are one body here, by whatever names they go.
+  for (const [k, copies] of patterns)
+    patterns.set(
+      k,
+      copies.map((n) => renamed.get(n) ?? n),
+    );
+  return { kind: "paste", name, pairs };
+}
+
 // A Fusion Split by a plane as PurpleCAD's plane-cut Split: one body into
 // the piece on each side.  The plane is a flat face's or a construction
 // plane's, extended to cut the whole body.  Fusion keeps the body's name for
@@ -296,10 +342,8 @@ export function splitStep(entry, bodies, toScene, report) {
     return skip(`it splits ${split.length} bodies at once`);
   if (!bodies.has(split[0]))
     return skip(`its body ${split[0]} was not imported`);
-  if (made.length !== 2 || made[0] !== split[0])
-    return skip(
-      `it makes ${made.length} bodies, and PurpleCAD's Split makes two`,
-    );
+  if (made.length < 2 || made[0] !== split[0])
+    return skip(`it makes ${made.length} bodies`);
   if (!entry.entity.isSplittingToolExtended)
     return skip("its splitting tool isn't extended to cut the whole body");
   const tool = f.splittingTool;
@@ -320,12 +364,13 @@ export function splitStep(entry, bodies, toScene, report) {
     return skip(
       `it splits with a ${kind(tool?.type) || "tool"}${tool?.surface ? ` (${tool.surface})` : ""}, not a plane`,
     );
-  bodies.add(made[1]);
+  const newNames = made.slice(1);
+  for (const n of newNames) bodies.add(n);
   return {
     kind: "split",
     name,
     bodyName: split[0],
-    newName: made[1],
+    newNames,
     point: new THREE.Vector3(...point).applyMatrix4(toScene).toArray(),
     normal: new THREE.Vector3(...normal).transformDirection(toScene).toArray(),
   };

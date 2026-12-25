@@ -4,10 +4,12 @@ import { FontLoader } from "three/examples/jsm/loaders/FontLoader.js";
 import { TTFLoader } from "../vendor/TTFLoader.js";
 import {
   enumerateSystemFonts,
+  systemFontCut,
   ensureFontLoaded,
   setLocalFontSource,
   textToLoops,
 } from "../sketchText.js";
+import { placeTexts, planText } from "../fusionImport/texts.js";
 
 // A system font reaches the sketch Text tool only through the vendored
 // TTFLoader and opentype.js (sketchText.js#ensureFontLoaded), whose failure is
@@ -85,6 +87,65 @@ describe("a font file through the vendored TTFLoader", () => {
       expect(await ensureFontLoaded("sys:Square")).toBe(true);
       const loops = textToLoops("A", 1, "sys:Square");
       expect(loops.length, "the square's outline").toBe(1);
+    } finally {
+      setLocalFontSource(null);
+    }
+  });
+
+  // Fusion sets a text in its font's bold or italic cut; built in the regular
+  // one its letters held two thirds of Fusion's volume.
+  it("finds a family's bold and italic cuts, and not its other weights", async () => {
+    const cut = (family, style) => ({
+      family,
+      style,
+      blob: async () => new Blob([squareFont()]),
+    });
+    setLocalFontSource(async () => [
+      cut("Square", "Regular"),
+      cut("Square", "Bold"),
+      cut("Square", "Bold Oblique"),
+      cut("Square", "Condensed Bold"),
+      cut("Round", "Medium"),
+      cut("Round", "Semibold"),
+    ]);
+    try {
+      // The dialog's list stays one row a family.
+      expect((await enumerateSystemFonts()).map((f) => f.label)).toEqual([
+        "Round",
+        "Square",
+      ]);
+      expect(systemFontCut("sys:Square", true, false)).toBe("sys:Square Bold");
+      expect(systemFontCut("sys:Square", true, true)).toBe(
+        "sys:Square Bold Italic",
+      );
+      expect(systemFontCut("sys:Square", false, true)).toBe(null);
+      expect(systemFontCut("sys:Round", true, false)).toBe(null);
+      expect(await ensureFontLoaded("sys:Square Bold")).toBe(true);
+      expect(textToLoops("A", 1, "sys:Square Bold").length).toBe(1);
+      // And a Fusion text of each style is set in its cut.  Round has no bold.
+      const setIn = async (fontName, textStyle) => {
+        const text = planText({
+          text: "A",
+          fontName,
+          textStyle,
+          height: 1,
+          angle: 0,
+          position: { array: [0, 0, 0] },
+          boundingBox: {
+            minPoint: { array: [0, 0, 0] },
+            maxPoint: { array: [1, 1, 0] },
+          },
+        });
+        const { shapes, textShapes } = await placeTexts(
+          { name: "Sketch1", shapes: [], texts: [text] },
+          [],
+        );
+        return shapes[textShapes[0]].font;
+      };
+      expect(await setIn("Square", 0)).toBe("sys:Square");
+      expect(await setIn("Square", 1)).toBe("sys:Square Bold");
+      expect(await setIn("Square", 3)).toBe("sys:Square Bold Italic");
+      expect(await setIn("Round", 1)).toBe("sys:Round");
     } finally {
       setLocalFontSource(null);
     }

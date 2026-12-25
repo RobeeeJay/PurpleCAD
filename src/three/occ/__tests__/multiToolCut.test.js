@@ -88,3 +88,76 @@ describe("a difference of several tools", () => {
     }
   }, 60000);
 });
+
+// OCC's fuse can lose a body without a word: an arm cuff joined to the
+// cylinder that had cut it came back empty, and the rest of the join went on
+// without either.  A body turned inside out does the same to a box it overlaps.
+describe("a union that loses one of its bodies", () => {
+  // A box from x - 1 to x + 1, sewn from triangles; `open` leaves a side off.
+  const sewnBox = (x, open) => {
+    const positions = [];
+    for (const z of [-1, 1])
+      for (const y of [-1, 1])
+        for (const side of [-1, 1]) positions.push(x + side, y, z);
+    const indices = [
+      [0, 2, 3, 1],
+      ...(open ? [] : [[4, 5, 7, 6]]),
+      [0, 1, 5, 4],
+      [2, 6, 7, 3],
+      [0, 4, 6, 2],
+      [1, 3, 7, 5],
+    ].flatMap(([a, b, c, d]) => [a, b, c, a, c, d]);
+    return occ.makeSolidFromMesh(
+      new Float64Array(positions),
+      new Uint32Array(indices),
+      true,
+      false,
+    );
+  };
+  const box = () => occ.makeBox(0, -1, -1, 3, 2, 2);
+
+  it("is refused rather than returned", () => {
+    // The last line of the text is the whole shape, "+1": turned round.
+    const inside = occ
+      .shapeToBrep(sewnBox(0, false))
+      .replace(/\+(\d+ \d+\s*)$/, "-$1");
+    expect(occ.shapeVolume(occ.shapeFromBrep(inside))).toBeCloseTo(-8, 6);
+    for (const order of [(a) => a, (a) => a.reverse()]) {
+      const id = occ.booleanOp(
+        order([occ.shapeFromBrep(inside), box()]),
+        "union",
+      );
+      expect(id, id && `volume ${occ.shapeVolume(id, 1e-9)} of 27`).toBe(0);
+    }
+  });
+
+  // The Boolean and Extrude tools go ahead with an imported mesh that isn't
+  // closed and warn that the result may have holes; what is missing from it
+  // says nothing about a body lost.
+  it("is let through when one of them is open", () => {
+    for (const order of [(a) => a, (a) => a.reverse()])
+      expect(occ.booleanOp(order([sewnBox(0, true), box()]), "union")).not.toBe(
+        0,
+      );
+  });
+
+  it("isn't mistaken for one of bodies that overlap, or are apart", () => {
+    const whole = (x) =>
+      occ.shapeVolume(occ.booleanOp([sewnBox(x, false), box()], "union"), 1e-9);
+    expect(whole(1)).toBeCloseTo(27, 6);
+    expect(whole(9)).toBeCloseTo(35, 6);
+    // Far apart too.  The check first used OCC's plain volume integral, which
+    // reads some imported bodies wrong by more the farther off they are, and
+    // refused good unions of them; no shape made here is one of those.
+    const ball = () => occ.makeTorus(3, 1);
+    const torus = 2 * Math.PI ** 2 * 3;
+    for (const x of [50, 500, 5000]) {
+      const far = occ.transformShape(ball(), x, x, 0, 0.3, 0.2, 0);
+      const both = occ.booleanOp([ball(), far], "union");
+      expect(both, `${x} away`).not.toBe(0);
+      const solids = occ.shapeSolids(both);
+      const sum = solids.reduce((a, s) => a + occ.shapeVolume(s, 1e-9), 0);
+      expect(sum, `${x} away`).toBeCloseTo(2 * torus, 4);
+    }
+  });
+});

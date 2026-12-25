@@ -22,7 +22,6 @@ import {
   addEmboss,
   addPushPull,
   addDeleteFaces,
-  addSplit,
   localSelection,
 } from "./bodyEdits.js";
 import { withLiveDepth, withLivePolygons } from "../csgUtils.js";
@@ -31,13 +30,15 @@ import { activePrecision } from "../resolution.js";
 import { polyAreaCentroid } from "../sceneObjects/polygonUtil.js";
 import { extrudeProfile } from "../../api/profiles.js";
 import { waitForSettled } from "../../api/settle.js";
-import { duplicateBody, patternBody } from "../duplicateBody.js";
+import { duplicateBody, mirrorBody, patternBody } from "../duplicateBody.js";
 import { addLoft, addRevolve, addSweep, lumpNames } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
 import { addSolids, removeBody } from "./solids.js";
-import { stepCheck } from "./check.js";
+import { canBring, stepCheck } from "./check.js";
+import { nameNewBodies } from "./newBodyNames.js";
+import { separateBodies, splitBody } from "./separate.js";
 import { taperBody } from "./taper.js";
-import { moveBody, placeComponents } from "./components.js";
+import { moveBody, pasteBodies, placeComponents } from "./components.js";
 import { commitBoolean } from "../booleanCommit.js";
 import {
   isSliver,
@@ -46,9 +47,8 @@ import {
   regionGroups,
 } from "./regionMatch.js";
 
-// Fusion's areas and volumes are exact, so a body unchanged since its
-// extrude agrees with its prism far inside this.
-const VOLUME_MATCH = 1e-4;
+// How far a face's sampled outline may be from Fusion's area for it.
+const FACE_AREA_MATCH = 0.02;
 
 // How long a step may take when the dump has Fusion's own bodies for it: a
 // combine with a tool of ten thousand faces runs for longer than anyone waits.
@@ -94,51 +94,13 @@ function prismCentre(def) {
     .add(new THREE.Vector3(at.x, at.y, at.z));
 }
 
-// Which of Fusion's new bodies each of ours is, given each one's volume and
-// middle.  Fusion doesn't say.  A body no later step changes still has that
-// volume, so that names it first; the rest take the nearest of Fusion's
-// finished bodies.  Nearest alone swapped the medal's spindle and ring: both
-// prisms are centred where the finished ring is, and the spindle grows
-// taller later.  When several have that volume the body takes the nearest
-// of them: the first in Fusion's order took it, and a drum stick holder's
-// two equal sticks swapped.
-function nameNewBodies(bodyNames, made, finished) {
-  const names = new Array(made.length);
-  const free = new Set(bodyNames);
-  const centre = (n) =>
-    new THREE.Vector3(...(finished.centres[n] ?? [0, 0, 0]));
-  const byVolume = new Map();
-  made.forEach(({ volume: v }, i) => {
-    const same = bodyNames.filter(
-      (n) => Math.abs(finished.volumes[n] - v) <= VOLUME_MATCH * v,
-    );
-    if (same.length === 1)
-      byVolume.set(same[0], [...(byVolume.get(same[0]) ?? []), i]);
-  });
-  for (const [n, which] of byVolume) {
-    const [i] = which.sort(
-      (a, b) =>
-        made[a].centre.distanceTo(centre(n)) -
-        made[b].centre.distanceTo(centre(n)),
-    );
-    names[i] = n;
-    free.delete(n);
-  }
-  made.forEach(({ centre: at }, i) => {
-    if (names[i]) return;
-    const [near] = [...free].sort(
-      (a, b) => at.distanceTo(centre(a)) - at.distanceTo(centre(b)),
-    );
-    names[i] = near;
-    free.delete(near);
-  });
-  return names;
-}
-
 // A face extrude's profiles, as the Extrude tool takes a clicked face's:
 // each face's own outline, read off the body that has it where Fusion has it
-// (onFace), the bodies it works on tried first.  A body whose building
-// failed is not searched: its faces may not be where Fusion's are.
+// (onFace), the bodies it works on tried first.  Two bodies can have a face
+// there, one against the other, so it is the first of Fusion's area, or the
+// nearest to it: a holder's new body was extruded from the smaller body beside
+// the one Fusion took.  A body whose building failed is not searched: its
+// faces may not be where Fusion's are.
 async function faceProfiles(step, bodies, tainted) {
   const names = [...step.targets, ...bodies.keys()].filter(
     (n) => !tainted.has(`body:${n}`),
@@ -150,6 +112,7 @@ async function faceProfiles(step, bodies, tainted) {
   const profiles = [];
   for (const [k, face] of step.faces.entries()) {
     let profile = null;
+    let off = Infinity;
     for (const id of ids) {
       const items = useStore.getState().items;
       const item = items.find((i) => i.id === id);
@@ -160,13 +123,20 @@ async function faceProfiles(step, bodies, tainted) {
         printPrecision,
       );
       const [pick] = localSelection(source, { edges: [], faces: [face] }).faces;
-      profile = await readFaceProfile(
+      const found = await readFaceProfile(
         source,
         items,
         { ...pick, onFace: true },
         printPrecision,
       ).catch(() => null);
-      if (profile) break;
+      if (!found) continue;
+      const area = regionArea({
+        polygon: found.polygon2D,
+        holes: found.holes ?? [],
+      });
+      const miss = face.area ? Math.abs(area - face.area) / face.area : 0;
+      if (miss < off) [profile, off] = [found, miss];
+      if (off <= FACE_AREA_MATCH) break;
     }
     if (!profile)
       throw new Error(
@@ -404,7 +374,13 @@ async function addExtrude(
       await runCutExtrudes(defsFrom(maxId + 2), host, maxId + 1);
       if (!itemExists(maxId + 1))
         throw new Error(`${step.name}: the cut produced nothing`);
-      for (const n of [...names, ...lumps]) bodies.set(n, maxId + 1);
+      const all = [...new Set([...names, ...lumps])];
+      await waitForSettled();
+      const apart =
+        lumps.length && all.length > 1
+          ? await separateBodies([maxId + 1], all, finished, shown)
+          : null;
+      for (const n of all) bodies.set(n, apart?.get(n) ?? maxId + 1);
     }
   }
   await waitForSettled();
@@ -570,10 +546,16 @@ export async function executeFusionPlan(
     unbuilt.add(entry);
     const steps = plan.fallbacks?.get(entry);
     if (!steps) return false;
+    // A Combine that built has already used up its tools.
+    const used = useStore
+      .getState()
+      .items.find((i) => i.id === bodies.get(step.target))
+      ?.regenerator?.inputIds;
     try {
       for (const s of steps)
         if (s.kind === "remove") {
-          if (bodies.has(s.bodyName)) await removeBody(s, bodies, notes);
+          if (used?.includes(bodies.get(s.bodyName))) bodies.delete(s.bodyName);
+          else if (bodies.has(s.bodyName)) await removeBody(s, bodies, notes);
           tainted.delete(`body:${s.bodyName}`);
         } else
           await addBrought({
@@ -617,6 +599,12 @@ export async function executeFusionPlan(
       for (const w of step.writes) tainted.set(w, at);
       continue;
     }
+    const finished = {
+      centres: plan.bodyCentres ?? {},
+      volumes: plan.bodyVolumes ?? {},
+      names: plan.names,
+      measured: plan.measured?.get(entry),
+    };
     // Each step given up halves the wait for the next: a lamp shade's six
     // Combines are alike, and waited 12 minutes to give up on them all.
     const limit =
@@ -665,11 +653,7 @@ export async function executeFusionPlan(
           sketches.get(step.sketch),
           sketchTexts.get(sketches.get(step.sketch)),
           bodies,
-          {
-            centres: plan.bodyCentres ?? {},
-            volumes: plan.bodyVolumes ?? {},
-            names: plan.names,
-          },
+          finished,
           notes,
           tainted,
         );
@@ -749,12 +733,33 @@ export async function executeFusionPlan(
           keepTools: step.keepTools,
         });
         if (id == null) throw new Error(`${step.name} produced nothing`);
-        bodies.set(step.target, id);
-        built.push({ step: step.name, id });
         await waitForSettled();
+        // Lumps Fusion gave names of their own.  When ours aren't as many,
+        // they stay one body under all the names, as a cut's do.
+        const all = [step.target, ...(step.lumps ?? [])];
+        const apart = step.lumps?.length
+          ? await separateBodies([id], all, finished, shown)
+          : null;
+        for (const n of all) {
+          bodies.set(n, apart?.get(n) ?? id);
+          if (apart) built.push({ step: step.name, id: apart.get(n) });
+        }
+        if (!apart) built.push({ step: step.name, id });
       } else if (step.kind === "copy") {
         // A copy in place, under the name Fusion gave it.
         const id = await duplicateBody(bodies.get(step.from), shown(step.to));
+        bodies.set(step.to, id);
+        built.push({ step: step.name, id });
+        await waitForSettled();
+      } else if (step.kind === "paste") {
+        for (const id of pasteBodies(step, bodies, shown))
+          built.push({ step: step.name, id });
+      } else if (step.kind === "mirror") {
+        const id = await mirrorBody(
+          bodies.get(step.source),
+          planes.get(step.plane),
+          shown(step.to),
+        );
         bodies.set(step.to, id);
         built.push({ step: step.name, id });
         await waitForSettled();
@@ -765,18 +770,10 @@ export async function executeFusionPlan(
         }
         await waitForSettled();
       } else if (step.kind === "split") {
-        // The +normal side's piece is the new body; the other keeps the
-        // name (features.js#splitStep).
-        const [made, kept] = await addSplit(step, bodies.get(step.bodyName), [
-          shown(step.newName),
-          shown(step.bodyName),
-        ]);
-        bodies.set(step.newName, made);
-        bodies.set(step.bodyName, kept);
-        built.push(
-          { step: step.name, id: made },
-          { step: step.name, id: kept },
-        );
+        for (const [n, id] of await splitBody(step, bodies, finished, shown)) {
+          bodies.set(n, id);
+          built.push({ step: step.name, id });
+        }
       } else if (step.kind === "remove") {
         await removeBody(step, bodies, notes);
       } else if (step.kind === "pattern") {
@@ -831,9 +828,14 @@ export async function executeFusionPlan(
         } else
           notes.push(`${step.name}: not built, because its text wasn't placed`);
       } else if (step.kind === "fillet" || step.kind === "chamfer") {
+        // Part of a bevel is only worth having where Fusion's isn't.
+        const whole = canBring(plan, entry, meshFiles);
         for (const [id, part] of bevelParts(step, bodies)) {
-          const note = await addBevel(part, id);
-          if (note) notes.push(note);
+          const note = await addBevel(part, id, whole);
+          if (note) {
+            notes.push(note);
+            unbuilt.add(entry);
+          }
           built.push({ step: step.name, id });
         }
       }

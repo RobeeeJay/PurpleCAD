@@ -17,6 +17,7 @@ import { ops } from "../../occOps.js";
 import { buildEmbossStamp } from "../../embossGeometry.js";
 import { regionsWithShapes } from "../../sceneObjects/closedLoops.js";
 import { applyEulerXYZ, buildBrushTransform } from "../../csgUtils.js";
+import { meshVolume } from "../../fusionImport/meshes.js";
 import { budget } from "../../../testBudget.js";
 import { flushWedgeMesh } from "./fixtures/flushWedge.js";
 
@@ -1291,6 +1292,83 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     );
   }, 30000);
 
+  // Three lumps of a slotted bar, found again after one end grew.
+  it("a body separated into its lumps, and a later op on one", async () => {
+    const bar = (w) =>
+      cube(16, { dimensions: { width: w, height: 1, depth: 1 } });
+    const slots = {
+      ...cube(17, { dimensions: { width: 0.5, height: 2, depth: 2 } }),
+      position: { x: -1, y: 0, z: 0 },
+    };
+    const other = { ...slots, id: 18, position: { x: 1.2, y: 0, z: 0 } };
+    const cut = async (w) => {
+      const made = await ops.performCsg({
+        selectedItems: [bar(w), slots, other],
+        operation: "difference",
+        printPrecision: 0.1,
+        allItems: [],
+      });
+      return {
+        id: 19,
+        type: "csg",
+        position: made.position ?? O,
+        rotation: O,
+        scale: S,
+        geometryData: made.geometryData,
+        regenerator: {
+          kind: "boolean",
+          operation: "difference",
+          inputIds: [16, 17, 18],
+          inputsAt: { 16: bar(w), 17: slots, 18: other },
+          originalCenter: made.position ?? O,
+          regeneratedAt: 0.1,
+        },
+      };
+    };
+    const both = async (target, lumps) => {
+      const args = { target, lumps, allItems: [target], printPrecision: 0.1 };
+      const a = await ops.separateItem(JSON.parse(JSON.stringify(args)));
+      const b = await bridge.separateItem(JSON.parse(JSON.stringify(args)));
+      expect(b).toEqual(a);
+      return a;
+    };
+    const first = await both(await cut(5));
+    expect(first.parts.length).toBe(3);
+    const grown = await cut(5.4);
+    const again = await both(grown, first.lumps);
+    const at = (r) => r.parts.map((p) => Math.round(p.position.x));
+    expect(at(again), "the same lumps in the same order").toEqual(at(first));
+
+    const { position, geometryData } = again.parts[0];
+    const piece = {
+      id: 20,
+      type: "csg",
+      position,
+      rotation: O,
+      scale: S,
+      geometryData,
+      regenerator: {
+        kind: "split",
+        sourceId: 19,
+        lumps: again.lumps,
+        lump: 0,
+        center: position,
+        regeneratedAt: 0.1,
+      },
+    };
+    await parity("chamferOrFilletItem", {
+      source: piece,
+      subGeo: {
+        edges: [{ ax: -0.1, ay: 0.5, az: 0.5, bx: 0.1, by: 0.5, bz: 0.5 }],
+        faces: [],
+      },
+      amount: 0.2,
+      segments: 1,
+      allItems: [grown, piece],
+      printPrecision: 0.1,
+    });
+  }, 30000);
+
   it("chamfer on a Split piece, re-cut from its recipe", async () => {
     const c = cube(14);
     const plane = { position: O, rotation: O };
@@ -1597,6 +1675,56 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
       printPrecision: 0.1,
     });
   }, 30000);
+
+  // The Mirror tool keeps the Plane it mirrored in, not a normal, and so does
+  // a circular pattern about a Plane.  The next step on such a body builds it
+  // again from that, and used to throw on the missing normal.
+  it.each([
+    ["mirror", { patternType: "mirror" }, 16],
+    [
+      "circular",
+      { patternType: "circular", count: 4, angleRad: 2 * Math.PI },
+      32,
+    ],
+  ])(
+    "a union with a %s pattern defined by a Plane",
+    async (_, recipe, volume) => {
+      const c = cube(21, { position: { x: 3, y: 1.5, z: 0 } });
+      // Its normal is along x for the mirror; about it, the copies turn clear
+      // of each other.
+      const plane = {
+        id: 22,
+        type: "plane",
+        position: O,
+        rotation:
+          recipe.patternType === "mirror" ? { x: 0, y: Math.PI / 2, z: 0 } : O,
+        scale: { x: 1, y: 1, z: 1 },
+      };
+      const made = {
+        id: 23,
+        type: "csg",
+        position: O,
+        rotation: O,
+        scale: { x: 1, y: 1, z: 1 },
+        regenerator: {
+          kind: "pattern3d",
+          sourceId: 21,
+          planeId: 22,
+          centerOffset: { cx: 0, cy: 0, cz: 0 },
+          ...recipe,
+        },
+      };
+      const items = [c, plane, made];
+      const union = await parity("performCsg", {
+        selectedItems: [c, made],
+        operation: "union",
+        printPrecision: 0.1,
+        allItems: items,
+      });
+      expect(meshVolume(union.geometryData)).toBeCloseTo(volume, 6);
+    },
+    60000,
+  );
 
   // A duplicate copies a solid through OCC and a body with a baked mesh by
   // its mesh; the mesh one stretched and turned, so both scales count.

@@ -833,6 +833,62 @@ describe("executeFusionPlan", () => {
     expect(offset?.instruction.patches.regenerator.offset).toBe(true);
   }, 60000);
 
+  // Two bodies can have a flat face where Fusion's is.  The tab stands against
+  // the plate's front, their tops level, and the point is on the line between
+  // them: only the area says it is the tab's 2 x 0.3 cm that was extruded.
+  it("extrudes the face of Fusion's area where two bodies have one there", async () => {
+    useStore.getState().newDocument();
+    const probe = plateProbe(
+      [
+        line("0,0", "2,0"),
+        line("2,0", "2,1"),
+        line("2,1", "0,1"),
+        line("0,1", "0,0"),
+      ],
+      2,
+      [1, 0.5, 0],
+    );
+    const pull = (name, made, face, value) => ({
+      name,
+      entityType: "adsk::fusion::ExtrudeFeature",
+      entity: {
+        operation: 3,
+        hasTwoExtents: false,
+        isThinExtrude: false,
+        extentOne: {
+          type: "adsk::fusion::DistanceExtentDefinition",
+          distance: { expression: `${value * 10} mm`, value },
+        },
+        taperAngleOne: { value: 0 },
+        startExtent: { type: "adsk::fusion::ProfilePlaneStartDefinition" },
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: made }] },
+        participantBodies: [],
+        profile: {
+          items: [
+            { type: "adsk::fusion::BRepFace", surface: "Plane", ...face },
+          ],
+        },
+      },
+    });
+    const front = { area: 1, point: [1, 0, 0.25], normal: [0, -1, 0] };
+    const top = { area: 0.6, point: [1, 0, 0.5], normal: [0, 0, 1] };
+    probe.timeline.push(
+      pull("Extrude2", "Tab", front, 0.3),
+      pull("Extrude3", "Cap", top, 0.2),
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.failed, result.notes.join("\n")).toEqual([]);
+    const items = useStore.getState().items;
+    const cap = items.find((i) => i.name === "Cap");
+    const volume = Math.abs(
+      occAddon.shapeVolume(
+        buildItemShapeLocal(cap, items, activePrecision()),
+        1e-6,
+      ),
+    );
+    expect(volume, `Cap ${volume} cm3, 2 x 0.3 x 0.2`).toBeCloseTo(0.12, 6);
+  }, 60000);
+
   // Fusion extrudes a body's face picked with sketch profiles the profiles'
   // way.  The plate's bottom, in the sketch's plane but facing down, goes 2
   // mm down with the boss profile beside it: 2 x 1 x 0.5 cm, plus 2 x 1 x
@@ -2737,6 +2793,121 @@ describe("executeFusionPlan", () => {
       [...lo, ...hi].map((v) => +v.toFixed(3) + 0),
       result.notes.join("\n"),
     ).toEqual([-7, 0, 1, 3, 20, 9]);
+  }, 60000);
+
+  // A mirror used to come in as Fusion's finished body, which no variable
+  // changes.  The plate is 20 x 10 x 8 mm from the origin.
+  describe("a mirrored body", () => {
+    const mirrored = async (plane, isCombine, made, ...before) => {
+      useStore.getState().newDocument();
+      const probe = JSON.parse(
+        fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+      );
+      const body = (name) => ({ type: "adsk::fusion::BRepBody", name });
+      probe.timeline.push(...before, {
+        name: "Mirror1",
+        entityType: "adsk::fusion::MirrorFeature",
+        entity: {
+          isCombine,
+          bodies: { items: [...made, "Plate"].map(body) },
+          mirrorPlane: plane,
+        },
+        inputs: { inputEntities: { items: [body("Plate")] } },
+      });
+      const result = await executeFusionPlan(planFromProbe(probe));
+      expect(result.failed, result.notes.join("\n")).toEqual([]);
+      const { items } = useStore.getState();
+      const boxes = Object.fromEntries(
+        items
+          .filter((i) => i.geometryData && i.visible !== false)
+          .map((i) => {
+            const { lo, hi } = measure(i);
+            return [i.name, [...lo, ...hi].map((v) => +v.toFixed(3) + 0)];
+          }),
+      );
+      return { boxes, planes: items.filter((i) => i.type === "plane") };
+    };
+    const face = {
+      type: "adsk::fusion::BRepFace",
+      centroid: [2, 0.5, 0.4],
+      normal: [1, 0, 0],
+    };
+
+    it("follows its Plane, a hidden one where Fusion mirrored in a face", async () => {
+      const { boxes, planes } = await mirrored(face, false, ["Other"]);
+      expect(boxes.Other).toEqual([20, 0, 0, 40, 10, 8]);
+      expect(planes.map((p) => [p.name, p.visible])).toEqual([
+        ["Mirror1 plane", false],
+      ]);
+      const other = useStore
+        .getState()
+        .items.find((i) => i.name === "Other").regenerator;
+      expect(other).toMatchObject({
+        patternType: "mirror",
+        planeId: planes[0].id,
+      });
+    }, 60000);
+
+    it("is joined to its source where Fusion joined them", async () => {
+      const { boxes } = await mirrored(face, true, []);
+      expect(boxes).toEqual({ Plate: [0, 0, 0, 40, 10, 8] });
+    }, 60000);
+
+    it("uses the design's own construction plane", async () => {
+      const at = {
+        type: "adsk::fusion::ConstructionPlane",
+        name: "Middle",
+        entityToken: "middle",
+        geometry: {
+          origin: { array: [0, -1, 0] },
+          normal: { array: [0, 1, 0] },
+          uDirection: { array: [1, 0, 0] },
+          vDirection: { array: [0, 0, -1] },
+        },
+      };
+      const { boxes, planes } = await mirrored(at, false, ["Other"], {
+        name: "Middle",
+        entityType: "adsk::fusion::ConstructionPlane",
+        entity: at,
+      });
+      expect(boxes.Other).toEqual([0, -30, 0, 20, -20, 8]);
+      expect(planes.map((p) => p.name)).toEqual(["Middle"]);
+    }, 60000);
+  });
+
+  // An arm cuff's plate, cut from one component and pasted into another: the
+  // step was skipped, so the body kept its old name and every later step on
+  // the new one was refused.
+  it("carries a cut and pasted body on under its new name", async () => {
+    useStore.getState().newDocument();
+    const probe = JSON.parse(
+      fs.readFileSync("test-files/fusion-plate-probe.json", "utf8"),
+    );
+    const body = (name) => ({
+      items: [{ type: "adsk::fusion::BRepBody", name }],
+    });
+    probe.timeline.push(
+      {
+        name: "CutPasteBodies1",
+        entityType: "adsk::fusion::CutPasteBody",
+        entity: { bodies: body("Lid") },
+        inputs: { sourceBody: body("Plate") },
+      },
+      {
+        name: "CopyPasteBodies1",
+        entityType: "adsk::fusion::CopyPasteBody",
+        entity: { sourceBody: body("Lid"), bodies: body("Lid (1)") },
+      },
+    );
+    const result = await executeFusionPlan(planFromProbe(probe));
+    const notes = result.notes.join("\n");
+    expect(result.ok, notes).toBe(true);
+    expect(notes).not.toContain("not imported");
+    const names = useStore
+      .getState()
+      .items.filter((i) => i.type !== "sketch" && i.visible !== false)
+      .map((i) => i.name);
+    expect(names.sort()).toEqual(["Lid", "Lid (1)"]);
   }, 60000);
 
   // The coaster's pattern: copy a body, then turn only the copy.  The copy

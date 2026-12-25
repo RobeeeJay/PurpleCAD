@@ -31,9 +31,11 @@ const FONT_BY_ID = Object.fromEntries(TEXT_FONTS.map((f) => [f.id, f.font]));
 // ── Installed system fonts (Local Font Access API) ───────────────────────────
 // queryLocalFonts() lists installed fonts and hands back each font file's blob.
 // We enumerate names up front and parse a font's outlines (TTF/OTF → typeface)
-// only when it's actually selected. System font ids are "sys:<Family>".
+// only when it's actually selected. System font ids are "sys:<Family>", or
+// "sys:<Family> <Style>" for a family's bold or italic cut.
 const SYS_PREFIX = "sys:";
 let systemFontData = null; // Map<family, FontData>, only cached once non-empty
+let systemFontCuts = new Map(); // "Arial Bold" → FontData
 let systemFontPromise = null; // in-flight queryLocalFonts(), shared by callers
 const loadedSystemFonts = new Map(); // id → parsed Font
 // Where the font list comes from: the browser's API in the app.  The Fusion
@@ -67,7 +69,10 @@ export async function enumerateSystemFonts() {
       systemFontPromise = (async () => {
         const fonts = await query();
         const map = new Map();
+        systemFontCuts = new Map();
         for (const f of fonts) {
+          const cut = cutOf(f.style);
+          if (cut) systemFontCuts.set(`${f.family} ${cut}`, f);
           // Keep one representative file per family, preferring its Regular cut.
           const have = map.get(f.family);
           if (!have || /regular|book/i.test(f.style || ""))
@@ -93,12 +98,34 @@ export async function enumerateSystemFonts() {
     .map((family) => ({ id: SYS_PREFIX + family, label: family }));
 }
 
+// "Bold", "Italic" or "Bold Italic" for a style that is just that: a
+// "Semibold" or "Condensed Bold" is another weight or width.
+function cutOf(style) {
+  const words = (style ?? "")
+    .toLowerCase()
+    .split(/[\s-]+/)
+    .filter(Boolean);
+  const bold = words.includes("bold");
+  const italic = words.some((w) => w === "italic" || w === "oblique");
+  if (!words.length || words.length !== bold + italic) return null;
+  return [bold && "Bold", italic && "Italic"].filter(Boolean).join(" ");
+}
+
+// The id of an installed family's bold or italic cut, or null when it has
+// none.  After enumerateSystemFonts, which finds them.
+export function systemFontCut(id, bold, italic) {
+  const cut = [bold && "Bold", italic && "Italic"].filter(Boolean).join(" ");
+  const name = `${id.slice(SYS_PREFIX.length)} ${cut}`;
+  return systemFontCuts.has(name) ? SYS_PREFIX + name : null;
+}
+
 // Parse and cache a system font's outlines on demand. Returns true once the
 // font is usable (bundled fonts are always ready).
 export async function ensureFontLoaded(id) {
   if (!id || !id.startsWith(SYS_PREFIX)) return true;
   if (loadedSystemFonts.has(id)) return true;
-  const fd = systemFontData?.get(id.slice(SYS_PREFIX.length));
+  const name = id.slice(SYS_PREFIX.length);
+  const fd = systemFontData?.get(name) ?? systemFontCuts.get(name);
   if (!fd) return false;
   try {
     const buf = await (await fd.blob()).arrayBuffer();

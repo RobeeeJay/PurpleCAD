@@ -39,11 +39,28 @@ export function componentFrames(probe) {
 // (`steps` with their reads and writes, each tagged with its component).
 export function builtFrames(steps, frames) {
   const builtIn = new Map();
-  for (const s of steps)
+  for (const s of steps) {
+    // A pasted body keeps the place it was built in under its new name.
+    for (const [from, to] of s.kind === "paste" ? s.pairs : [])
+      if (builtIn.has(from) && !builtIn.has(to))
+        builtIn.set(to, builtIn.get(from));
     for (const w of s.writes ?? [])
       if (w.startsWith("body:") && !builtIn.has(w.slice(5)))
         builtIn.set(w.slice(5), frames.get(s.component) ?? new THREE.Matrix4());
+  }
   return builtIn;
+}
+
+// Gives pasted bodies their new names (bodySteps.js#pasteStep); returns their
+// ids.  Renamed backwards, so a pattern's copies, one body here, end with the
+// first one's name.
+export function pasteBodies(step, bodies, shown) {
+  const ids = step.pairs.map(([from]) => bodies.get(from));
+  for (const [from] of step.pairs) bodies.delete(from);
+  step.pairs.forEach(([, to], i) => bodies.set(to, ids[i]));
+  for (const [, to] of step.pairs.toReversed())
+    useStore.getState().renameItem(bodies.get(to), shown(to));
+  return ids;
 }
 
 export function planComponents(

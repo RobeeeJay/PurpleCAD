@@ -178,8 +178,9 @@ export async function partialBevel(step, subGeo, run) {
 // A fillet or chamfer the way the bevel tool commits it.  A chamfer is the
 // same op with one segment, and an angle or a second distance when its two
 // sides differ.  Returns
-// a note for the alert when only part of it could be built, else null.
-export async function addBevel(step, itemId) {
+// a note for the alert when only part of it could be built, else null; with
+// `whole`, a bevel that can't be built in full fails instead.
+export async function addBevel(step, itemId, whole = false) {
   const state = useStore.getState();
   const item = state.items.find((i) => i.id === itemId);
   const printPrecision = activePrecision();
@@ -230,7 +231,7 @@ export async function addBevel(step, itemId) {
     result = await run(false, subGeo);
   } catch (err) {
     if (step.edges.length && !step.faces.length) {
-      const partial = await partialBevel(step, subGeo, run);
+      const partial = whole ? null : await partialBevel(step, subGeo, run);
       if (!partial) throw err;
       ({ result, picked } = partial);
       const what = chamfer ? "chamfer" : "fillet";

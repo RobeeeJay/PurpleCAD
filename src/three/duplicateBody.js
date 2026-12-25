@@ -3,6 +3,7 @@
 // recipe that rebuilds it from its source the way a mirror or a pattern does,
 // and a later change upstream of the duplicate reaches both.
 
+import * as THREE from "three";
 import { useStore } from "../store";
 import { maxItemId } from "../store/internals.js";
 import { pattern3dItem, withCommitGuard } from "./occClient.js";
@@ -90,4 +91,19 @@ export async function patternBody(sourceId, patternType, params, recipe, name) {
     },
   });
   return id;
+}
+
+// Mirror body `sourceId` across Plane `planeId`, as the Mirror dialog commits
+// one; returns the new item's id.
+export function mirrorBody(sourceId, planeId, name) {
+  const plane = useStore.getState().items.find((i) => i.id === planeId);
+  const { x, y, z } = plane.rotation;
+  const n = new THREE.Vector3(0, 0, 1).applyEuler(new THREE.Euler(x, y, z));
+  return patternBody(
+    sourceId,
+    "mirror",
+    { origin: plane.position, normal: { x: n.x, y: n.y, z: n.z } },
+    { planeId },
+    name,
+  );
 }

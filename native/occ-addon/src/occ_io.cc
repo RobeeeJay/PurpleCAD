@@ -15,6 +15,10 @@
 #include <BRepGProp_Face.hxx>
 #include <BRepGProp_Vinert.hxx>
 #include <ShapeFix_Solid.hxx>
+#include <DESTEP_Parameters.hxx>
+#include <algorithm>
+#include <array>
+#include <tuple>
 
 namespace occ {
 
@@ -311,7 +315,7 @@ Val ShapeCount(Js& js) {
 // refined for minutes, as a textured lamp shade's was, deaf to a cancel.
 // Sharing the error over the whole body instead was tried, and moved other
 // bodies' volumes by up to 3e-4, so the numbers are OCC's own.
-static double AdaptiveVolume(const TopoDS_Shape& shape, double eps) {
+double AdaptiveVolume(const TopoDS_Shape& shape, double eps) {
   // Measured from the middle of the vertices, as BRepGProp does.
   gp_XYZ sum(0, 0, 0);
   int vertices = 0;
@@ -438,16 +442,50 @@ Val ShapeFromBrep(Js& js) {
   return js.makeNumber(StoreShape(shape));
 }
 
-Val ImportSTEP(Js& js) {
-  std::string content = js.string(js[0]);
+static TopoDS_Shape ReadStep(const std::string& content, double precision) {
   std::istringstream iss(content);
   STEPControl_Reader reader;
-  IFSelect_ReturnStatus status = reader.ReadStream("import.step", iss);
-  if (status != IFSelect_RetDone)
+  DESTEP_Parameters params;
+  params.InitFromStatic();
+  if (precision > 0) {
+    params.ReadPrecisionMode = DESTEP_Parameters::ReadMode_Precision_User;
+    params.ReadPrecisionVal = precision;
+  }
+  if (reader.ReadStream("import.step", params, iss) != IFSelect_RetDone)
     throw std::runtime_error("STEP read failed");
   reader.TransferRoots();
-  TopoDS_Shape shape = reader.OneShape();
+  return reader.OneShape();
+}
+
+// Solids of `shape` that are invalid and have a face turned inside out: its
+// outline walked the wrong way, so its area is negative.
+static int InsideOutSolids(const TopoDS_Shape& shape) {
+  int count = 0;
+  for (TopExp_Explorer so(shape, TopAbs_SOLID); so.More(); so.Next()) {
+    bool turned = false;
+    for (TopExp_Explorer f(so.Current(), TopAbs_FACE); f.More() && !turned;
+         f.Next()) {
+      GProp_GProps props;
+      BRepGProp::SurfaceProperties(f.Current(), props);
+      turned = props.Mass() < 0;
+    }
+    if (turned && !BRepCheck_Analyzer(so.Current()).IsValid()) count++;
+  }
+  return count;
+}
+
+Val ImportSTEP(Js& js) {
+  const std::string content = js.string(js[0]);
+  TopoDS_Shape shape = ReadStep(content, 0);
   if (shape.IsNull()) throw std::runtime_error("STEP file produced no shape");
+  // The file states its accuracy (Fusion: 0.01 mm), and OCC takes an edge
+  // shorter than that for a point.  An outline with a real edge that short can
+  // come apart: a cupcake's walls read inside out, a third of its volume gone.
+  // Not read this tightly from the start: that turns faces of other files.
+  if (const int broken = InsideOutSolids(shape)) {
+    const TopoDS_Shape tight = ReadStep(content, 1e-5);
+    if (!tight.IsNull() && InsideOutSolids(tight) < broken) shape = tight;
+  }
   return js.makeNumber(StoreShape(shape));
 }
 
@@ -477,6 +515,96 @@ Val ShapeSolids(Js& js) {
   for (size_t i = 0; i < solids.size(); i++)
     js.setAt(out, (uint32_t)i, js.makeNumber(StoreShape(solids[i])));
   return out;
+}
+
+// separateSolids(id, keys?) → { ids, keys }: a body in several lumps as one
+// shape a lump.  A lump's key is its centre of mass, from the whole body's so
+// that moving the body changes no key, and the cube root of its volume: a ring
+// and the disc cut out of it share a centre.
+// Given the keys of an earlier call, each lump goes to the piece it is nearest
+// to, so a piece stays the same lump when the body is rebuilt a little
+// different.  A lump more than there are pieces joins its nearest, so nothing
+// is lost; a piece with no lump left has the id 0.
+Val SeparateSolids(Js& js) {
+  using Key = std::array<double, 4>;
+  const TopoDS_Shape shape = FetchShape(js.int32(js[0]));
+  std::vector<std::pair<Key, TopoDS_Shape>> lumps;
+  for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(ex.Current(), props);
+    const gp_Pnt c = props.CentreOfMass();
+    lumps.push_back(
+        {{c.X(), c.Y(), c.Z(),
+          std::cbrt(std::abs(AdaptiveVolume(ex.Current(), 1e-5)))},
+         ex.Current()});
+  }
+  GProp_GProps whole;
+  BRepGProp::VolumeProperties(shape, whole);
+  const gp_Pnt middle = whole.CentreOfMass();
+  for (auto& [key, lump] : lumps)
+    for (int j = 0; j < 3; j++) key[j] -= middle.Coord(j + 1);
+  // OCC lists them in no order that is sure to come out the same twice.
+  std::sort(lumps.begin(), lumps.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+
+  std::vector<Key> keys;
+  std::vector<std::vector<size_t>> pieces;
+  if (js.isTypedArray(js[1])) {
+    F64 given = js.f64(js[1]);
+    keys.resize(given.ElementLength() / 4);
+    for (size_t i = 0; i < keys.size(); i++)
+      std::copy_n(given.Data() + 4 * i, 4, keys[i].begin());
+    pieces.resize(keys.size());
+    std::vector<std::tuple<double, size_t, size_t>> pairs;
+    for (size_t i = 0; i < keys.size(); i++)
+      for (size_t k = 0; k < lumps.size(); k++) {
+        double d = 0;
+        for (int j = 0; j < 4; j++)
+          d += std::pow(keys[i][j] - lumps[k].first[j], 2);
+        pairs.push_back({d, i, k});
+      }
+    std::sort(pairs.begin(), pairs.end());
+    std::vector<bool> taken(lumps.size(), false);
+    for (const auto& [d, i, k] : pairs)
+      if (!taken[k] && pieces[i].empty()) {
+        pieces[i].push_back(k);
+        taken[k] = true;
+      }
+    for (const auto& [d, i, k] : pairs)
+      if (!taken[k]) {
+        pieces[i].push_back(k);
+        taken[k] = true;
+      }
+    for (size_t i = 0; i < keys.size(); i++)
+      if (!pieces[i].empty()) keys[i] = lumps[pieces[i][0]].first;
+  } else {
+    for (size_t k = 0; k < lumps.size(); k++) {
+      keys.push_back(lumps[k].first);
+      pieces.push_back({k});
+    }
+  }
+
+  Val ids = js.makeArray((uint32_t)pieces.size());
+  Val out = js.makeArray((uint32_t)(4 * keys.size()));
+  for (size_t i = 0; i < pieces.size(); i++) {
+    int id = 0;
+    if (pieces[i].size() == 1) {
+      id = StoreShape(lumps[pieces[i][0]].second);
+    } else if (!pieces[i].empty()) {
+      BRep_Builder builder;
+      TopoDS_Compound all;
+      builder.MakeCompound(all);
+      for (size_t k : pieces[i]) builder.Add(all, lumps[k].second);
+      id = StoreShape(all);
+    }
+    js.setAt(ids, (uint32_t)i, js.makeNumber(id));
+    for (int j = 0; j < 4; j++)
+      js.setAt(out, (uint32_t)(4 * i + j), js.makeNumber(keys[i][j]));
+  }
+  Val result = js.makeObject();
+  js.set(result, "ids", ids);
+  js.set(result, "keys", out);
+  return result;
 }
 
 // makeCompound(ids) → one shape holding all of them as they are.  For solids
@@ -956,6 +1084,7 @@ const std::vector<occjs::Op>& occjs::Ops() {
       {"exportSTEP", Guarded<ExportSTEP>},
       {"importSTEP", Guarded<ImportSTEP>},
       {"shapeSolids", Guarded<ShapeSolids>},
+      {"separateSolids", Guarded<SeparateSolids>},
       {"makeCompound", Guarded<MakeCompound>},
       {"makeSolidFromMesh", Guarded<MakeSolidFromMesh>},
       {"weldMesh", Guarded<WeldMesh>},

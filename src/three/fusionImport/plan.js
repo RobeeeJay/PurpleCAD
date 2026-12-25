@@ -10,7 +10,11 @@
 
 import { entriesPastMarker } from "./marker.js";
 import { textBoxLines } from "./texts.js";
-import { patternStep, rectangularPatternSteps } from "./patterns.js";
+import {
+  mirrorSteps,
+  patternStep,
+  rectangularPatternSteps,
+} from "./patterns.js";
 import { builtFrames, componentFrames, planComponents } from "./components.js";
 import { uniqueNames } from "./uniqueNames.js";
 import {
@@ -23,16 +27,8 @@ import {
 } from "./placement.js";
 import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
-import {
-  OPERATIONS,
-  extrudeStep,
-  items,
-  kind,
-  loftStep,
-  revolveStep,
-  shortOf,
-} from "./features.js";
-import { pipeSteps, sweepStep } from "./sweepPlan.js";
+import { OPERATIONS, extrudeSteps, items, kind, shortOf } from "./features.js";
+import { pipeSteps, sweepStep, loftStep, revolveStep } from "./sweepPlan.js";
 import { primitiveStep } from "./primitivePlan.js";
 import { keepDeletedTriangles, meshStepIO, meshSteps } from "./meshes.js";
 import { broughtSteps, finishedSteps } from "./solids.js";
@@ -41,6 +37,7 @@ import {
   bevelSteps,
   combineSteps,
   copyStep,
+  pasteStep,
   offsetFacesStep,
   deleteFacesStep,
   moveStep,
@@ -129,10 +126,21 @@ export function stepIO(step) {
     case "combine":
       return {
         reads: bodies([step.target, ...step.tools]),
-        writes: bodies([step.target, ...(step.keepTools ? [] : step.tools)]),
+        writes: bodies([
+          step.target,
+          ...(step.lumps ?? []),
+          ...(step.keepTools ? [] : step.tools),
+        ]),
       };
     case "copy":
       return { reads: bodies([step.from]), writes: bodies([step.to]) };
+    case "mirror":
+      return { reads: bodies([step.source]), writes: bodies([step.to]) };
+    case "paste":
+      return {
+        reads: bodies(step.pairs.map(([from]) => from)),
+        writes: bodies(step.pairs.flat()),
+      };
     case "primitive":
       return { reads: [], writes: bodies(step.bodyNames) };
     case "move":
@@ -140,7 +148,7 @@ export function stepIO(step) {
     case "split":
       return {
         reads: bodies([step.bodyName]),
-        writes: bodies([step.bodyName, step.newName]),
+        writes: bodies([step.bodyName, ...step.newNames]),
       };
     case "remove":
       return {
@@ -260,7 +268,7 @@ function forEachExpression(node, visit) {
 }
 
 // A revolve's axis as a construction line in its profile's sketch, where the
-// Revolve tool reads it (features.js#revolveStep says which way it runs).
+// Revolve tool reads it (sweepPlan.js#revolveStep says which way it runs).
 // When Fusion's axis is a line of that sketch, the copy's ends are held on
 // the line's, so it follows the line when the sketch changes.
 function addAxisLine(step, steps, sketchCurves) {
@@ -445,17 +453,15 @@ export function planFromProbe(probe, { up } = {}) {
       steps.push(Object.assign(step, tag));
       entryOf.set(step, at);
     } else if (k === "ExtrudeFeature")
-      planned = [
-        extrudeStep(
-          entry,
-          bodies,
-          sketchTransforms,
-          sketchTexts,
-          here,
-          report,
-          sketchLevels,
-        ),
-      ];
+      planned = extrudeSteps(
+        entry,
+        bodies,
+        sketchTransforms,
+        sketchTexts,
+        here,
+        report,
+        sketchLevels,
+      );
     else if (k === "LoftFeature") planned = [loftStep(entry, bodies, report)];
     else if (k === "ConstructionPlane") {
       // A plane's entry names no component; the plane itself does.
@@ -536,6 +542,8 @@ export function planFromProbe(probe, { up } = {}) {
     else if (k === "CombineFeature")
       planned = combineSteps(entry, bodies, report);
     else if (k === "CopyPasteBody") planned = [copyStep(entry, bodies, report)];
+    else if (k === "CutPasteBody")
+      planned = [pasteStep(entry, bodies, patterns, report)];
     else if (k === "OffsetFacesFeature")
       planned = [offsetFacesStep(entry, bodies, here, report)];
     else if (k === "DeleteFaceFeature")
@@ -550,6 +558,11 @@ export function planFromProbe(probe, { up } = {}) {
       planned = [patternStep(entry, bodies, here, report)];
     else if (k === "RectangularPatternFeature")
       planned = rectangularPatternSteps(entry, bodies, here, report);
+    else if (k === "MirrorFeature")
+      planned = mirrorSteps(entry, bodies, here, report, (token, own) => {
+        const plane = planes.get(token);
+        return plane && liesOnPlane(own, plane) ? token : null;
+      });
     // A generic Feature is a mesh inserted only if it brought a new mesh
     // body; Fusion lists other kinds the same way (Modify, MoveFace).
     else if (

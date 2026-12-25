@@ -483,6 +483,9 @@ export function importStep(args) {
   return runOp("importStep", args);
 }
 
+export function separateItem(args) {
+  return runOp("separateItem", args);
+}
 export function splitItem(args) {
   return runOp("splitItem", args);
 }

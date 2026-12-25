@@ -245,15 +245,13 @@ export const createUiConstructToolsSlice = (set, get) => ({
     leaveEdit(get, get().splitTool);
     set({ splitTool: null, splitPick: null, toolError: null });
   },
-  // Only a plane cut has a recipe to edit; separating a union's pieces has
-  // nothing to change.
+  // Only a plane cut has anything to edit; a body separated into its pieces
+  // has no settings.
   beginSplitEdit: (entryId) => {
     const inst = openOnStepBefore(
       get,
       entryId,
-      (i) =>
-        i?.type === "createGroup" &&
-        i.items?.[0]?.regenerator?.kind === "split",
+      (i) => i?.type === "createGroup" && !!i.items?.[0]?.regenerator?.plane,
     );
     if (!inst) return;
     const r = inst.items[0].regenerator;

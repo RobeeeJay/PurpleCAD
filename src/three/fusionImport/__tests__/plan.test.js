@@ -5,9 +5,11 @@ import { planFromProbe, fusionDesignName, PROBE_VERSION } from "../plan.js";
 import { solveConstraints } from "../../sketchSolver.js";
 import { evaluateFormula, variablesToMap } from "../../../utils/formulas.js";
 import { applyDerivedShapes } from "../../sketchDerived.js";
-import { extrudeStep, loftStep } from "../features.js";
+import { extrudeStep, extrudeSteps } from "../features.js";
+import { loftStep } from "../sweepPlan.js";
 import { tokenIdentity } from "../uniqueNames.js";
 import zlib from "zlib";
+import { pasteStep } from "../bodySteps.js";
 
 const read = (name) =>
   JSON.parse(fs.readFileSync(`test-files/${name}`, "utf8"));
@@ -114,6 +116,44 @@ describe("planFromProbe", () => {
     expect(planFromProbe(probe).report).toContain(
       "Both: not imported yet, because it puts 2 bodies in a new component, not one",
     );
+  });
+
+  // Cut and pasted bodies are the same bodies under new names.  A pattern's
+  // copies are one body here, so the renamed ones must still count as copies:
+  // a step on one of them would otherwise change them all.
+  it("renames pasted bodies, and still knows a pattern's copies by the new names", () => {
+    const body = (...names) => ({
+      items: names.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+    });
+    const paste = (from, to) => ({
+      name: "Paste",
+      entityType: "adsk::fusion::CutPasteBody",
+      entity: { bodies: body(...to) },
+      inputs: { sourceBody: body(...from) },
+    });
+    const run = (from, to) => {
+      const bodies = new Set(["A", "B", "Lid"]);
+      const patterns = new Map([["A", ["A", "B"]]]);
+      const report = [];
+      const step = pasteStep(paste(from, to), bodies, patterns, report);
+      return { step, bodies: [...bodies].sort(), patterns, report };
+    };
+    const both = run(["A", "B"], ["Foot", "Foot (1)"]);
+    expect(both.step.pairs).toEqual([
+      ["A", "Foot"],
+      ["B", "Foot (1)"],
+    ]);
+    expect(both.bodies).toEqual(["Foot", "Foot (1)", "Lid"]);
+    expect(both.patterns.get("A")).toEqual(["Foot", "Foot (1)"]);
+
+    const kept = run(["Lid"], ["Lid"]);
+    expect(kept.step.pairs).toEqual([]);
+    expect(kept.report).toEqual([]);
+
+    const uneven = run(["A", "B"], ["Foot"]);
+    expect(uneven.step).toBeNull();
+    expect(uneven.bodies).toEqual(["A", "B", "Lid"]);
+    expect(uneven.report[0]).toContain("moves 2 bodies and leaves 1");
   });
 
   // Fusion's CopyPasteBody names its source and its copy; with more than one
@@ -2515,6 +2555,79 @@ describe("offsets and points on circles", () => {
     expect(report).toMatch(
       /Body: not imported yet, because it runs up to a BRepBody/,
     );
+  });
+
+  // Fusion's extrude takes profiles from several sketches and PurpleCAD's from
+  // one, so a cut of a pair of hinges was left out whole.
+  describe("extrudes of profiles from several sketches", () => {
+    const plan = (operation, sketches, known = sketches) => {
+      const report = [];
+      const bodies = new Set(["Left", "Right"]);
+      const steps = extrudeSteps(
+        {
+          name: "Extrude1",
+          entity: {
+            operation,
+            extentOne: {
+              type: "adsk::fusion::DistanceExtentDefinition",
+              distance: { expression: "4 mm", value: 0.4 },
+            },
+            taperAngleOne: { value: 0 },
+            profile: {
+              items: sketches.map((sketch, i) => ({
+                type: "adsk::fusion::Profile",
+                sketch,
+                centroid: [i, 1, 0],
+                area: 1,
+              })),
+            },
+            bodies: {
+              items: ["Left", "Right"].map((name) => ({
+                type: "adsk::fusion::BRepBody",
+                name,
+              })),
+            },
+            startExtent: {
+              type: "adsk::fusion::ProfilePlaneStartDefinition",
+            },
+          },
+        },
+        bodies,
+        new Map(known.map((s) => [s, new THREE.Matrix4().elements])),
+        new Map(),
+        new THREE.Matrix4(),
+        report,
+      );
+      return { steps, report: report.join("\n"), bodies: [...bodies] };
+    };
+
+    it("come in as one cut for each sketch, with that sketch's profiles", () => {
+      const { steps, bodies } = plan(1, ["A", "B", "A"]);
+      expect(
+        steps.map((s) => [s.sketch, s.profiles.map((p) => p.centroid[0])]),
+      ).toEqual([
+        ["A", [0, 2]],
+        ["B", [1]],
+      ]);
+      expect(steps.map((s) => s.targets)).toEqual([
+        ["Left", "Right"],
+        ["Left", "Right"],
+      ]);
+      expect(bodies).toEqual(["Left", "Right"]);
+    });
+
+    it("are left out whole when one of the sketches wasn't imported", () => {
+      const { steps, report } = plan(1, ["A", "B"], ["A"]);
+      expect(steps).toEqual([]);
+      expect(report).toMatch(/its sketch B wasn't imported/);
+    });
+
+    // Which profile made which body isn't known across sketches.
+    it("are still left out when they make new bodies", () => {
+      const { steps, report } = plan(3, ["A", "B"]);
+      expect(steps.filter(Boolean)).toEqual([]);
+      expect(report).toMatch(/not all from one sketch/);
+    });
   });
 
   // A two-sided or symmetric extrude runs both ways from its sketch; skipped,
