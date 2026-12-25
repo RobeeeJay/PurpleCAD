@@ -764,10 +764,19 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
 - **`BRepAlgoAPI_Fuse` can lose a body and say nothing.** An arm cuff joined
   to the cylinder that had cut it came back EMPTY, with no error or warning,
   at every fuzzy value and glue setting tried, and the next body of the join
-  was then the whole result. An open sewn body takes most of the box it
-  overlaps with it. A union is never smaller than one of the bodies in it, so
-  `BooleanOp` returns 0 when it comes out so (`LostABody`, occ_modify.cc;
-  `multiToolCut.test.js`). Why the cuff's fuse is empty isn't found.
+  was then the whole result. A body turned inside out takes the other one with
+  it. A union is never smaller than one of the bodies in it, so `BooleanOp`
+  returns 0 when it comes out so (`LostABody`, occ_modify.cc;
+  `multiToolCut.test.js`). A body that isn't closed has no volume to compare:
+  joins with an open mesh go ahead with a warning, and the first version of
+  the check refused them. Why the cuff's fuse is empty isn't found.
+  The Pi 3 case's is: Extrude 18 meets Base only along the four edges of its
+  rim, so four faces share each of those edges, and OCC can't sew the outer
+  faces back into a solid (`BOPAlgo_CellsBuilder` splits the bodies rightly
+  and fails at the same step). Every fuzzy value, order, glue setting and a
+  cut from the outside came back empty too. The app used up all three bodies
+  and kept the empty one; `extrude-to.spec.js` passed on that, since it only
+  read the recipe.
 - **A union is a COMPOUND, and an offset of a compound is not a solid.**
   `BooleanOp`'s union returns a compound even when it holds one solid (every
   extrudeUnion body). `BRepOffsetAPI_MakeOffsetShape` on that compound returns

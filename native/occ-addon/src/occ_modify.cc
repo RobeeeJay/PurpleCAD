@@ -98,8 +98,10 @@ Unified UnifyWithinATurn(const TopoDS_Shape& body) {
 
 // Whether a union is smaller than one of the bodies in it.  OCC's fuse of an
 // arm cuff and the cylinder that had cut it came back empty, whatever the
-// fuzzy value, with no error or warning, and an open body takes most of the
-// other one with it.
+// fuzzy value, with no error or warning, and a body turned inside out takes
+// the other one with it.  One that isn't closed holds no volume to compare,
+// and a join with an open mesh goes ahead, with a warning (openMeshNotice), so
+// there only an empty result counts.
 static bool LostABody(const TopoDS_Shape& result,
                       const std::vector<TopoDS_Shape>& in) {
   // Solid by solid: a volume is integrated from the middle of what it is of,
@@ -112,6 +114,10 @@ static bool LostABody(const TopoDS_Shape& result,
       sum += std::abs(AdaptiveVolume(ex.Current(), 1e-3));
     return sum;
   };
+  for (const auto& s : in)
+    for (TopExp_Explorer ex(s, TopAbs_SHELL); ex.More(); ex.Next())
+      if (!BRep_Tool::IsClosed(ex.Current()))
+        return !TopExp_Explorer(result, TopAbs_FACE).More();
   const double whole = volume(result);
   return std::any_of(in.begin(), in.end(), [&](const TopoDS_Shape& s) {
     // Most of a pattern's copies can't fill the whole even as boxes.
