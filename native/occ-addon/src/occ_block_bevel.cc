@@ -505,6 +505,20 @@ double BevelSlack(const TopoDS_Shape& body, double whole, double piece,
          std::min(Loosest(body) * area, 2e-3 * piece);
 }
 
+// What of `s` lies within a few bevels' width of the edges.
+static TopoDS_Shape Around(const TopoDS_Shape& s,
+                           const std::vector<SelectedEdge>& edges,
+                           double size) {
+  Bnd_Box box;
+  for (const auto& se : edges) BRepBndLib::Add(se.edge, box);
+  // An odd width, so the box's sides miss the body's own faces.
+  box.Enlarge(3.137 * size);
+  return BRepAlgoAPI_Common(
+             s, BRepPrimAPI_MakeBox(box.CornerMin(), box.CornerMax()).Shape(),
+             CancelRange())
+      .Shape();
+}
+
 TopoDS_Shape BevelApart(const TopoDS_Shape& body,
                         const std::vector<SelectedEdge>& picked, double size,
                         const char* what, const std::vector<BevelWay>& ways) {
@@ -519,16 +533,26 @@ TopoDS_Shape BevelApart(const TopoDS_Shape& body,
   for (const auto& chain : chains) {
     const TopoDS_Shape one = FirstBevel(ways, body, chain);
     if (one.IsNull()) return {};
-    BRepAlgoAPI_Cut off(body, one, CancelRange());
-    if (!off.IsDone() || off.Shape().IsNull()) return {};
     Piece piece;
-    piece.shape = off.Shape();
     piece.edges = chain;
-    // A bevel that fills a corner in has taken nothing off.
-    const double all = AdaptiveVolume(piece.shape, 1e-6);
-    if (!(all > 0) || std::abs(VolumeLost(body, one, 1e-6) - all) >
-                          BevelSlack(body, whole, all, size * LengthOf(chain)))
-      return {};
+    // Two bodies alike but for a sliver can come out of a cut as the first one
+    // whole (a vent plate with rounds on six of its edges); in a box round the
+    // bevel there is little left to be alike.
+    for (const bool boxed : {false, true}) {
+      BRepAlgoAPI_Cut off(boxed ? Around(body, chain, size) : body,
+                          boxed ? Around(one, chain, size) : one,
+                          CancelRange());
+      if (!off.IsDone() || off.Shape().IsNull()) continue;
+      // A bevel that fills a corner in has taken nothing off.
+      const double all = AdaptiveVolume(off.Shape(), 1e-6);
+      if (all > 0 &&
+          std::abs(VolumeLost(body, one, 1e-6) - all) <=
+              BevelSlack(one, whole, all, 2 * size * LengthOf(chain))) {
+        piece.shape = off.Shape();
+        break;
+      }
+    }
+    if (piece.shape.IsNull()) return {};
     pieces.push_back(piece);
   }
   return CutAway(body, pieces, size, what);

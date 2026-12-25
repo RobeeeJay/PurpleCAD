@@ -1019,6 +1019,22 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   is** (`RepairedBevel`).  A chamfer as wide as a rib that runs into a flush
   flange was refused for want of it; repaired, it is exact.  The repaired copy
   has no face names.
+- **An edge on the line between two faces of one plane comes out of MakeFillet
+  and MakeChamfer as a broken solid, at any size** (a block skimmed in two
+  passes, a pocket cut along the line).  It is an invalid RESULT, not a
+  failure, so the retry on the merged copy was skipped; it runs now whenever
+  merging leaves fewer faces.
+- **A bevel's boolean can leave a piece standing and report success.** A tab
+  0.1% lower than its two rounds came back with one edge sharp.
+  `BevelThroughFace` checks a point inside every piece now.  And a cut of two
+  near-identical bodies can return the first one whole; `BevelApart` tries
+  again inside a box round the edges.
+- **Tried and dropped, for the bevels OCC refuses.** All of a fillet's radii in
+  one MakeFillet: agrees where the steps in turn build, and gains two of
+  fourteen, one of them 10% off Fusion.  The same picks in another order: OCC
+  can get round a chain from one edge and not another, but one of the two it
+  built was wrong (exact and meshed volumes 4% apart, booleans inconsistent)
+  and passed every check.
 - **One Fusion fillet can bevel several bodies, and their bounds can
   overlap** (`bevelSets.js#bevelParts`): a pick inside several goes to the
   body whose surface it touches.  Given to the first body instead, a keyboard

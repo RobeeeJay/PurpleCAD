@@ -629,3 +629,68 @@ describe("a chamfer that carries a cone on", () => {
     );
   });
 });
+
+// A block skimmed in two passes, and a pocket cut along the line where they
+// met: one top, in two faces.  Any edge on such a line came back from OCC
+// broken, at any size, and was refused.
+describe("a bevel along the line between two faces of one plane", () => {
+  const cut = (body, ...box) =>
+    occ.booleanOp([body, occ.makeBox(...box)], "difference");
+  const skimmed = () => {
+    let body = occ.makeBox(0, 0, 0, 4, 3, 1.5);
+    body = cut(body, -1, -1, 1, 5, 2, 2);
+    body = cut(body, -1, 2, 1, 5, 4, 2);
+    return cut(body, 1, 1, 0.5, 3, 2, 2);
+  };
+  const along = pick([{ ax: 1, ay: 2, az: 1, bx: 3, by: 2, bz: 1 }]);
+  const r = 0.1;
+
+  it("rounds it", () => {
+    const body = skimmed();
+    const out = occ.filletShape(body, along, r);
+    near(volume(body) - volume(out), r * r * (1 - Math.PI / 4) * 2, "removed");
+  });
+
+  it("chamfers it", () => {
+    const body = skimmed();
+    const out = occ.chamferShape(body, along, r, null);
+    near(volume(body) - volume(out), r * r, "removed");
+  });
+});
+
+// Two rounds that meet in the middle of a tab's top, the tab a hair lower
+// than they are tall, so each just runs onto the wall it stands on.
+describe("both edges of a tab as thick as its two rounds", () => {
+  const r = 0.1;
+  const rounded = (h) => {
+    const body = occ.booleanOp(
+      [
+        occ.makeBox(-2, -0.2, -0.6, 2, 0, 2),
+        occ.makeBox(-2, -3, 1.6, 2, 0, 2),
+        occ.makeBox(-0.5, -0.01, -r, 0.5, h, r),
+      ],
+      "union",
+    );
+    const edges = [-r, r].map((z) => ({
+      ax: -0.5,
+      ay: h,
+      az: z,
+      bx: 0.5,
+      by: h,
+      bz: z,
+    }));
+    return volume(body) - volume(occ.filletShape(body, pick(edges), r));
+  };
+  const both = 2 * r * r * (1 - Math.PI / 4);
+
+  // The cut for the second round left its piece standing, and the tab came
+  // back with one edge sharp and nothing said.
+  it("rounds the second edge too when it is 0.1% short", () => {
+    expect(rounded(0.0999) / both).toBeCloseTo(1, 3);
+  });
+
+  // The joins' tolerance read as the round taking too much.
+  it("takes them when it is 1.5% short", () => {
+    expect(rounded(0.0985) / both).toBeCloseTo(1, 2);
+  });
+});
