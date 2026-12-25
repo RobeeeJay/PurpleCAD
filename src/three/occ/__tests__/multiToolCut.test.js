@@ -88,3 +88,45 @@ describe("a difference of several tools", () => {
     }
   }, 60000);
 });
+
+// OCC's fuse can lose a body without a word: an arm cuff joined to the
+// cylinder that had cut it came back empty, and the rest of the join went on
+// without either.  An open body does the same to the box it overlaps.
+describe("a union that loses one of its bodies", () => {
+  // A box from x - 1 to x + 1, sewn from triangles; `open` leaves a side off.
+  const sewnBox = (x, open) => {
+    const positions = [];
+    for (const z of [-1, 1])
+      for (const y of [-1, 1])
+        for (const side of [-1, 1]) positions.push(x + side, y, z);
+    const indices = [
+      [0, 2, 3, 1],
+      ...(open ? [] : [[4, 5, 7, 6]]),
+      [0, 1, 5, 4],
+      [2, 6, 7, 3],
+      [0, 4, 6, 2],
+      [1, 3, 7, 5],
+    ].flatMap(([a, b, c, d]) => [a, b, c, a, c, d]);
+    return occ.makeSolidFromMesh(
+      new Float64Array(positions),
+      new Uint32Array(indices),
+      true,
+      false,
+    );
+  };
+  const box = () => occ.makeBox(0, -1, -1, 3, 2, 2);
+
+  it("is refused rather than returned", () => {
+    for (const order of [(a) => a, (a) => a.reverse()]) {
+      const id = occ.booleanOp(order([sewnBox(0, true), box()]), "union");
+      expect(id, id && `volume ${occ.shapeVolume(id, 1e-9)} of 27`).toBe(0);
+    }
+  });
+
+  it("isn't mistaken for one of bodies that overlap, or are apart", () => {
+    const whole = (x) =>
+      occ.shapeVolume(occ.booleanOp([sewnBox(x, false), box()], "union"), 1e-9);
+    expect(whole(1)).toBeCloseTo(27, 6);
+    expect(whole(9)).toBeCloseTo(35, 6);
+  });
+});

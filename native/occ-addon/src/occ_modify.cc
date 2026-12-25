@@ -96,6 +96,23 @@ Unified UnifyWithinATurn(const TopoDS_Shape& body) {
   });
 }
 
+// Whether a union is smaller than one of the bodies in it.  OCC's fuse of an
+// arm cuff and the cylinder that had cut it came back empty, whatever the
+// fuzzy value, with no error or warning, and an open body takes most of the
+// other one with it.  1%: the default integration can be 0.2% off.
+static bool LostABody(const TopoDS_Shape& result,
+                      const std::vector<TopoDS_Shape>& in) {
+  auto volume = [](const TopoDS_Shape& s) {
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(s, props);
+    return std::abs(props.Mass());
+  };
+  const double whole = volume(result);
+  return std::any_of(in.begin(), in.end(), [&](const TopoDS_Shape& s) {
+    return whole < 0.99 * volume(s);
+  });
+}
+
 // booleanOp(shapeIds: number[], operation: "union"|"difference"|"intersection")
 // → newShapeId
 static TopoDS_Shape BuildBoolean(const std::string& op,
@@ -168,6 +185,9 @@ static TopoDS_Shape BuildBoolean(const std::string& op,
       throw std::runtime_error("unknown boolean operation: " + op);
     }
   }
+
+  if (op == "union" && !result.IsNull() && LostABody(result, in))
+    return TopoDS_Shape();
 
   // After fusing, the seams where the parts met are left as pairs of coplanar
   // faces split by sliver edges — exactly what a later chamfer/fillet chokes

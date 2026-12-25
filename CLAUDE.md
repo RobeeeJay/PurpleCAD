@@ -761,6 +761,13 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   the two-argument way returns just the body — "missing letters", no error.
   `BooleanOp` explodes compound args/tools into a `TopTools_ListOfShape` and uses
   `SetArguments`/`SetTools` for all three ops. Don't revert to the two-shape ctor.
+- **`BRepAlgoAPI_Fuse` can lose a body and say nothing.** An arm cuff joined
+  to the cylinder that had cut it came back EMPTY, with no error or warning,
+  at every fuzzy value and glue setting tried, and the next body of the join
+  was then the whole result. An open sewn body takes most of the box it
+  overlaps with it. A union is never smaller than one of the bodies in it, so
+  `BooleanOp` returns 0 when it comes out so (`LostABody`, occ_modify.cc;
+  `multiToolCut.test.js`). Why the cuff's fuse is empty isn't found.
 - **A union is a COMPOUND, and an offset of a compound is not a solid.**
   `BooleanOp`'s union returns a compound even when it holds one solid (every
   extrudeUnion body). `BRepOffsetAPI_MakeOffsetShape` on that compound returns
