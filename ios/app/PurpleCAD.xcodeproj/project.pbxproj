@@ -22,6 +22,7 @@
 		E5D07D1B3509906C5B358C92 /* occ_bevel.cc in Sources */ = {isa = PBXBuildFile; fileRef = 2B4E837FC106B3D0732E51F3 /* occ_bevel.cc */; };
 		9E86474FAFACE0055C7F3194 /* occ_overflow.cc in Sources */ = {isa = PBXBuildFile; fileRef = C5F4FB36119A3FCDCE1D549E /* occ_overflow.cc */; };
 		9E86474FAFACE0055C7F3195 /* occ_face_end.cc in Sources */ = {isa = PBXBuildFile; fileRef = C5F4FB36119A3FCDCE1D549F /* occ_face_end.cc */; };
+		DF13A199B37F2A8AB4FC6115 /* occ_bevel_check.cc in Sources */ = {isa = PBXBuildFile; fileRef = 63B0F71D122E3205DB951FE0 /* occ_bevel_check.cc */; };
 		9E86474FAFACE0055C7F3196 /* occ_block_bevel.cc in Sources */ = {isa = PBXBuildFile; fileRef = C5F4FB36119A3FCDCE1D54A0 /* occ_block_bevel.cc */; };
 		E0AE68A4A118F470191755A7 /* occ_round.cc in Sources */ = {isa = PBXBuildFile; fileRef = 82A1280BCFF00D0A59C57D06 /* occ_round.cc */; };
 		3E0801ED807BFF6E9B8641D6 /* occ_wrap.cc in Sources */ = {isa = PBXBuildFile; fileRef = 08C1EA38EEBC55061B3E2705 /* occ_wrap.cc */; };
@@ -55,6 +56,7 @@
 		2B4E837FC106B3D0732E51F3 /* occ_bevel.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel.cc"; path = "../../native/occ-addon/src/occ_bevel.cc"; sourceTree = "SOURCE_ROOT"; };
 		C5F4FB36119A3FCDCE1D549E /* occ_overflow.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_overflow.cc"; path = "../../native/occ-addon/src/occ_overflow.cc"; sourceTree = "SOURCE_ROOT"; };
 		C5F4FB36119A3FCDCE1D549F /* occ_face_end.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_face_end.cc"; path = "../../native/occ-addon/src/occ_face_end.cc"; sourceTree = "SOURCE_ROOT"; };
+		63B0F71D122E3205DB951FE0 /* occ_bevel_check.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel_check.cc"; path = "../../native/occ-addon/src/occ_bevel_check.cc"; sourceTree = "SOURCE_ROOT"; };
 		C5F4FB36119A3FCDCE1D54A0 /* occ_block_bevel.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_block_bevel.cc"; path = "../../native/occ-addon/src/occ_block_bevel.cc"; sourceTree = "SOURCE_ROOT"; };
 		82A1280BCFF00D0A59C57D06 /* occ_round.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_round.cc"; path = "../../native/occ-addon/src/occ_round.cc"; sourceTree = "SOURCE_ROOT"; };
 		08C1EA38EEBC55061B3E2705 /* occ_wrap.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_wrap.cc"; path = "../../native/occ-addon/src/occ_wrap.cc"; sourceTree = "SOURCE_ROOT"; };
@@ -104,6 +106,7 @@
 				2B4E837FC106B3D0732E51F3 /* occ_bevel.cc */,
 				C5F4FB36119A3FCDCE1D549E /* occ_overflow.cc */,
 				C5F4FB36119A3FCDCE1D549F /* occ_face_end.cc */,
+				63B0F71D122E3205DB951FE0 /* occ_bevel_check.cc */,
 				C5F4FB36119A3FCDCE1D54A0 /* occ_block_bevel.cc */,
 				82A1280BCFF00D0A59C57D06 /* occ_round.cc */,
 				08C1EA38EEBC55061B3E2705 /* occ_wrap.cc */,
@@ -173,6 +176,7 @@
 				E5D07D1B3509906C5B358C92 /* occ_bevel.cc in Sources */,
 				9E86474FAFACE0055C7F3194 /* occ_overflow.cc in Sources */,
 				9E86474FAFACE0055C7F3195 /* occ_face_end.cc in Sources */,
+				DF13A199B37F2A8AB4FC6115 /* occ_bevel_check.cc in Sources */,
 				9E86474FAFACE0055C7F3196 /* occ_block_bevel.cc in Sources */,
 				E0AE68A4A118F470191755A7 /* occ_round.cc in Sources */,
 				3E0801ED807BFF6E9B8641D6 /* occ_wrap.cc in Sources */,

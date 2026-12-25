@@ -1,8 +1,6 @@
-// Bevels: chamfer and fillet, and the check that a bevel didn't break the
-// body it was made on (the full round, occ_round.cc, uses it too).  Split out of occ_modify.cc, which
-// keeps the other ops that change an existing body.
+// Bevels: chamfer and fillet.  Whether one broke the body it was made on is
+// occ_bevel_check.cc's to say.
 #include "occ_core.h"
-#include <ShapeFix_Shape.hxx>
 #include <ShapeBuild_ReShape.hxx>
 #include <ShapeUpgrade_ShapeDivideAngle.hxx>
 #include <BRepTools_History.hxx>
@@ -17,85 +15,6 @@
 #include <Geom_TrimmedCurve.hxx>
 
 namespace occ {
-
-// A chamfer or fillet bigger than the material it runs into -- two bevels
-// meeting across a tooth tip narrower than twice the distance, say -- can come
-// back from MakeChamfer / MakeFillet as IsDone() with a solid whose faces
-// overlap and whose surface isn't closed.  Tessellated, that shows as
-// triangles spanning the air between features.  Treat it as the failure it is,
-// so the next attempt runs and, failing all, the user gets the "try a smaller
-// distance" error instead of a broken solid.
-//
-// InvalidBevel (occ_core.h) is its own type so the retries below are
-// skipped: they exist for sliver faces and hairline seams that make OCC
-// refuse, and cannot shrink a distance that is simply too big -- on a
-// many-edged rim each retry is another full bevel, and the refusal took 48 s
-// with them.
-
-// Did the bevel break the body?  Judged against the user's body as it was,
-// not against an ideal: an imported mesh can arrive already failing BRepCheck
-// or with a sliver gap in its surface (MultiSystem2's base has 3 open edges,
-// from degenerate triangles a Split left in its mesh), and holding the result
-// to a standard its source never met refused EVERY chamfer on it, at any size.
-// Nor against the merged copy a retry bevels: merging can itself open the
-// mesh (3 open edges to 7 on that base).  A bevel that makes the body worse --
-// the broken bevels this check exists for open hundreds of edges -- is still
-// refused.
-static bool BevelBrokeBody(const TopoDS_Shape& result,
-                           const TopoDS_Shape& source) {
-  const bool valid = BRepCheck_Analyzer(result).IsValid();
-  const long open = OpenEdgeCount(result, 0.01);
-  if (valid && open == 0) return false;
-  if (open < 0) return true;
-  if (!valid && BRepCheck_Analyzer(source).IsValid()) return true;
-  const long sourceOpen = OpenEdgeCount(source, 0.01);
-  return sourceOpen < 0 || open > sourceOpen;
-}
-// OCC's fillet can come back closed and geometrically sound yet failing
-// BRepCheck, its new face flagged unorientable: Base's +x -z corner in the Pi
-// 3 case, filleted with its +x +z corner in one build (as the tool appends
-// it), at every radius.  The fillet face is a quarter of a cylinder whose arc
-// starts exactly on the cylinder's 0 / 2 pi seam, and OCC gave the two arcs
-// parameter-space curves at u -2 pi .. -3 pi / 2 and the two straight edges
-// curves at u = pi / 2 and 0: the same places, a whole turn apart.  The wire
-// closes in 3D but not in (u, v), so BRepCheck calls it NotClosed and the
-// face unorientable.  Shifting those curves by the period alone makes the
-// solid valid (ShapeFix_Wire::FixShifted, measured); ShapeFix_Shape does that
-// among its fixes.  Only such a result is repaired: already closed, valid
-// after the repair, and the same volume -- the broken bevels this check
-// exists for open hundreds of mesh edges and stay refused.
-static TopoDS_Shape RepairedBevel(const TopoDS_Shape& result,
-                                  const TopoDS_Shape& source) {
-  if (OpenEdgeCount(result, 0.01) != 0) return TopoDS_Shape();
-  ShapeFix_Shape fix(result);
-  fix.Perform();
-  const TopoDS_Shape fixed = fix.Shape();
-  if (fixed.IsNull() || BevelBrokeBody(fixed, source)) return TopoDS_Shape();
-  GProp_GProps was, now;
-  BRepGProp::VolumeProperties(result, was);
-  BRepGProp::VolumeProperties(fixed, now);
-  const double v = std::abs(was.Mass());
-  if (!(v > 0) || std::abs(now.Mass() - was.Mass()) > 1e-6 * v)
-    return TopoDS_Shape();
-  return fixed;
-}
-
-// `repair` only where the caller uses the shape returned: the chamfer carries
-// face names through its builder's history, which a repaired copy loses.
-TopoDS_Shape RequireValidBevel(const TopoDS_Shape& result, const char* what,
-                               const TopoDS_Shape& source, bool repair) {
-  if (BevelBrokeBody(result, source))
-  {
-    const TopoDS_Shape repaired =
-        repair ? RepairedBevel(result, source) : TopoDS_Shape();
-    if (!repaired.IsNull()) return repaired;
-    const std::string size =
-        std::string(what) == "fillet" ? "radius" : "distance";
-    throw InvalidBevel("The " + std::string(what) + " doesn't fit here — try "
-                       "a smaller " + size + ".");
-  }
-  return result;
-}
 
 // A retry bevels a changed copy of the body (unified, or its faces split),
 // where a picked edge can fail to carry across or to re-match: split, an arc
@@ -494,7 +413,14 @@ Val ChamferShape(Js& js) {
     if (!mk.IsDone())
       throw std::runtime_error(
         "chamfer computation failed (geometry rejected the operation)");
-    RequireValidBevel(mk.Shape(), "chamfer", shape);
+    const TopoDS_Shape sound =
+        RequireValidBevel(mk.Shape(), "chamfer", shape, true);
+    // One that had to be repaired is another shape than the builder's, whose
+    // history the face names come from.
+    if (!sound.IsSame(mk.Shape())) {
+      resultFaces.clear();
+      return sound;
+    }
     // Carry names forward from the original faces — only valid on the primary
     // attempt (chamfering `shape` itself).  A unified-copy retry loses subshape
     // identity, so names don't propagate there and the result falls back to
@@ -568,7 +494,8 @@ Val ChamferShape(Js& js) {
   const std::vector<BevelWay> ways = {
       [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
         const TopoDS_Shape made = plain(s, es);
-        return made.IsNull() ? made : RequireValidBevel(made, "chamfer", s);
+        return made.IsNull() ? made
+                             : RequireValidBevel(made, "chamfer", s, true);
       },
       [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
         return BevelThroughFace(s, es, amount, false, useAngle ? angleRad : 0,

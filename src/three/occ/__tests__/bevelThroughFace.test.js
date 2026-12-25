@@ -488,3 +488,144 @@ describe("a round taller than the face beside it", () => {
     nearly(taken(body, out), want, "removed");
   });
 });
+
+// Two ribs `w` wide standing off a plate and running into a flange as high as
+// they are, so rib tops and flange are one face.  A chamfer of `w` along a
+// rib's outside takes its whole top, and stops at the flange.
+describe("a chamfer as wide as a rib that runs into a flush flange", () => {
+  const w = 0.1;
+  const ribbed = () =>
+    occ.booleanOp(
+      [
+        occ.makeBox(-0.5, 0, -1, 1.25, 2, 0),
+        occ.makeBox(0, 0, 0, w, 1, 0.2),
+        occ.makeBox(0.65, 0, 0, 0.75, 1, 0.2),
+        occ.makeBox(-0.3, 1, 0, 1.05, 1.5, 0.2),
+      ],
+      "union",
+    );
+  const along = (x) => ({ ax: x, ay: 0, az: 0.2, bx: x, by: 1, bz: 0.2 });
+  const here = () => occ.makeBox(-2, -2, -2, 3, 3, 3);
+  const volumeHere = (id) =>
+    volume(occ.booleanOp([id, here()], "intersection"));
+
+  // OCC builds these closed but fails its own check, and a repair makes them
+  // good.  Only fillets were repaired; these were refused.
+  it.each([
+    ["one rib", [0]],
+    ["both ribs", [0, 0.75]],
+  ])("chamfers %s", (_, xs) => {
+    const body = ribbed();
+    const out = occ.chamferShape(body, pick(xs.map(along)), w, null);
+    near(volume(body) - volume(out), ((w * w) / 2) * xs.length, "removed");
+  });
+
+  // OCC can leave two corners on one spot with an edge between them.  A fan
+  // duct's chamfer did, passed every check, and lost all its faces to the
+  // first body that touched the corner.  Unrounded lengths bring it on.
+  it("leaves no edge without a length", () => {
+    const [l, gap] = [0.8192496738951884, 0.3760272953082003];
+    const x = w + gap;
+    const joined = occ.booleanOp(
+      [
+        occ.makeBox(-0.5, 0, -1, x + w + 0.5, l + 1, 0),
+        occ.makeBox(0, 0, 0, w, l, 0.2),
+        occ.makeBox(x, 0, 0, x + w, l, 0.2),
+        occ.makeBox(-0.3, l, 0, x + w + 0.3, l + 0.28050149661512186, 0.2),
+      ],
+      "union",
+    );
+    // Saved and read back, as a recalculation leaves it.
+    const body = occ.shapeFromBrep(occ.shapeToBrep(joined));
+    const edge = (at) => ({ ax: at, ay: 0, az: 0.2, bx: at, by: l, bz: 0.2 });
+    const out = occ.chamferShape(body, pick([edge(0), edge(x + w)]), w, null);
+    near(volume(body) - volume(out), w * w * l, "removed");
+    // An edge's curve, in BREP text: "1  curve location first last".
+    const lengths = [
+      ...occ.shapeToBrep(out).matchAll(/^1 {2}\d+ \d+ (.+) (.+)$/gm),
+    ].map(([, first, last]) => Number(last) - Number(first));
+    expect(lengths.length).toBeGreaterThan(30);
+    expect(Math.min(...lengths)).toBeGreaterThan(1e-7);
+  });
+
+  // A body with a hole in its surface somewhere is invalid before the bevel,
+  // so an invalid result used to pass whatever was wrong with it: here the
+  // next boolean lost the ribs and the plate, as a fan duct's did.
+  it("chamfers them as well on a body that is broken somewhere else", () => {
+    // prettier-ignore
+    const corners = [5,0,0, 6,0,0, 6,1,0, 5,1,0, 5,0,1, 6,0,1, 6,1,1, 5,1,1];
+    // A cube, less one of its twelve triangles.
+    // prettier-ignore
+    const triangles = [0,2,1, 0,3,2, 4,5,6, 4,6,7, 0,1,5, 0,5,4, 1,2,6, 1,6,5,
+      2,3,7, 2,7,6, 3,0,4];
+    const holed = occ.makeSolidFromMesh(
+      new Float64Array(corners),
+      new Uint32Array(triangles),
+      true,
+      false,
+    );
+    const body = occ.makeCompound([ribbed(), holed]);
+    const out = occ.chamferShape(body, pick([0, 0.75].map(along)), w, null);
+    near(volumeHere(body) - volumeHere(out), w * w, "removed");
+  });
+});
+
+// A cone foot and the 45 degree chamfer that carries it on up a shaft are two
+// cones in one line.  Merging them, OCC put the new face's rim 0.83 mm off
+// under a tolerance as wide: valid and the right volume, but drawn 0.6% light,
+// and the next boolean on it went wrong.
+describe("a chamfer that carries a cone on", () => {
+  const r = 0.815;
+  const w = 0.085;
+  // Not 0.9 and 1.1: the last digit is what set the merge off.
+  const foot = () => occ.makeCone(-0.15, r + w + 0.2, r + w, 0.2);
+  const drawn = (id) => {
+    const { positions: p, indices } = occ.tessellate(id, 0.001);
+    const at = (k) => [p[3 * k], p[3 * k + 1], p[3 * k + 2]];
+    let six = 0;
+    for (let k = 0; k < indices.length; k += 3) {
+      const [a, b, c] = [0, 1, 2].map((j) => at(indices[k + j]));
+      six +=
+        a[0] * (b[1] * c[2] - b[2] * c[1]) -
+        a[1] * (b[0] * c[2] - b[2] * c[0]) +
+        a[2] * (b[0] * c[1] - b[1] * c[0]);
+    }
+    return six / 6;
+  };
+  const cone = (r0, r1, h) => (Math.PI * h * (r0 * r0 + r0 * r1 + r1 * r1)) / 3;
+  const whole = cone(1.1, 0.815, 0.285) + Math.PI * r * r * 0.015;
+  const sound = (id) => {
+    near(volume(id), whole, "volume");
+    expect(Math.abs(drawn(id) / whole - 1), `drawn ${drawn(id)}`).toBeLessThan(
+      1e-3,
+    );
+    const box = () => occ.makeBox(r - 0.3, -0.25, -0.3, r + 0.3, 0.35, 0.3);
+    const cut = volume(occ.booleanOp([id, box()], "difference"));
+    const common = volume(occ.booleanOp([id, box()], "intersection"));
+    const union = volume(occ.booleanOp([id, box()], "union"));
+    near(cut + common, whole, "cut and common");
+    near(union, cut + volume(box()), "union");
+  };
+
+  it("is drawn as big as it is, and can be cut and joined", () => {
+    const body = occ.booleanOp(
+      [foot(), occ.makeCylinder(0.04, r, 0.15 - 0.04)],
+      "union",
+    );
+    const rim = { ax: r, ay: 0.05, az: 0, bx: -r, by: 0.05, bz: 0 };
+    sound(occ.chamferShape(body, pick([rim]), w, null));
+  });
+
+  it("is as sound made by joining the two cones", () => {
+    sound(
+      occ.booleanOp(
+        [
+          foot(),
+          occ.makeCone(0.05, r + w, r, w),
+          occ.makeCylinder(0.1, r, 0.05),
+        ],
+        "union",
+      ),
+    );
+  });
+});

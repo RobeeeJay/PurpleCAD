@@ -357,14 +357,6 @@ struct Piece {
   std::vector<SelectedEdge> edges;
 };
 
-double Loosest(const TopoDS_Shape& s) {
-  double loose = 0;
-  for (TopExp_Explorer v(s, TopAbs_VERTEX); v.More(); v.Next())
-    loose =
-        std::max(loose, BRep_Tool::Tolerance(TopoDS::Vertex(v.Current())));
-  return loose;
-}
-
 bool IsRound(const char* what) { return std::string(what) == "fillet"; }
 
 // The body less the pieces.  One at a time, and each checked: asked for a

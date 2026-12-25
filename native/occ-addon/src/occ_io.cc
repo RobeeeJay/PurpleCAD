@@ -352,6 +352,14 @@ double AdaptiveVolume(const TopoDS_Shape& shape, double eps) {
   return FacesVolume(shape, MiddleOfVertices(shape), eps, {});
 }
 
+double Loosest(const TopoDS_Shape& s) {
+  double loose = 0;
+  for (TopExp_Explorer v(s, TopAbs_VERTEX); v.More(); v.Next())
+    loose =
+        std::max(loose, BRep_Tool::Tolerance(TopoDS::Vertex(v.Current())));
+  return loose;
+}
+
 double VolumeLost(const TopoDS_Shape& before, const TopoDS_Shape& after,
                   double eps) {
   const gp_Pnt from = MiddleOfVertices(before);

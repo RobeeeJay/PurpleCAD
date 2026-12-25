@@ -309,6 +309,7 @@ bool WiderThanATurn(const TopoDS_Face& face);
 struct InvalidBevel : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
+bool BevelBrokeBody(const TopoDS_Shape& result, const TopoDS_Shape& source);
 // Throws InvalidBevel when `result` is worse than `source`; with `repair`,
 // first tries a fixed copy.
 TopoDS_Shape RequireValidBevel(const TopoDS_Shape& result, const char* what,
@@ -381,6 +382,10 @@ TopoDS_Shape FilletOverflow(const TopoDS_Shape& body,
 // (occ_build.cc): exact edges where a run gives them, straight ones between.
 TopoDS_Wire PlanarLoopWire(const double* pts, size_t n, const double* runs,
                            size_t runsLen);
+
+// The widest tolerance of a vertex of `s`, which is how a gap or a misplaced
+// edge passes BRepCheck.
+double Loosest(const TopoDS_Shape& s);
 
 // A shape's signed volume, each face to `eps` of what it adds (occ_io.cc).
 // BRepGProp's plain integral has a fixed order and was 6% off on a meter's

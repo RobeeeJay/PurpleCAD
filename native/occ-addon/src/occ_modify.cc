@@ -53,6 +53,11 @@ Unified UnifyWithinATurn(const TopoDS_Shape& body) {
     return Unified{unifier.Shape(), history};
   };
   const Unified first = unify([](auto&, const TopoDS_Shape&) {});
+  // Two cones in one line, a cone foot and the chamfer that carries it on up a
+  // shaft, came back as one face whose rim lay 0.83 mm off, under a tolerance
+  // as wide.  It is valid and has the right volume; it draws wrong, and the
+  // next boolean goes wrong on it.
+  const double loose = std::max(1e-3, 2 * Loosest(body));
   TopTools_IndexedMapOfShape wide, broken;
   for (TopExp_Explorer ex(first.shape, TopAbs_FACE); ex.More(); ex.Next()) {
     const TopoDS_Face face = TopoDS::Face(ex.Current());
@@ -60,7 +65,7 @@ Unified UnifyWithinATurn(const TopoDS_Shape& body) {
     if (!s.IsUPeriodic() && !s.IsVPeriodic()) continue;
     if (WiderThanATurn(face))
       wide.Add(face);
-    else if (!BRepCheck_Analyzer(face).IsValid())
+    else if (Loosest(face) > loose || !BRepCheck_Analyzer(face).IsValid())
       broken.Add(face);
   }
   if (wide.IsEmpty() && broken.IsEmpty()) return first;
