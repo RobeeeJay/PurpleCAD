@@ -507,7 +507,8 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   face matching), `occ_names.cc` (persistent face and edge names),
   `occ_build.cc` (primitives, sweeps,
   transforms), `occ_modify.cc` (boolean, draft, shell, hole, thread),
-  `occ_bevel.cc` (chamfer/fillet), `occ_face_end.cc` (a bevel exactly as
+  `occ_bevel.cc` (chamfer/fillet), `occ_bevel_check.cc` (whether one left the
+  body sound), `occ_face_end.cc` (a bevel exactly as
   wide as a face), `occ_block_bevel.cc` (a bevel that runs into something), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
   `occ_pushpull.cc` (push/pull and Offset Faces), `occ_offset_prism.cc`
@@ -994,6 +995,36 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   too-big distance on the cog meant 30 s of nothing and a 4 s toast. The status
   line hides while a tool error shows -- it sits in the same place and covered
   the error's second line.
+- **A valid solid with the right volume can still be broken for the next
+  op, and a tolerance is where it hides.** Three ways, all found because a
+  later step failed on a bevel that had passed every check:
+  1. `UnifySameDomain` merges two cones in one line (a cone foot and the
+     chamfer that carries it on up a shaft) into a face whose rim lies 0.83 mm
+     off, under a tolerance as wide.  BRepCheck and the exact volume pass; it
+     draws 0.6% light and the next boolean goes wrong.  Two cones joined by
+     hand did the same.  Whether it happens hangs on the last digit (0.9 is
+     fine, 0.815 + 0.085 isn't).  `UnifyWithinATurn` now keeps such faces
+     apart, going by the vertex tolerance (`Loosest`).
+  2. A chamfer can leave two corners on one spot and an edge of no length
+     between them.  A Fusion fan duct's fused with a box far away and was cut
+     in two, then lost every face to a body touching that corner.
+     `WithoutPointEdges` closes them up.  A far-away fuse proves little: test a
+     bevel with small boxes AT its edges, a fresh copy of the body each time
+     (a boolean widens its arguments' tolerances).
+  3. A body already invalid somewhere let any invalid bevel through, since the
+     check only asked that a valid one stay valid.  It counts invalid FACES
+     now.  And don't measure such a body's volume whole: with a hole in its
+     surface it depends on where it is measured from.
+- **A chamfer that comes back closed but invalid is repaired, as a fillet
+  is** (`RepairedBevel`).  A chamfer as wide as a rib that runs into a flush
+  flange was refused for want of it; repaired, it is exact.  The repaired copy
+  has no face names.
+- **One Fusion fillet can bevel several bodies, and their bounds can
+  overlap** (`bevelSets.js#bevelParts`): a pick inside several goes to the
+  body whose surface it touches.  Given to the first body instead, a keyboard
+  case's left half stayed sharp and nothing said so, because the volume check
+  after each step skips a body that still carries names Fusion didn't measure
+  there; `check.js` now learns when those lumps have been joined in.
 - **A full round (`FullRoundFaces`, occ_round.cc) is a cut and a fuse, never
   one cut -- and never offset a placed edge as it is.** One sweep of a box
   with the round bitten out leaves the round tangent to both side walls; on a
