@@ -875,6 +875,18 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   the distance (`MakeThickSolidBySimple`; it can come back inside out, so
   reverse a negative volume before classifying) and cuts or fuses them all
   in one boolean, kept only when the volume moved is the sweeps' own.
+  **The prism path also follows round and sloping walls** (`runsAlong`,
+  `BandUnderCylinder`, occ_offset_prism.cc), because BRepOffset refuses a
+  body for as little as an undercut channel that ends part way along the
+  face. A wall leaning away gets a column as wide as it runs, one sloping in
+  leaves a wedge standing, a cylinder (a part of one too) is cut as a band,
+  and pieces of one face that a seam divides move together
+  (`AddSeamPieces`): a groove cut by a rod whose seam ran down it moved by
+  half its width and passed for done. A flat slope that could be the face's
+  chamfer is left to BRepOffset (`CouldBeChamfer`), since Fusion carries a
+  chamfer along. Write a test for this path on a body BRepOffset REFUSES:
+  the first six written all passed on the old addon too, because it offsets a
+  plain body happily.
   **BRepOffset can also lose the body and call it done.** One flat face of a
   Rock Speaker's back pushed 0.2 mm came back as a closed shell of TWO faces,
   inside out, for a body of 1,437 (320 cm3 into -0.05), the same at every

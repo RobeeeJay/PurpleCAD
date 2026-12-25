@@ -114,6 +114,7 @@
 // ── Math types ───────────────────────────────────────────────────────────
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
@@ -328,11 +329,20 @@ TopoDS_Wire PlanarLoopWire(const double* pts, size_t n, const double* runs,
 // case, and -25 for 21 on two bodies 500 apart, so it can't decide anything.
 double AdaptiveVolume(const TopoDS_Shape& shape, double eps);
 
+// Whether two cylinders are the same surface.
+bool SameCylinder(const gp_Cylinder& a, const gp_Cylinder& b);
+
 // Offset Faces where the push/pull prism is the offset (occ_offset_prism.cc).
 // A column the prisms need beside them: `edge` swept along `a`, then `b`.
 struct EdgeColumn {
   TopoDS_Edge edge;
   gp_Vec a, b;
+};
+// What `face`'s prism must leave: material under a wall that slopes in over
+// the space the face moves into.
+struct FaceWedge {
+  TopoDS_Face face;
+  TopoDS_Shape wedge;
 };
 // The outward normal of `face` at fraction `t` along `edge`.
 bool NormalAlongEdge(const TopoDS_Face& face, const TopoDS_Edge& edge,
@@ -341,7 +351,19 @@ bool NormalAlongEdge(const TopoDS_Face& face, const TopoDS_Edge& edge,
 // into a prism, plus the `columns` it needs.
 bool PrismMatchesOffset(const TopoDS_Shape& shape,
                         const std::vector<TopoDS_Face>& faces, double distance,
-                        std::vector<EdgeColumn>* columns);
+                        std::vector<EdgeColumn>* columns,
+                        std::vector<FaceWedge>* wedges,
+                        std::vector<TopoDS_Shape>* bands);
+// What pushing in `faces[which]`, a cylinder, takes from the body: `tool` to
+// cut it with, null when the offset is something else, and the least and most
+// it can take.
+struct CylinderBand {
+  TopoDS_Shape tool;
+  double least = 0, most = 0;
+};
+CylinderBand BandUnderCylinder(const TopoDS_Shape& shape,
+                               const std::vector<TopoDS_Face>& faces,
+                               size_t which, double distance);
 // What offsetting `face` by `vec` adds or takes away, its chamfers carried.
 TopoDS_Shape OffsetColumn(
     const TopoDS_Face& face, const gp_Vec& vec, const gp_Dir& out,

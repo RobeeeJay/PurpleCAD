@@ -5,6 +5,10 @@
 #include "occ_core.h"
 #include <TopTools_MapOfShape.hxx>
 #include <BRepOffset_Analyse.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <cmath>
+#include <ElCLib.hxx>
+#include <ElSLib.hxx>
 #include <memory>
 
 namespace occ {
@@ -125,6 +129,311 @@ bool NormalAlongEdge(const TopoDS_Face& face, const TopoDS_Edge& edge,
   return true;
 }
 
+bool SameCylinder(const gp_Cylinder& a, const gp_Cylinder& b) {
+  return std::abs(a.Radius() - b.Radius()) < 1e-7 &&
+         a.Axis().Direction().IsParallel(b.Axis().Direction(), 1e-9) &&
+         gp_Lin(a.Axis()).Distance(b.Location()) < 1e-7;
+}
+
+// Pushing in a cylinder face -- a bore widened, a boss thinned -- is cutting
+// a band from the body: r to r + d for a bore, r - d to r for a boss, along
+// the face's length and round as far as it goes.  BRepOffset can't offset
+// such a face when it goes all the way round (a Ryobi bit adapter's bore, one
+// face once the offset of its keyway had unified it, failed "could not be
+// offset together"), nor the quarter-round grooves in a Raspberry Pi case.
+// Round its ends the face has to meet something turning on its own axis, a
+// plane square to it or a cone, whose line the band's end follows.  Along its
+// length it can meet a face leaning over it, which holds all there is to
+// take; one leaning away (the adapter's keyway) that reaches past the band,
+// so that the band meets only air there and is made that sliver wider; or a
+// flat face tangent to it that moves with it.
+CylinderBand BandUnderCylinder(const TopoDS_Shape& shape,
+                               const std::vector<TopoDS_Face>& faces,
+                               size_t which, double distance) {
+  const TopoDS_Face& face = faces[which];
+  BRepAdaptor_Surface s(face, false);
+  if (distance >= 0 || s.GetType() != GeomAbs_Cylinder) return {};
+  double u0, u1, v0, v1;
+  BRepTools::UVBounds(face, u0, u1, v0, v1);
+  const bool whole = u1 - u0 >= 2 * M_PI - 1e-9;
+  const gp_Cylinder cylinder = s.Cylinder();
+  const gp_Ax1 axis = cylinder.Axis();
+  const gp_Vec along(axis.Direction());
+  const double r = cylinder.Radius(), d = -distance;
+  auto radial = [&](const gp_Pnt& p) {
+    const gp_Vec rel(axis.Location(), p);
+    return rel - along * rel.Dot(along);
+  };
+  gp_Pnt p;
+  gp_Vec du, dv;
+  s.D1((u0 + u1) / 2, (v0 + v1) / 2, p, du, dv);
+  gp_Vec out = du.Crossed(dv);
+  if (face.Orientation() == TopAbs_REVERSED) out.Reverse();
+  const bool bore = out.Dot(radial(p)) < 0;
+  const double far = bore ? r + d : r - d;
+  if (far < 1e-9) return {};
+
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  std::unique_ptr<BRepOffset_Analyse> analyse;
+  // Each end's place along the axis, and how far along it is at `far`.
+  double lo = 1e100, hi = -1e100, loRun = 0, hiRun = 0;
+  double lines = 0, slope = 0, wide[2] = {0, 0};
+  int ended[2] = {0, 0};
+  for (int pass = 0; pass < 2; pass++) {
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+      const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+      if (BRep_Tool::IsClosed(edge, face)) continue;  // the seam
+      BRepAdaptor_Curve c(edge);
+      const double at =
+          gp_Vec(axis.Location(), c.Value(c.FirstParameter())).Dot(along);
+      if (pass == 0) {
+        for (const double t : {c.FirstParameter(), c.LastParameter()}) {
+          const double a = gp_Vec(axis.Location(), c.Value(t)).Dot(along);
+          lo = std::min(lo, a);
+          hi = std::max(hi, a);
+        }
+        continue;
+      }
+      const int k = edgeFaces.FindIndex(edge);
+      if (k == 0) return {};
+      for (const auto& g : edgeFaces(k)) {
+        if (g.IsSame(face)) continue;
+        bool moves = false;
+        for (const auto& m : faces) moves = moves || m.IsSame(g);
+        BRepAdaptor_Surface gs(TopoDS::Face(g), false);
+        // The rest of the same wall, past a seam: its own band meets this one.
+        if (moves && gs.GetType() == GeomAbs_Cylinder &&
+            SameCylinder(cylinder, gs.Cylinder()))
+          continue;
+        if (c.GetType() == GeomAbs_Circle) {
+          if (moves || std::abs(c.Circle().Axis().Direction().Dot(
+                           axis.Direction())) < 1 - 1e-12)
+            return {};
+          double run = 0;
+          if (gs.GetType() == GeomAbs_Cone) {
+            const gp_Cone cone = gs.Cone();
+            const gp_Dir ca = cone.Axis().Direction();
+            const double cos = ca.Dot(axis.Direction());
+            if (std::abs(cos) < 1 - 1e-12 ||
+                gp_Lin(axis).Distance(cone.Location()) > 1e-7 ||
+                std::abs(std::tan(cone.SemiAngle())) < 1e-6)
+              return {};
+            // The cone's radius grows by tan(its half angle) along its axis;
+            // past the edge it has to be there still, or be run on.
+            run = (far - r) / std::tan(cone.SemiAngle()) * (cos > 0 ? 1 : -1);
+          } else if (gs.GetType() != GeomAbs_Plane ||
+                     std::abs(gs.Plane().Axis().Direction().Dot(
+                         axis.Direction())) < 1 - 1e-12) {
+            return {};
+          }
+          double& end = at < (lo + hi) / 2 ? loRun : hiRun;
+          if (std::abs(at - (at < (lo + hi) / 2 ? lo : hi)) > 1e-7) {
+            // Part way along, as at the floor of a keyway: flat, it bounds
+            // the band just as it is.
+            if (run != 0) return {};
+            continue;
+          }
+          if (ended[at < (lo + hi) / 2 ? 0 : 1]++ && std::abs(end - run) > 1e-9)
+            return {};
+          end = run;
+        } else if (c.GetType() == GeomAbs_Line &&
+                   std::abs(c.Line().Direction().Dot(axis.Direction())) >=
+                       1 - 1e-12) {
+          if (!analyse)
+            analyse = std::make_unique<BRepOffset_Analyse>(shape, 1.0e-4);
+          const auto& spans = analyse->Type(edge);
+          if (spans.IsEmpty()) return {};
+          bool convex = true, tangent = true;
+          for (const auto& span : spans) {
+            convex = convex && span.Type() == ChFiDS_Convex;
+            tangent = tangent && span.Type() == ChFiDS_Tangential;
+          }
+          if (moves) {
+            if (!tangent || gs.GetType() != GeomAbs_Plane) return {};
+            continue;
+          }
+          if (!convex) return {};
+          double cMax = -1;
+          for (const double t : {0.0, 0.5, 1.0}) {
+            gp_Dir fn, gn;
+            if (!NormalAlongEdge(face, edge, t, fn) ||
+                !NormalAlongEdge(TopoDS::Face(g), edge, t, gn))
+              return {};
+            cMax = std::max(cMax, fn.Dot(gn));
+          }
+          if (cMax <= 1e-9) continue;
+          if (cMax > 0.9) return {};
+          bool reaches = false;
+          for (TopExp_Explorer vx(g, TopAbs_VERTEX); vx.More(); vx.Next()) {
+            const double rv =
+                radial(BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())))
+                    .Magnitude();
+            if (bore ? rv >= far + d : rv <= far - d) reaches = true;
+          }
+          if (!reaches) return {};
+          lines += c.LastParameter() - c.FirstParameter();
+          const double lean = cMax / std::sqrt(1 - cMax * cMax);
+          slope = std::max(slope, lean);
+          double u, v;
+          ElSLib::Parameters(cylinder, c.Value(c.FirstParameter()), u, v);
+          u = ElCLib::InPeriod(u, u0 - M_PI / 2, u0 + 1.5 * M_PI);
+          const int side = std::abs(u - u0) < std::abs(u - u1) ? 0 : 1;
+          wide[side] =
+              std::max(wide[side], d * (lean + 1) / std::min(r, far));
+        } else {
+          return {};
+        }
+      }
+    }
+  }
+  if (hi - lo < 1e-9 || hi + hiRun - lo - loRun < 1e-9) return {};
+  double turn = 2 * M_PI, from = u0;
+  if (!whole && u1 - u0 + wide[0] + wide[1] < 2 * M_PI - 1e-6) {
+    from = u0 - wide[0];
+    turn = u1 - u0 + wide[0] + wide[1];
+  }
+  const gp_Dir side =
+      gp_Vec(cylinder.Position().XDirection()) * std::cos(from) +
+      gp_Vec(cylinder.Position().YDirection()) * std::sin(from);
+  auto corner = [&](double radius, double a) {
+    return axis.Location().Translated(gp_Vec(side) * radius + along * a);
+  };
+  BRepBuilderAPI_MakePolygon profile(corner(r, lo), corner(r, hi),
+                                     corner(far, hi + hiRun),
+                                     corner(far, lo + loRun), true);
+  BRepBuilderAPI_MakeFace section(profile.Wire(), true);
+  if (!section.IsDone()) return {};
+  // A cylinder's own axes can be left-handed; its angle then runs the other
+  // way about the axis.
+  const gp_Ax1 about(axis.Location(), cylinder.Direct()
+                                          ? axis.Direction()
+                                          : axis.Direction().Reversed());
+  CylinderBand band;
+  band.tool = turn >= 2 * M_PI - 1e-9
+                  ? BRepPrimAPI_MakeRevol(section.Face(), about).Shape()
+                  : BRepPrimAPI_MakeRevol(section.Face(), about, turn).Shape();
+  GProp_GProps area;
+  BRepGProp::SurfaceProperties(face, area);
+  band.least = std::abs(AdaptiveVolume(band.tool, 1e-9)) * area.Mass() /
+               (r * turn * (hi - lo));
+  band.most = band.least + lines * d * d * (slope + 1);
+  return band;
+}
+
+// Whether a flat, sloping `g` beside `edge` of a face facing `out` could be a
+// chamfer of the corner between that face and a wall square to it.  Fusion
+// carries a chamfer along when the face is offset, as it does a countersink:
+// a lid catch's 45-degree foot moved down with the 3 mm wide face beside it,
+// taking 0.089 cm3 where running the face on along the slope takes 0.023.
+// One case says nothing about which slopes Fusion takes for chamfers, so
+// these are left out.
+static bool CouldBeChamfer(
+    const TopoDS_Face& g, const TopoDS_Edge& edge, const gp_Dir& out,
+    const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces) {
+  if (BRepAdaptor_Surface(g, false).GetType() != GeomAbs_Plane) return false;
+  const gp_Dir along = BRepAdaptor_Curve(edge).Line().Direction();
+  for (TopExp_Explorer ex(g, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
+    BRepAdaptor_Curve c(e);
+    if (e.IsSame(edge) || c.GetType() != GeomAbs_Line ||
+        !c.Line().Direction().IsParallel(along, 1e-9))
+      continue;
+    const int k = edgeFaces.FindIndex(e);
+    if (k == 0) return true;
+    for (const auto& h : edgeFaces(k)) {
+      BRepAdaptor_Surface hs(TopoDS::Face(h), false);
+      if (!h.IsSame(g) && hs.GetType() == GeomAbs_Plane &&
+          std::abs(hs.Plane().Axis().Direction().Dot(out)) < 1e-9)
+        return true;
+    }
+  }
+  return false;
+}
+
+// How far the surface of `g`, run on past a straight `edge`, lies to the side
+// of it at `depth` below the face beside it: along `beyond`, so negative where
+// it slopes in under the face.  The farthest it gets on the way down, and not
+// a number where it never reaches that depth or isn't flat or a cylinder
+// along the edge.
+static double SidewaysRun(const TopoDS_Face& g, const TopoDS_Edge& edge,
+                          const gp_Dir& out, const gp_Dir& beyond,
+                          const gp_Dir& along, double depth, bool concave) {
+  const double none = std::nan("");
+  gp_Dir n;
+  if (!NormalAlongEdge(g, edge, 0.5, n)) return none;
+  const double c = n.Dot(out), s = n.Dot(beyond);
+  BRepAdaptor_Surface gs(g, false);
+  if (gs.GetType() == GeomAbs_Plane) {
+    return std::abs(s) < 1e-9 ? none : depth * c / s;
+  }
+  if (gs.GetType() != GeomAbs_Cylinder) return none;
+  const gp_Cylinder cyl = gs.Cylinder();
+  if (!cyl.Axis().Direction().IsParallel(along, 1e-9)) return none;
+  const double r = cyl.Radius();
+  const gp_Pnt p = BRepAdaptor_Curve(edge).Value(
+      BRepAdaptor_Curve(edge).FirstParameter());
+  const gp_Vec toAxis(p, cyl.Location());
+  const double cb = toAxis.Dot(gp_Vec(beyond)), co = toAxis.Dot(gp_Vec(out));
+  // Which side of the axis the surface is on; at its top or bottom it goes
+  // whichever way the body doesn't fold back on itself.
+  const double side =
+      std::abs(cb) > 1e-7 * r ? (cb > 0 ? -1 : 1) : (c > 0 ? 1 : -1);
+  double farthest = concave ? 0 : -1e100;
+  for (int i = 1; i <= 8; i++) {
+    const double down = depth * i / 8 + co;
+    // Coming out level with its top or bottom, the face only grazes it, and
+    // the cut left a sliver there.
+    if (std::abs(down) > r * (1 - 1e-6)) return none;
+    const double at = cb + side * std::sqrt(r * r - down * down);
+    farthest = concave ? (std::abs(at) > std::abs(farthest) ? at : farthest)
+                       : std::max(farthest, at);
+  }
+  return farthest;
+}
+
+// The part of `box` on the material side of the surface of `g`, a plane or a
+// cylinder; `size` is the box's length.
+static TopoDS_Shape UnderSurface(const TopoDS_Shape& box, const TopoDS_Face& g,
+                                 const TopoDS_Edge& edge, double size) {
+  gp_Dir n;
+  if (!NormalAlongEdge(g, edge, 0.5, n)) return TopoDS_Shape();
+  const BRepAdaptor_Curve line(edge);
+  const gp_Pnt p =
+      line.Value((line.FirstParameter() + line.LastParameter()) / 2);
+  BRepAdaptor_Surface gs(g, false);
+  TopoDS_Shape result;
+  if (gs.GetType() == GeomAbs_Plane) {
+    const double half = 2 * size + 1;
+    const gp_Ax2 axes(p, n.Reversed());
+    const TopoDS_Shape under =
+        BRepPrimAPI_MakeBox(
+            gp_Ax2(p.Translated(gp_Vec(axes.XDirection()) * -half +
+                                gp_Vec(axes.YDirection()) * -half),
+                   axes.Direction(), axes.XDirection()),
+            2 * half, 2 * half, half)
+            .Shape();
+    result = BRepAlgoAPI_Common(box, under).Shape();
+  } else {
+    const gp_Cylinder cyl = gs.Cylinder();
+    const gp_Dir axis = cyl.Axis().Direction();
+    const gp_Pnt foot = cyl.Location().Translated(
+        gp_Vec(axis) * gp_Vec(cyl.Location(), p).Dot(gp_Vec(axis)));
+    const TopoDS_Shape rod =
+        BRepPrimAPI_MakeCylinder(
+            gp_Ax2(foot.Translated(gp_Vec(axis) * -(size + 1)), axis),
+            cyl.Radius(), 2 * size + 2)
+            .Shape();
+    // Material inside the cylinder, or round it.
+    if (gp_Vec(foot, p).Dot(gp_Vec(n)) > 0)
+      result = BRepAlgoAPI_Common(box, rod).Shape();
+    else
+      result = BRepAlgoAPI_Cut(box, rod).Shape();
+  }
+  return TopExp_Explorer(result, TopAbs_SOLID).More() ? result
+                                                      : TopoDS_Shape();
+}
+
 // Whether offsetting `faces` by `distance` is the same solid as sweeping each
 // into a prism: every face flat, and every face beside one either square to
 // it, a cylinder along its normal or a chamfer round one of its circles, so
@@ -161,7 +470,9 @@ bool NormalAlongEdge(const TopoDS_Face& face, const TopoDS_Edge& edge,
 // third moving face meets there (that corner wants a d-cube).
 bool PrismMatchesOffset(const TopoDS_Shape& shape,
                         const std::vector<TopoDS_Face>& faces, double distance,
-                        std::vector<EdgeColumn>* columns) {
+                        std::vector<EdgeColumn>* columns,
+                        std::vector<FaceWedge>* wedges,
+                        std::vector<TopoDS_Shape>* bands) {
   TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
   TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
   TopTools_IndexedDataMapOfShapeListOfShape vertexFaces;
@@ -241,8 +552,75 @@ bool PrismMatchesOffset(const TopoDS_Shape& shape,
                         beyond.Normalized() * w});
     return true;
   };
+  // Pushing in past an unmoved flat or round `g` along a straight edge: the
+  // face's new edge runs along g's surface, so what is taken away is the
+  // prism plus or minus what lies between the prism's wall and g.
+  auto runsAlong = [&](const TopoDS_Face& face, const gp_Dir& out,
+                       const TopoDS_Edge& edge, const TopoDS_Face& g) {
+    if (!push || BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line)
+      return false;
+    if (CouldBeChamfer(g, edge, out, edgeFaces)) return false;
+    const bool concave = edgeIs(edge, ChFiDS_Concave);
+    if (!concave && !edgeIs(edge, ChFiDS_Convex) &&
+        !edgeIs(edge, ChFiDS_Tangential))
+      return false;
+    TopoDS_Vertex v1, v2;
+    TopExp::Vertices(edge, v1, v2);
+    const gp_Pnt p1 = BRep_Tool::Pnt(v1), p2 = BRep_Tool::Pnt(v2);
+    if (p1.Distance(p2) < 1e-9) return false;
+    const gp_Dir along(gp_Vec(p1, p2));
+    const gp_Pnt middle = gp_Pnt((p1.XYZ() + p2.XYZ()) / 2);
+    // Across the edge, away from the face.
+    gp_Dir beyond = along.Crossed(out);
+    const double eps = std::min(1e-4, p1.Distance(p2) / 10);
+    auto onFace = [&](const gp_Pnt& p) {
+      return BRepClass_FaceClassifier(face, p, 1e-7).State() == TopAbs_IN;
+    };
+    if (onFace(middle.Translated(gp_Vec(beyond) * eps))) beyond.Reverse();
+    if (!onFace(middle.Translated(gp_Vec(beyond) * -eps))) return false;
+    const double depth = -distance;
+    const double sideways =
+        SidewaysRun(g, edge, out, beyond, along, depth, concave);
+    if (std::isnan(sideways)) return false;
+    if (!concave) {
+      if (sideways <= 1e-9) return true;
+      if (!clearEnds(edge, face, g)) return false;
+      columns->push_back({edge, gp_Vec(out) * distance,
+                          gp_Vec(beyond) * (sideways * 1.01 + 1e-5)});
+      return true;
+    }
+    if (std::abs(sideways) <= 1e-9) return true;
+    if (sideways > 0) return false;
+    // The wedge under a wall that slopes in, its ends run past the corners
+    // of the face so that two of them meet there; at a corner turning the
+    // other way the face goes on past the end, and only the offset knows
+    // where the next wall cuts the wedge off.
+    const double w = -sideways * 1.01 + 1e-5;
+    for (const auto& [p, sign] : {std::pair{p1, -1.0}, std::pair{p2, 1.0}})
+      if (onFace(p.Translated(gp_Vec(along) * (sign * eps) -
+                              gp_Vec(beyond) * eps)))
+        return false;
+    const gp_Pnt from = p1.Translated(gp_Vec(along) * -w);
+    const gp_Pnt to = p2.Translated(gp_Vec(along) * w);
+    const TopoDS_Edge base = BRepBuilderAPI_MakeEdge(from, to);
+    const TopoDS_Shape strip =
+        BRepPrimAPI_MakePrism(base, gp_Vec(out) * distance).Shape();
+    const TopoDS_Shape box =
+        BRepPrimAPI_MakePrism(strip, gp_Vec(beyond) * -w).Shape();
+    const TopoDS_Shape wedge = UnderSurface(box, g, edge, from.Distance(to));
+    if (wedge.IsNull()) return false;
+    wedges->push_back({face, wedge});
+    return true;
+  };
   for (const auto& face : faces) {
     BRepAdaptor_Surface s(face, false);
+    if (s.GetType() == GeomAbs_Cylinder && push && faces.size() > 1) {
+      const CylinderBand band =
+          BandUnderCylinder(shape, faces, &face - faces.data(), distance);
+      if (band.tool.IsNull()) return false;
+      bands->push_back(band.tool);
+      continue;
+    }
     if (s.GetType() != GeomAbs_Plane) return false;
     const gp_Dir n = s.Plane().Axis().Direction();
     const FaceNormal out = ComputeFaceNormal(face);
@@ -262,6 +640,7 @@ bool PrismMatchesOffset(const TopoDS_Shape& shape,
               out.x * gout.x + out.y * gout.y + out.z * gout.z;
           const bool square = std::abs(c) <= 1e-9;
           if (moving(g)) {
+            if (c > 1 - 1e-12) continue;  // a piece of the same flat face
             if (!square) return false;
             if (edgeIs(edge, push ? ChFiDS_Convex : ChFiDS_Concave)) continue;
             if (!edgeIs(edge, push ? ChFiDS_Concave : ChFiDS_Convex) ||
@@ -273,11 +652,14 @@ bool PrismMatchesOffset(const TopoDS_Shape& shape,
                    gp_Vec(gp_Dir(gout.x, gout.y, gout.z)) * distance});
           } else if (!square &&
                      !(push && c < 0 && edgeIs(edge, ChFiDS_Convex)) &&
-                     !sliver(face, outDir, edge, TopoDS::Face(g))) {
+                     !runsAlong(face, outDir, edge, TopoDS::Face(g))) {
             return false;
           }
         } else if (moving(g)) {
-          return false;
+          // Tangent to the face, it moves away level with it.
+          if (gs.GetType() != GeomAbs_Cylinder ||
+              !edgeIs(edge, ChFiDS_Tangential))
+            return false;
         } else if (gs.GetType() == GeomAbs_Cylinder &&
                    std::abs(gs.Cylinder().Axis().Direction().Dot(n)) >=
                        1 - 1e-12) {
@@ -286,6 +668,7 @@ bool PrismMatchesOffset(const TopoDS_Shape& shape,
           RoundChamfer ch;
           if (!ChamferAroundCircle(face, edge, TopoDS::Face(g), outDir,
                                    edgeFaces, &ch) &&
+              !runsAlong(face, outDir, edge, TopoDS::Face(g)) &&
               !sliver(face, outDir, edge, TopoDS::Face(g)))
             return false;
         }
