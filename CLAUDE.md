@@ -147,7 +147,8 @@ Both must succeed before declaring work done. The build sometimes catches
 issues vitest misses (native module leaking into the renderer bundle, etc.).
 `vite.config.js` marks `occOps.js` as external so the Node.js
 `createRequire` usage doesn't pollute the browser bundle — verify that external
-survives any Vite upgrade (grep dist for `occ_addon`; it must be absent).
+survives any Vite upgrade (grep dist for `Release/occ_addon`; it must be absent -- the bare name is in
+the licence text the app shows).
 
 ## Environment setup
 
