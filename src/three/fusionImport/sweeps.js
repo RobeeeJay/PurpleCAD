@@ -153,7 +153,7 @@ export async function addLoft(step, sketches, bodies, shown) {
 
 // A revolve the way the Revolve tool commits one (cameraControls/sweep.js
 // #commitSweep): the profile's live region turned about the construction
-// line the planner drew for its axis (features.js#revolveStep).
+// line the planner drew for its axis (sweepPlan.js#revolveStep).
 export async function addRevolve(step, sketches, bodies, shown) {
   const store = useStore.getState();
   const sketchId = sketches.get(step.sketch);

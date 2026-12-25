@@ -16,6 +16,9 @@
 #include <BRepGProp_Vinert.hxx>
 #include <ShapeFix_Solid.hxx>
 #include <DESTEP_Parameters.hxx>
+#include <algorithm>
+#include <array>
+#include <tuple>
 
 namespace occ {
 
@@ -514,6 +517,94 @@ Val ShapeSolids(Js& js) {
   return out;
 }
 
+// separateSolids(id, keys?) → { ids, keys }: a body in several lumps as one
+// shape a lump.  A lump's key is its centre of mass, from the whole body's so
+// that moving the body changes no key, and the cube root of its volume: a ring
+// and the disc cut out of it share a centre.
+// Given the keys of an earlier call, each lump goes to the piece it is nearest
+// to, so a piece stays the same lump when the body is rebuilt a little
+// different.  A lump more than there are pieces joins its nearest, so nothing
+// is lost; a piece with no lump left has the id 0.
+Val SeparateSolids(Js& js) {
+  using Key = std::array<double, 4>;
+  const TopoDS_Shape shape = FetchShape(js.int32(js[0]));
+  std::vector<std::pair<Key, TopoDS_Shape>> lumps;
+  for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(ex.Current(), props);
+    const gp_Pnt c = props.CentreOfMass();
+    lumps.push_back({{c.X(), c.Y(), c.Z(), std::cbrt(std::abs(props.Mass()))},
+                     ex.Current()});
+  }
+  GProp_GProps whole;
+  BRepGProp::VolumeProperties(shape, whole);
+  const gp_Pnt middle = whole.CentreOfMass();
+  for (auto& [key, lump] : lumps)
+    for (int j = 0; j < 3; j++) key[j] -= middle.Coord(j + 1);
+  // OCC lists them in no order that is sure to come out the same twice.
+  std::sort(lumps.begin(), lumps.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+
+  std::vector<Key> keys;
+  std::vector<std::vector<size_t>> pieces;
+  if (js.isTypedArray(js[1])) {
+    F64 given = js.f64(js[1]);
+    keys.resize(given.ElementLength() / 4);
+    for (size_t i = 0; i < keys.size(); i++)
+      std::copy_n(given.Data() + 4 * i, 4, keys[i].begin());
+    pieces.resize(keys.size());
+    std::vector<std::tuple<double, size_t, size_t>> pairs;
+    for (size_t i = 0; i < keys.size(); i++)
+      for (size_t k = 0; k < lumps.size(); k++) {
+        double d = 0;
+        for (int j = 0; j < 4; j++)
+          d += std::pow(keys[i][j] - lumps[k].first[j], 2);
+        pairs.push_back({d, i, k});
+      }
+    std::sort(pairs.begin(), pairs.end());
+    std::vector<bool> taken(lumps.size(), false);
+    for (const auto& [d, i, k] : pairs)
+      if (!taken[k] && pieces[i].empty()) {
+        pieces[i].push_back(k);
+        taken[k] = true;
+      }
+    for (const auto& [d, i, k] : pairs)
+      if (!taken[k]) {
+        pieces[i].push_back(k);
+        taken[k] = true;
+      }
+    for (size_t i = 0; i < keys.size(); i++)
+      if (!pieces[i].empty()) keys[i] = lumps[pieces[i][0]].first;
+  } else {
+    for (size_t k = 0; k < lumps.size(); k++) {
+      keys.push_back(lumps[k].first);
+      pieces.push_back({k});
+    }
+  }
+
+  Val ids = js.makeArray((uint32_t)pieces.size());
+  Val out = js.makeArray((uint32_t)(4 * keys.size()));
+  for (size_t i = 0; i < pieces.size(); i++) {
+    int id = 0;
+    if (pieces[i].size() == 1) {
+      id = StoreShape(lumps[pieces[i][0]].second);
+    } else if (!pieces[i].empty()) {
+      BRep_Builder builder;
+      TopoDS_Compound all;
+      builder.MakeCompound(all);
+      for (size_t k : pieces[i]) builder.Add(all, lumps[k].second);
+      id = StoreShape(all);
+    }
+    js.setAt(ids, (uint32_t)i, js.makeNumber(id));
+    for (int j = 0; j < 4; j++)
+      js.setAt(out, (uint32_t)(4 * i + j), js.makeNumber(keys[i][j]));
+  }
+  Val result = js.makeObject();
+  js.set(result, "ids", ids);
+  js.set(result, "keys", out);
+  return result;
+}
+
 // makeCompound(ids) → one shape holding all of them as they are.  For solids
 // known to be apart: a union of the Jeff Cup's 25 lumps, 8,688 faces between
 // them, ran out of memory looking for where they meet.
@@ -991,6 +1082,7 @@ const std::vector<occjs::Op>& occjs::Ops() {
       {"exportSTEP", Guarded<ExportSTEP>},
       {"importSTEP", Guarded<ImportSTEP>},
       {"shapeSolids", Guarded<ShapeSolids>},
+      {"separateSolids", Guarded<SeparateSolids>},
       {"makeCompound", Guarded<MakeCompound>},
       {"makeSolidFromMesh", Guarded<MakeSolidFromMesh>},
       {"weldMesh", Guarded<WeldMesh>},

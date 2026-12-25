@@ -22,7 +22,6 @@ import {
   addEmboss,
   addPushPull,
   addDeleteFaces,
-  addSplit,
   localSelection,
 } from "./bodyEdits.js";
 import { withLiveDepth, withLivePolygons } from "../csgUtils.js";
@@ -37,6 +36,7 @@ import { addMeshStep } from "./meshes.js";
 import { addSolids, removeBody } from "./solids.js";
 import { canBring, stepCheck } from "./check.js";
 import { nameNewBodies } from "./newBodyNames.js";
+import { separateBodies, splitBody } from "./separate.js";
 import { taperBody } from "./taper.js";
 import { moveBody, pasteBodies, placeComponents } from "./components.js";
 import { commitBoolean } from "../booleanCommit.js";
@@ -374,7 +374,13 @@ async function addExtrude(
       await runCutExtrudes(defsFrom(maxId + 2), host, maxId + 1);
       if (!itemExists(maxId + 1))
         throw new Error(`${step.name}: the cut produced nothing`);
-      for (const n of [...names, ...lumps]) bodies.set(n, maxId + 1);
+      const all = [...new Set([...names, ...lumps])];
+      await waitForSettled();
+      const apart =
+        lumps.length && all.length > 1
+          ? await separateBodies([maxId + 1], all, finished, shown)
+          : null;
+      for (const n of all) bodies.set(n, apart?.get(n) ?? maxId + 1);
     }
   }
   await waitForSettled();
@@ -587,6 +593,12 @@ export async function executeFusionPlan(
       for (const w of step.writes) tainted.set(w, at);
       continue;
     }
+    const finished = {
+      centres: plan.bodyCentres ?? {},
+      volumes: plan.bodyVolumes ?? {},
+      names: plan.names,
+      measured: plan.measured?.get(entry),
+    };
     // Each step given up halves the wait for the next: a lamp shade's six
     // Combines are alike, and waited 12 minutes to give up on them all.
     const limit =
@@ -635,12 +647,7 @@ export async function executeFusionPlan(
           sketches.get(step.sketch),
           sketchTexts.get(sketches.get(step.sketch)),
           bodies,
-          {
-            centres: plan.bodyCentres ?? {},
-            volumes: plan.bodyVolumes ?? {},
-            names: plan.names,
-            measured: plan.measured?.get(entry),
-          },
+          finished,
           notes,
           tainted,
         );
@@ -720,9 +727,18 @@ export async function executeFusionPlan(
           keepTools: step.keepTools,
         });
         if (id == null) throw new Error(`${step.name} produced nothing`);
-        bodies.set(step.target, id);
-        built.push({ step: step.name, id });
         await waitForSettled();
+        // Lumps Fusion gave names of their own.  When ours aren't as many,
+        // they stay one body under all the names, as a cut's do.
+        const all = [step.target, ...(step.lumps ?? [])];
+        const apart = step.lumps?.length
+          ? await separateBodies([id], all, finished, shown)
+          : null;
+        for (const n of all) {
+          bodies.set(n, apart?.get(n) ?? id);
+          if (apart) built.push({ step: step.name, id: apart.get(n) });
+        }
+        if (!apart) built.push({ step: step.name, id });
       } else if (step.kind === "copy") {
         // A copy in place, under the name Fusion gave it.
         const id = await duplicateBody(bodies.get(step.from), shown(step.to));
@@ -748,18 +764,10 @@ export async function executeFusionPlan(
         }
         await waitForSettled();
       } else if (step.kind === "split") {
-        // The +normal side's piece is the new body; the other keeps the
-        // name (features.js#splitStep).
-        const [made, kept] = await addSplit(step, bodies.get(step.bodyName), [
-          shown(step.newName),
-          shown(step.bodyName),
-        ]);
-        bodies.set(step.newName, made);
-        bodies.set(step.bodyName, kept);
-        built.push(
-          { step: step.name, id: made },
-          { step: step.name, id: kept },
-        );
+        for (const [n, id] of await splitBody(step, bodies, finished, shown)) {
+          bodies.set(n, id);
+          built.push({ step: step.name, id });
+        }
       } else if (step.kind === "remove") {
         await removeBody(step, bodies, notes);
       } else if (step.kind === "pattern") {

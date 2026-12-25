@@ -236,6 +236,14 @@ export function combineSteps(entry, bodies, report) {
     [made] = own;
     bodies.add(made);
   }
+  // The result in lumps: Fusion makes each a body of its own.  A body already
+  // here isn't one of them, only met by the tools.
+  const lumps = f.isNewComponent
+    ? []
+    : items(entry.entity.bodies)
+        .map((b) => b.name)
+        .filter((n) => n !== target && !tools.includes(n) && !bodies.has(n));
+  for (const n of lumps) bodies.add(n);
   // Tools that aren't kept are gone in Fusion from here on.
   if (!f.isKeepToolBodies) for (const t of tools) bodies.delete(t);
   return [
@@ -249,6 +257,7 @@ export function combineSteps(entry, bodies, report) {
       target: made,
       tools,
       keepTools: !!f.isKeepToolBodies,
+      ...(lumps.length && { lumps }),
     },
   ];
 }
@@ -333,10 +342,8 @@ export function splitStep(entry, bodies, toScene, report) {
     return skip(`it splits ${split.length} bodies at once`);
   if (!bodies.has(split[0]))
     return skip(`its body ${split[0]} was not imported`);
-  if (made.length !== 2 || made[0] !== split[0])
-    return skip(
-      `it makes ${made.length} bodies, and PurpleCAD's Split makes two`,
-    );
+  if (made.length < 2 || made[0] !== split[0])
+    return skip(`it makes ${made.length} bodies`);
   if (!entry.entity.isSplittingToolExtended)
     return skip("its splitting tool isn't extended to cut the whole body");
   const tool = f.splittingTool;
@@ -357,12 +364,13 @@ export function splitStep(entry, bodies, toScene, report) {
     return skip(
       `it splits with a ${kind(tool?.type) || "tool"}${tool?.surface ? ` (${tool.surface})` : ""}, not a plane`,
     );
-  bodies.add(made[1]);
+  const newNames = made.slice(1);
+  for (const n of newNames) bodies.add(n);
   return {
     kind: "split",
     name,
     bodyName: split[0],
-    newName: made[1],
+    newNames,
     point: new THREE.Vector3(...point).applyMatrix4(toScene).toArray(),
     normal: new THREE.Vector3(...normal).transformDirection(toScene).toArray(),
   };

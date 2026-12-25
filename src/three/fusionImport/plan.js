@@ -27,16 +27,8 @@ import {
 } from "./placement.js";
 import * as THREE from "three";
 import { angleFormula, lengthFormula } from "./expressions.js";
-import {
-  OPERATIONS,
-  extrudeSteps,
-  items,
-  kind,
-  loftStep,
-  revolveStep,
-  shortOf,
-} from "./features.js";
-import { pipeSteps, sweepStep } from "./sweepPlan.js";
+import { OPERATIONS, extrudeSteps, items, kind, shortOf } from "./features.js";
+import { pipeSteps, sweepStep, loftStep, revolveStep } from "./sweepPlan.js";
 import { primitiveStep } from "./primitivePlan.js";
 import { keepDeletedTriangles, meshStepIO, meshSteps } from "./meshes.js";
 import { broughtSteps, finishedSteps } from "./solids.js";
@@ -134,7 +126,11 @@ export function stepIO(step) {
     case "combine":
       return {
         reads: bodies([step.target, ...step.tools]),
-        writes: bodies([step.target, ...(step.keepTools ? [] : step.tools)]),
+        writes: bodies([
+          step.target,
+          ...(step.lumps ?? []),
+          ...(step.keepTools ? [] : step.tools),
+        ]),
       };
     case "copy":
       return { reads: bodies([step.from]), writes: bodies([step.to]) };
@@ -152,7 +148,7 @@ export function stepIO(step) {
     case "split":
       return {
         reads: bodies([step.bodyName]),
-        writes: bodies([step.bodyName, step.newName]),
+        writes: bodies([step.bodyName, ...step.newNames]),
       };
     case "remove":
       return {
@@ -272,7 +268,7 @@ function forEachExpression(node, visit) {
 }
 
 // A revolve's axis as a construction line in its profile's sketch, where the
-// Revolve tool reads it (features.js#revolveStep says which way it runs).
+// Revolve tool reads it (sweepPlan.js#revolveStep says which way it runs).
 // When Fusion's axis is a line of that sketch, the copy's ends are held on
 // the line's, so it follows the line when the sketch changes.
 function addAxisLine(step, steps, sketchCurves) {

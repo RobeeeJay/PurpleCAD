@@ -2163,10 +2163,17 @@ function splitHalvesWorld(target, plane, allItems, printPrecision) {
 function splitPieceLocal(r, allItems, precision) {
   const source = (allItems || []).find((i) => i.id === r.sourceId);
   if (!source) return null;
-  const { aId, bId } = splitHalvesWorld(source, r.plane, allItems, precision);
-  const keep = r.side === "a" ? aId : bId;
-  const drop = r.side === "a" ? bId : aId;
-  if (drop) occ.releaseShape(drop);
+  let keep;
+  if (r.lumps) {
+    const { ids } = lumpsWorld(source, r.lumps, allItems, precision);
+    keep = ids[r.lump];
+    ids.forEach((id) => id && id !== keep && occ.releaseShape(id));
+  } else {
+    const halves = splitHalvesWorld(source, r.plane, allItems, precision);
+    keep = r.side === "a" ? halves.aId : halves.bId;
+    const drop = r.side === "a" ? halves.bId : halves.aId;
+    if (drop) occ.releaseShape(drop);
+  }
   if (!keep) return null;
   const c = r.center;
   const localId = occ.transformShape(keep, -c.x, -c.y, -c.z, 0, 0, 0);
@@ -2174,30 +2181,51 @@ function splitPieceLocal(r, allItems, precision) {
   return localId;
 }
 
+// A piece in world space as a mesh centred on its box, or null.
+function pieceMesh(id, printPrecision) {
+  if (!id) return null;
+  let tess;
+  try {
+    tess = occ.tessellate(id, printPrecision ?? 0.5);
+  } finally {
+    occ.releaseShape(id);
+  }
+  if (!tess || tess.positions.length === 0) return null;
+  const positions = Array.from(tess.positions);
+  const { minX, minY, minZ, maxX, maxY, maxZ } = bboxOf(positions);
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, cz = (minZ + maxZ) / 2;
+  for (let i = 0; i < positions.length; i += 3) {
+    positions[i] -= cx; positions[i + 1] -= cy; positions[i + 2] -= cz;
+  }
+  return {
+    position: { x: cx, y: cy, z: cz },
+    geometryData: { positions, normals: null, indices: Array.from(tess.indices), edges: tess.edges ? Array.from(tess.edges) : null },
+  };
+}
+
+// A body's lumps as bodies of their own (mirrors occOps.js#separateItem).
+function separateItem({ target, lumps, allItems, printPrecision }) {
+  const { ids, keys } = lumpsWorld(target, lumps, allItems, printPrecision);
+  return { lumps: keys, parts: ids.map((id) => pieceMesh(id, printPrecision)) };
+}
+
+function lumpsWorld(source, lumps, allItems, precision) {
+  const solidId = buildWorldSolid(source, allItems, precision);
+  if (!solidId) throw new Error("Couldn't build the object to separate.");
+  try {
+    return occ.separateSolids(
+      solidId,
+      lumps ? new Float64Array(lumps) : null,
+    );
+  } finally {
+    occ.releaseShape(solidId);
+  }
+}
+
 function splitItem({ target, plane, allItems, printPrecision }) {
   const { aId, bId } = splitHalvesWorld(target, plane, allItems, printPrecision);
 
-  const part = (id) => {
-    if (!id) return null;
-    let tess;
-    try {
-      tess = occ.tessellate(id, printPrecision ?? 0.5);
-    } finally {
-      occ.releaseShape(id);
-    }
-    if (!tess || tess.positions.length === 0) return null;
-    const positions = Array.from(tess.positions);
-    const { minX, minY, minZ, maxX, maxY, maxZ } = bboxOf(positions);
-    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, cz = (minZ + maxZ) / 2;
-    for (let i = 0; i < positions.length; i += 3) {
-      positions[i] -= cx; positions[i + 1] -= cy; positions[i + 2] -= cz;
-    }
-    return {
-      position: { x: cx, y: cy, z: cz },
-      geometryData: { positions, normals: null, indices: Array.from(tess.indices), edges: tess.edges ? Array.from(tess.edges) : null },
-    };
-  };
-
+  const part = (id) => pieceMesh(id, printPrecision);
   const partA = part(aId);
   const partB = part(bId);
   if (!partA && !partB)
@@ -2664,6 +2692,6 @@ function setCancelBuffer(view) {
 }
 
 module.exports = {
-  touchingItems, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, deleteFacesItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, importStepSolids, releaseShape, solidFromMesh, tessellateItem, itemVolume, limitTime, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
+  touchingItems, separateItem, performCsg, chamferOrFilletItem, pushPullFaces, faceOutline, shellItem, holeItem, embossItem, draftItem, deleteFacesItem, revolveItem, pipeItem, loftItem, splitItem, pattern3dItem, exportSTL, exportSTEP, importStep, importStepSolids, releaseShape, solidFromMesh, tessellateItem, itemVolume, limitTime, weldMesh, simplifyMesh, recognizeSurfaces, rebuildSurfaces, setCancelBuffer };
 // Internals the unit tests check against occOps.js's copies.
 module.exports.__test = { embossVolumeHolds };

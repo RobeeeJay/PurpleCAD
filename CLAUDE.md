@@ -1609,6 +1609,16 @@ Established landmines (each was a real bug — extend this list, never shrink it
   load (`backfillSplitRecipes`: the plane both pieces have a face in, facing
   each other, checked to separate them). Mesh-fallback splits get none
   (`splitResolution.test.js`).
+- **A piece of a body separated into its lumps finds its lump by a key, never
+  by index.** Such a piece is a Split's too, with `lumps` (every piece's key)
+  and `lump` (its own) in place of `plane` and `side`: OCC lists a shape's
+  solids in no order to rely on. A key is the lump's centre from the whole
+  body's and the cube root of its volume, and `separateSolids` (occ_io.cc)
+  hands each piece the lump nearest its key. The recalc stores the new keys
+  (`regenerateSplitGroup`), so a piece is followed through many small edits;
+  a test's lumps must differ by more than the edit moves them, or a swap is
+  right by the rule (`separateBody.test.js`). A Split Edit reads `plane`, so
+  it isn't offered for these.
 - **A combined body's `originalCenter` must follow its anchor on every
   recalc.** `performCsg` makes the mesh local to its FIRST input's brush
   position, and the recalc stored that as the body's `position` -- but left

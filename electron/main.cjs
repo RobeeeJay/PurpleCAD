@@ -144,6 +144,7 @@ try {
     "importStep",
     "importStepSolids",
     "splitItem",
+    "separateItem",
     "tessellateItem",
     "itemVolume",
     "limitTime",

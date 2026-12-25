@@ -8,7 +8,12 @@ import {
   patternParams,
   withLivePolygons,
 } from "../csgUtils.js";
-import { pattern3dItem, performCsg, splitItem } from "../occClient.js";
+import {
+  pattern3dItem,
+  performCsg,
+  separateItem,
+  splitItem,
+} from "../occClient.js";
 
 export async function regenerate3dPattern(
   regenerator,
@@ -140,6 +145,14 @@ export async function regenerateSplitGroup(
   const r = pieces.find((p) => p?.regenerator?.kind === "split")?.regenerator;
   const source = r && accumulatedItems.find((i) => i.id === r.sourceId);
   if (!source) return null;
+  if (r.lumps)
+    return regenerateLumps(
+      pieces,
+      source,
+      r.lumps,
+      accumulatedItems,
+      printPrecision,
+    );
   let result;
   try {
     result = await splitItem({
@@ -197,5 +210,34 @@ export async function regenerateSplitGroup(
     return part
       ? { position: part.position, geometryData: part.geometryData }
       : null;
+  });
+}
+
+// The same for a body separated into its lumps: the recipe holds every piece's
+// key, and `lump` says which one a piece is.
+async function regenerateLumps(
+  pieces,
+  source,
+  lumps,
+  allItems,
+  printPrecision,
+) {
+  let result;
+  try {
+    result = await separateItem({
+      target: withLivePolygons(source, allItems, printPrecision),
+      lumps,
+      allItems,
+      printPrecision,
+    });
+  } catch (err) {
+    console.warn(
+      `Split regen couldn't separate its source (${err.message}); keeping previous geometry.`,
+    );
+    return null;
+  }
+  return pieces.map((p) => {
+    const part = result.parts[p?.regenerator?.lump];
+    return part ? { ...part, lumps: result.lumps } : null;
   });
 }

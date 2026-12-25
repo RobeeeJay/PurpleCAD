@@ -213,31 +213,42 @@ describe("a Fusion split by a plane", () => {
     expect(v["Block (1)"], JSON.stringify(v)).toBeCloseTo(3 - 1 / 6, 9);
   }, 60000);
 
-  // A cut through the middle leaves two lumps Fusion names Block and Body3;
-  // here they are one body.  A join then replaces Block's item, and Body3
-  // used to stay on the item the join consumed: its Remove deleted that,
-  // and the join, rebuilt without its host, left Block as the cap alone.
+  const slotted = (made, more = []) =>
+    blockProbe([
+      rect("Slot", 1, 1, 2),
+      extrude("Extrude2", 1, "Slot", 1, 2, -1, made, ["Block"]),
+      rect("Cap", 1, 0, 1),
+      extrude("Extrude3", 0, "Cap", 0, 1, 1, ["Block"], ["Block"]),
+      remove("Body3"),
+      ...more,
+    ]);
+
+  // A cut through the middle leaves two lumps Fusion names Block and Body3.
+  // They used to stay one body here, so removing Body3 had to leave it in.
+  it("removes a lump a cut left, after a join onto the other", async () => {
+    useStore.getState().newDocument();
+    const result = await executeFusionPlan(
+      planFromProbe(slotted(["Block", "Body3"])),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    // The other lump and the cap: 1 + 1.
+    expect(volumes(), result.notes.join("\n")).toEqual({
+      Block: expect.closeTo(2, 9),
+    });
+    await recalculateTimeline(true);
+    expect(volumes(), "after a full recalculation").toEqual({
+      Block: expect.closeTo(2, 9),
+    });
+  }, 60000);
+
+  // With more names than lumps nothing says which lump goes without one, so
+  // they stay one body.  A join then replaces Block's item, and Body3 used to
+  // stay on the item the join consumed: its Remove deleted that, and the
+  // join, rebuilt without its host, left Block as the cap alone.
   it("leaves in a removed lump that is one body with another, after a join replaced it", async () => {
     useStore.getState().newDocument();
     const result = await executeFusionPlan(
-      planFromProbe(
-        blockProbe([
-          rect("Slot", 1, 1, 2),
-          extrude(
-            "Extrude2",
-            1,
-            "Slot",
-            1,
-            2,
-            -1,
-            ["Block", "Body3"],
-            ["Block"],
-          ),
-          rect("Cap", 1, 0, 1),
-          extrude("Extrude3", 0, "Cap", 0, 1, 1, ["Block"], ["Block"]),
-          remove("Body3"),
-        ]),
-      ),
+      planFromProbe(slotted(["Block", "Body3", "Body4"])),
     );
     expect(result.ok, result.notes.join("\n")).toBe(true);
     const note = result.notes.find((n) => n.startsWith("RemoveBody-Body3"));
@@ -245,6 +256,73 @@ describe("a Fusion split by a plane", () => {
     // Both lumps and the cap: 1 + 1 + 1.
     expect(volumes(), "after the import").toEqual({
       Block: expect.closeTo(3, 9),
+    });
+  }, 60000);
+
+  // A Combine's cut leaves lumps too: 13 in the sample designs did, and each
+  // was replaced with Fusion's finished bodies, which follow no variable.
+  it("gives each lump a Combine's cut leaves the name Fusion gave it", async () => {
+    useStore.getState().newDocument();
+    const probe = blockProbe([
+      rect("Slot", 0, 0.5, 1),
+      extrude("Extrude2", 3, "Slot", 0.5, 1, 1, ["Cutter"], []),
+      {
+        name: "Combine1",
+        entityType: "adsk::fusion::CombineFeature",
+        entity: {
+          operation: 1,
+          isKeepToolBodies: true,
+          isNewComponent: false,
+          bodies: { items: ["Block", "Long", "Cutter"].map(body) },
+        },
+        inputs: {
+          targetBody: body("Block"),
+          toolBodies: { items: [body("Cutter")] },
+        },
+      },
+    ]);
+    const plan = planFromProbe(probe);
+    // Fusion's volumes just after the step, as version 20 of the probe has.
+    plan.measured.set(plan.entries.at(-1), [
+      { name: "Block", volume: 0.5 },
+      { name: "Long", volume: 2 },
+      { name: "Cutter", volume: 0.5 },
+    ]);
+    const result = await executeFusionPlan(plan);
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const want = {
+      Block: expect.closeTo(0.5, 9),
+      Long: expect.closeTo(2, 9),
+      Cutter: expect.closeTo(0.5, 9),
+    };
+    expect(volumes(), result.notes.join("\n")).toEqual(want);
+    await recalculateTimeline(true);
+    expect(volumes(), "after a full recalculation").toEqual(want);
+  }, 60000);
+
+  it("cuts a body into three where the plane leaves one side in two lumps", async () => {
+    useStore.getState().newDocument();
+    // A slot half way down, then a cut level with its floor.
+    const three = split(face(0, [1.5, 0.5, 0.5], [0, 0, 1]));
+    three.entity.bodies = { items: ["Block", "Short", "Tall"].map(body) };
+    const plan = planFromProbe(
+      blockProbe([
+        rect("Slot", 1, 0.5, 1),
+        extrude("Extrude2", 1, "Slot", 0.5, 1, -0.5, ["Block"], ["Block"]),
+        three,
+      ]),
+    );
+    plan.measured.set(plan.entries.at(-1), [
+      { name: "Block", volume: 1.5 },
+      { name: "Short", volume: 0.25 },
+      { name: "Tall", volume: 1 },
+    ]);
+    const result = await executeFusionPlan(plan);
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(volumes(), result.notes.join("\n")).toEqual({
+      Block: expect.closeTo(1.5, 9),
+      Short: expect.closeTo(0.25, 9),
+      Tall: expect.closeTo(1, 9),
     });
   }, 60000);
 
