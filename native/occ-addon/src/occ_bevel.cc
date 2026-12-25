@@ -540,7 +540,16 @@ Val ChamferShape(Js& js) {
                                 amount2);
       },
       [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
-        return BevelOnBlock(s, es, std::max(amount, other), "chamfer", plain);
+        return BevelOnBlock(
+            s, es, std::max(amount, other), "chamfer",
+            [&](const TopoDS_Shape& block,
+                const std::vector<SelectedEdge>& on) {
+              // First: past such a corner MakeChamfer hands back a broken
+              // solid as done.
+              const TopoDS_Shape made = ChamferPastCorners(
+                  block, on, amount, other > 0 ? other : amount);
+              return made.IsNull() ? plain(block, on) : made;
+            });
       }};
   auto unnamed = [&](const TopoDS_Shape& s) {
     return s.IsNull()

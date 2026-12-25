@@ -509,7 +509,8 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   transforms), `occ_modify.cc` (boolean, draft, shell, hole, thread),
   `occ_bevel.cc` (chamfer/fillet), `occ_bevel_check.cc` (whether one left the
   body sound), `occ_face_end.cc` (a bevel exactly as
-  wide as a face), `occ_block_bevel.cc` (a bevel that runs into something), `occ_round.cc` (full round),
+  wide as a face), `occ_block_bevel.cc` (a bevel that runs into something),
+  `occ_corner_chamfer.cc` (a chamfer as wide as a rounded corner's radius), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
   `occ_pushpull.cc` (push/pull and Offset Faces), `occ_offset_prism.cc`
   (where Offset Faces is the push/pull prism), `occ_io.cc` (STEP, mesh
@@ -1090,6 +1091,21 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   cheap ones run, and a chamfer finds its picked edges once per body
   (`pickedOn`): on a densely embossed ring that search alone takes 5 s. Time a
   refusal as well as a success when adding another way (`cogBevel.test.js`).
+- **A chamfer at least as wide as a rounded corner's radius is built from its
+  pieces** (`ChamferPastCorners`, occ_corner_chamfer.cc, on `BevelOnBlock`'s
+  block). MakeChamfer turns the corner with a cone that must still have width
+  on the face: at the radius it refuses, and past it hands back a broken solid
+  as done, so this is tried before it. Fillets were never affected. A wedge
+  goes under each straight side and a sector under each arc, no further in
+  than the arc's axis, so past the cone's point the sides meet in a mitre. A
+  sharp corner pointing into the face gets what the two wedges, run on, have
+  in common. It fills inside corners too (a pocket's floor), for chamfers only,
+  and is refused there when a post or a hole in the floor is within its reach.
+  MakeChamfer takes tangent edges along by itself, so one pick on a rounded rim
+  is the whole rim; anything that builds a chamfer from the picks has to add
+  them (`WithSmoothNeighbours`). `chamferPastCorner.test.js` holds every case
+  to a worked-out volume. Not checked against Fusion: no refused Fusion chamfer
+  has this shape.
 - **A bevel that runs into something -- a hole nearer its edge than the
   distance, a side shorter than it -- is made on a clean block**
   (`BevelOnBlock`, occ_block_bevel.cc): the picked loop of the flat face

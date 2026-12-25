@@ -340,6 +340,12 @@ TopoDS_Shape BevelOnBlock(
     double size, const char* what,
     const std::function<TopoDS_Shape(const TopoDS_Shape&,
                                      const std::vector<SelectedEdge>&)>& bevel);
+// A chamfer round the flat face the edges share, past rounded corners no wider
+// than it (occ_corner_chamfer.cc): `amount` on each pick's reference face,
+// `other` on the face beside it.  Null when it has no such corner.
+TopoDS_Shape ChamferPastCorners(const TopoDS_Shape& block,
+                                const std::vector<SelectedEdge>& edges,
+                                double amount, double other);
 // A way of bevelling some of a body's edges; null, or a throw, when it isn't
 // for them.
 using BevelWay = std::function<TopoDS_Shape(
