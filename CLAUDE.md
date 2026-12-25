@@ -507,7 +507,7 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   `occ_build.cc` (primitives, sweeps,
   transforms), `occ_modify.cc` (boolean, draft, shell, hole, thread),
   `occ_bevel.cc` (chamfer/fillet), `occ_face_end.cc` (a bevel exactly as
-  wide as a face), `occ_round.cc` (full round),
+  wide as a face), `occ_block_bevel.cc` (a bevel that runs into something), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
   `occ_pushpull.cc` (push/pull and Offset Faces), `occ_offset_prism.cc`
   (where Offset Faces is the push/pull prism), `occ_io.cc` (STEP, mesh
@@ -1035,7 +1035,31 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   `d` on its distance face and the corner triangle's third side on the
   other: a TV signal generator's surround takes its 1.5 mm underside whole at
   30 degrees.
-- **Where `BevelThroughFace` can't build the piece, the bevel is built 1e-4
+- **A bevel that runs into something -- a hole nearer its edge than the
+  distance, a side shorter than it -- is made on a clean block**
+  (`BevelOnBlock`, occ_block_bevel.cc): the picked loop of the flat face
+  extruded, bevelled there, and the difference cut from the body, limited to
+  what lies under the face. Fusion trims it the same way (a project box's
+  3 mm rim over a thinner wall, a joystick adapter's 1.2 mm past 1 mm sides,
+  both to under 1e-4 cm3), so a chamfer wider than the face beside it is
+  built now, where it used to be refused. It is tried after
+  `BevelThroughFace` and before `BevelToFaceEnd`. What it took to trust it,
+  each found by running it against MakeChamfer / MakeFillet at a size those
+  take, or against Fusion:
+  - The cut must be CHECKED. Given four pieces at once OCC left one of them
+    standing, and of others it cut nothing or emptied the body, all without a
+    word. One piece at a time, each has to take its own volume (less only
+    where the side really is shorter), then once more with a fuzzy 1e-5.
+  - Each loop gets its own block. Two holes' chamfers running into each other
+    on one block came back valid and wrong.
+  - Refused where the bevel ENDS at anything but a square, plain corner: at a
+    step rising out of the face OCC's own bevel runs on past it (13% more on
+    one), and at a 2 degree tip Fusion's does (2% more).
+  - Nothing may stand in front of the wall anywhere down to the full depth:
+    sampled to 7/8 of it, a base 0.94 of the way down was cut into.
+  - Rims of two faces that meet at a corner are refused: neither block has
+    that corner. That and leaning walls are most of what is still refused.
+- **Where that can't be done either, the bevel is built 1e-4
   smaller and finished off** (`BevelToFaceEnd`, occ_face_end.cc): a chain of
   edges with only one narrow face beside it, say. The near-size bevel leaves
   strips of the faces it should have taken. First each chain of edges is

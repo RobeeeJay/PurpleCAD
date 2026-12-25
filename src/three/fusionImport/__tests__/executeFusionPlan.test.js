@@ -21,7 +21,7 @@ import * as THREE from "three";
 import { buildBrushTransform } from "../../csgUtils.js";
 import { polyAreaCentroid } from "../../sceneObjects/polygonUtil.js";
 import { createRequire } from "module";
-import { buildItemShapeLocal } from "../../occOps.js";
+import { buildItemShapeLocal, ops } from "../../occOps.js";
 import { activePrecision } from "../../resolution.js";
 
 const occAddon = createRequire(import.meta.url)(
@@ -3706,10 +3706,10 @@ describe("executeFusionPlan", () => {
     expect(Math.max(...ys)).toBeCloseTo(15, 3);
   }, 60000);
 
-  // A ring wall 2 mm thick whose top Fusion fillets 1 mm: a full round,
-  // which OCC's fillet refuses.  The import retries it as one, and the wall
-  // loses exactly r^2 (2 - pi/2) per mm of its middle line.
-  it("rounds a wall's top off when Fusion's fillet of it is a full round", async () => {
+  // A ring wall 2 mm thick whose top Fusion fillets 1 mm, so its two rounds
+  // meet along the middle.  The wall loses exactly r^2 (2 - pi/2) per mm of
+  // its middle line.
+  async function roundOffWall() {
     useStore.getState().newDocument();
     const probe = ringsProbe();
     const sketch = probe.timeline[0].entity;
@@ -3764,7 +3764,6 @@ describe("executeFusionPlan", () => {
     expect(result.built.map((b) => b.step)).toContain("Fillet1");
     const items = useStore.getState().items;
     const wall = items.find((i) => i.name === "Wall" && i.visible !== false);
-    expect(wall.regenerator?.fullRound, "a full-round step").toBe(true);
     const mm3 =
       occAddon.shapeVolume(
         buildItemShapeLocal(wall, items, activePrecision()),
@@ -3775,6 +3774,30 @@ describe("executeFusionPlan", () => {
     expect(Math.abs(mm3 - want), `${mm3} mm3 against ${want}`).toBeLessThan(
       0.001,
     );
+    return wall;
+  }
+
+  // OCC's fillet used to refuse it and the import made a full round instead.
+  // The fillet builds it now, and keeps the radius Fusion gave.
+  it("fillets a wall's top right off when the rounds meet in the middle", async () => {
+    const wall = await roundOffWall();
+    expect(wall.regenerator?.fullRound, "a full-round step").toBeUndefined();
+  }, 60000);
+
+  // The coaster holder's wall top dips, and the fillet still refuses that; it
+  // is made to refuse here.
+  it("rounds a wall's top off in one when the fillet of it is refused", async () => {
+    const real = ops.chamferOrFilletItem;
+    ops.chamferOrFilletItem = (args) => {
+      if (!args.fullRound) throw new Error("Fillet failed");
+      return real(args);
+    };
+    try {
+      const wall = await roundOffWall();
+      expect(wall.regenerator?.fullRound, "a full-round step").toBe(true);
+    } finally {
+      ops.chamferOrFilletItem = real;
+    }
   }, 60000);
 
   // The same fillet on a face 0.375 mm above the wall's top: the top of an

@@ -243,8 +243,8 @@ export async function addBevel(step, itemId, whole = false) {
         `couldn't join their ${what} to the rest where they meet.`;
     }
     // Fusion fillets the faces it was given; when their width is twice the
-    // radius that rounds them off completely (the coaster holder's wall top),
-    // which OCC's fillet can't build.  The full round only accepts a radius
+    // radius that rounds them off completely, which our fillet builds on a
+    // flat top but not on one that dips (the coaster holder's).  The full round only accepts a radius
     // of half the faces' width, so it can't stand in for any other fillet.
     else if (chamfer || step.edges.length || !step.faces.length) throw err;
     else {

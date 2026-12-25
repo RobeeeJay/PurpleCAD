@@ -58,12 +58,16 @@ describe("a chamfer as wide as the face beside it", () => {
     near(volume(out) - volume(body), chamferPiece, "added");
   });
 
-  // Wider than the face, there is no face edge for the chamfer to end on,
-  // and it is still refused rather than built as some other shape.
-  it("still refuses a chamfer wider than the face", () => {
-    expect(() =>
-      occ.chamferShape(plate(), pick([plateEdge]), d * 1.2, null),
-    ).toThrow(/Chamfer failed/);
+  // Wider than the face, it runs out of the plate's underside: Fusion takes
+  // a joystick adapter's 1.2 mm chamfers past sides only 1 mm tall, to 1e-5
+  // cm3 of this.  This used to be refused.
+  it("runs a chamfer wider than the face out of the far side", () => {
+    const body = plate();
+    const c = d * 1.2;
+    const out = occ.chamferShape(body, pick([plateEdge]), c, null);
+    // The triangle less its tip below the plate.
+    const across = (c * c - (c - d) ** 2) / 2;
+    near(volume(body) - volume(out), across * length, "removed");
   });
 });
 
@@ -97,10 +101,15 @@ describe("a fillet as wide as the face beside it", () => {
     near(volume(body) - volume(out), 4 * roundPiece - 4 * corner, "removed");
   });
 
-  it("still refuses a fillet wider than the face", () => {
-    expect(() => occ.filletShape(plate(), pick([plateEdge]), d * 1.2)).toThrow(
-      /Fillet failed/,
-    );
+  it("runs a fillet wider than the face out of the far side", () => {
+    const body = plate();
+    const r = d * 1.2;
+    const out = occ.filletShape(body, pick([plateEdge]), r);
+    // Down to depth d: the square less the disc's part of it.
+    const under = (t) =>
+      (t * Math.sqrt(r * r - t * t) + r * r * Math.asin(t / r)) / 2;
+    const across = r * d - (under(r) - under(r - d));
+    near(volume(body) - volume(out), across * length, "removed");
   });
 });
 
@@ -284,6 +293,64 @@ describe("a bevel with one face beside it just as wide", () => {
     ];
     const out = occ.filletShape(body, pick(edges), d);
     near(volume(body) - volume(out), 2 * roundPiece, "removed");
+  });
+});
+
+// The plain bevel, cut from what lies under the face.
+describe("a bevel that runs into something", () => {
+  const c = 0.3;
+  const rim = (a, b, z) => [
+    { ax: 0, ay: 0, az: z, bx: a, by: 0, bz: z },
+    { ax: a, ay: 0, az: z, bx: a, by: b, bz: z },
+    { ax: a, ay: b, az: z, bx: 0, by: b, bz: z },
+    { ax: 0, ay: b, az: z, bx: 0, by: 0, bz: z },
+  ];
+
+  // A box's lid rim, its wall 0.79 of the chamfer thick.  The chamfer takes
+  // the whole of the rim and comes out inside, and the hollow stays as it
+  // was: the frustum's ring less what of it lies over the hollow.
+  it("chamfers a hollow box whose wall is thinner than the chamfer", () => {
+    const [a, b, t] = [4, 3, 0.237];
+    const body = occ.booleanOp(
+      [occ.makeBox(0, 0, 0, a, b, 2), occ.makeBox(t, t, 0.2, a - t, b - t, 3)],
+      "difference",
+    );
+    const out = occ.chamferShape(body, pick(rim(a, b, 2)), c, null);
+    const ring = (x, y, leg) => leg * leg * (x + y) - (4 * leg ** 3) / 3;
+    near(
+      volume(body) - volume(out),
+      ring(a, b, c) - ring(a - 2 * t, b - 2 * t, c - t),
+      "removed",
+    );
+  });
+
+  // Two slots nearer each other than twice the chamfer: where the two
+  // chamfers meet, each takes what the other leaves, the shared part once.
+  it("chamfers two holes whose chamfers run into each other", () => {
+    const gap = 0.4;
+    const slot = (x) => occ.makeBox(x, 0, -1, x + 1, 2, 3);
+    const body = occ.booleanOp(
+      [occ.makeBox(-2, -2, 0, 5, 4, 1), slot(0), slot(1 + gap)],
+      "difference",
+    );
+    const loop = (x) =>
+      rim(1, 2, 1).map((e) => ({ ...e, ax: e.ax + x, bx: e.bx + x }));
+    const out = occ.chamferShape(
+      body,
+      pick([...loop(0), ...loop(1 + gap)]),
+      c,
+      null,
+    );
+    // Round a slot the frustum grows outwards.  The overlap is a ridge, w
+    // wide at the top and w / 2 deep, over the slot's length plus the mitred
+    // ends, where both grow by the same amount: at depth s it is w - 2 s wide
+    // and 2 + 2 (c - s) long.
+    const one = c * c * 3 + (4 * c ** 3) / 3;
+    const w = 2 * c - gap;
+    const overlap =
+      (w * w * (2 + 2 * c)) / 4 -
+      2 * ((w * (w / 2) ** 2) / 2 - (2 * (w / 2) ** 3) / 3);
+    near(volume(body) - volume(out), 2 * one - overlap, "removed");
   });
 });
 

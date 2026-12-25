@@ -329,6 +329,15 @@ TopoDS_Shape BevelToFaceEnd(const TopoDS_Shape& shape, double size,
                             const char* what,
                             const std::function<TopoDS_Shape(double)>& build,
                             const std::function<TopoDS_Shape()>& oneByOne);
+// A bevel round flat faces that runs into something, made on a block of just
+// the picked outline and cut from what lies under each face
+// (occ_block_bevel.cc); null when the edges aren't such rims.  `size` is its
+// longest leg, `bevel` makes it on the block, or gives null.
+TopoDS_Shape BevelOnBlock(
+    const TopoDS_Shape& body, const std::vector<SelectedEdge>& picked,
+    double size, const char* what,
+    const std::function<TopoDS_Shape(const TopoDS_Shape&,
+                                     const std::vector<SelectedEdge>&)>& bevel);
 // Each chain of picked edges bevelled on the result of the last; null when
 // there is only one chain, or one of them can't be.
 TopoDS_Shape BevelOneByOne(const TopoDS_Shape& shape,

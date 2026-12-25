@@ -465,6 +465,20 @@ Val ChamferShape(Js& js) {
     return js.makeNumber(StoreShape(shape));
   }
 
+  auto addTo = [&](BRepFilletAPI_MakeChamfer& mk, const SelectedEdge& se,
+                   bool distances, double k) {
+    if (twoDistances && se.refFace.IsNull())
+      throw std::runtime_error("no face to measure the first distance on");
+    if (twoDistances)
+      mk.Add(k * amount, k * amount2, se.edge, se.refFace);
+    else if (useAngle && !se.refFace.IsNull() && distances)
+      mk.Add(k * amount, k * amount * std::tan(angleRad), se.edge,
+             se.refFace);
+    else if (useAngle && !se.refFace.IsNull())
+      mk.AddDA(k * amount, angleRad, se.edge, se.refFace);
+    else
+      mk.Add(k * amount, se.edge);
+  };
   // Build the chamfer on a given shape.  A null return means no edges
   // matched (sentinel); a throw means a genuine computation failure.
   std::map<std::string, TopoDS_Shape> resultFaces;
@@ -475,19 +489,7 @@ Val ChamferShape(Js& js) {
     auto selected = SelectSubGeoEdges(s, spec, &rec.faces, &rec.edges);
     if (selected.empty()) return TopoDS_Shape();
     RequireAllPicked(selected, firstLength);
-    for (const auto& se : selected) {
-      if (twoDistances && se.refFace.IsNull())
-        throw std::runtime_error("no face to measure the first distance on");
-      if (twoDistances)
-        mk.Add(k * amount, k * amount2, se.edge, se.refFace);
-      else if (useAngle && !se.refFace.IsNull() && distances)
-        mk.Add(k * amount, k * amount * std::tan(angleRad), se.edge,
-               se.refFace);
-      else if (useAngle && !se.refFace.IsNull())
-        mk.AddDA(k * amount, angleRad, se.edge, se.refFace);
-      else
-        mk.Add(k * amount, se.edge);
-    }
+    for (const auto& se : selected) addTo(mk, se, distances, k);
     mk.Build(CancelRange());
     if (!mk.IsDone())
       throw std::runtime_error(
@@ -549,6 +551,24 @@ Val ChamferShape(Js& js) {
                       ? PropagateFaceNames(mk, mk.Shape(), rec.faces)
                       : std::map<std::string, TopoDS_Shape>{};
     return mk.Shape();
+  };
+  auto onBlock = [&] {
+    try {
+      const double other =
+          twoDistances ? amount2 : useAngle ? amount * std::tan(angleRad) : 0;
+      const TopoDS_Shape s = BevelOnBlock(
+          shape, SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges),
+          std::max(amount, other), "chamfer",
+          [&](const TopoDS_Shape& block, const std::vector<SelectedEdge>& es) {
+            BRepFilletAPI_MakeChamfer mk(block);
+            for (const auto& se : es) addTo(mk, se, false, 1);
+            mk.Build(CancelRange());
+            return mk.IsDone() ? mk.Shape() : TopoDS_Shape();
+          });
+      if (!s.IsNull())
+        return StoreNamedSolid(s, std::map<std::string, TopoDS_Shape>{});
+    } catch (const std::exception&) { /* the next way, or the refusal */ }
+    return 0;
   };
   auto toFaceEnd = [&] {
     // The other leg: the second distance, or what the angle makes it at a
@@ -614,6 +634,7 @@ Val ChamferShape(Js& js) {
     if (result.IsNull()) return js.makeNumber(0);
     return js.makeNumber(StoreNamedSolid(result, resultFaces));
   } catch (const InvalidBevel& e) {
+    if (const int block = onBlock()) return js.makeNumber(block);
     if (const int whole = toFaceEnd()) return js.makeNumber(whole);
     // The cause is known and already says what to do -- no wrapper.
     throw std::runtime_error(e.what());
@@ -635,6 +656,7 @@ Val ChamferShape(Js& js) {
     if (!through.IsNull())
       return js.makeNumber(
           StoreNamedSolid(through, std::map<std::string, TopoDS_Shape>{}));
+    if (const int block = onBlock()) return js.makeNumber(block);
     if (const int whole = toFaceEnd()) return js.makeNumber(whole);
     if (fusionAngle) {
       try {
@@ -716,6 +738,20 @@ Val FilletShape(Js& js) {
       return r;
     }), k);
   };
+  auto onBlock = [&] {
+    try {
+      const TopoDS_Shape s = BevelOnBlock(
+          shape, picked, radius, "fillet",
+          [&](const TopoDS_Shape& block, const std::vector<SelectedEdge>& es) {
+            BRepFilletAPI_MakeFillet mk(block, ChFi3d_Rational);
+            for (const auto& se : es) mk.Add(radius, se.edge);
+            mk.Build(CancelRange());
+            return mk.IsDone() ? mk.Shape() : TopoDS_Shape();
+          });
+      if (!s.IsNull()) return StoreShape(s);
+    } catch (const std::exception&) { /* the next way, or the refusal */ }
+    return 0;
+  };
   auto toFaceEnd = [&] {
     const TopoDS_Shape s =
         BevelToFaceEnd(shape, radius, "fillet", [&](double k) {
@@ -770,6 +806,7 @@ Val FilletShape(Js& js) {
     if (result.IsNull()) return js.makeNumber(0);
     return js.makeNumber(StoreShape(result));
   } catch (const InvalidBevel& e) {
+    if (const int block = onBlock()) return js.makeNumber(block);
     if (const int whole = toFaceEnd()) return js.makeNumber(whole);
     throw std::runtime_error(e.what());
   } catch (const std::exception& e) {
@@ -782,6 +819,7 @@ Val FilletShape(Js& js) {
       through = BevelThroughFace(shape, picked, radius, true);
     } catch (const std::exception&) { /* report the original refusal */ }
     if (!through.IsNull()) return js.makeNumber(StoreShape(through));
+    if (const int block = onBlock()) return js.makeNumber(block);
     if (const int whole = toFaceEnd()) return js.makeNumber(whole);
     TopoDS_Shape over;
     try {
