@@ -324,6 +324,43 @@ describe("a bevel that runs into something", () => {
     );
   });
 
+  // A flange 1.5 mm proud of a square chimney and 5 mm thick, its underside
+  // chamfered by the whole 1.5 mm at an angle that stops 0.4 um short of its
+  // top.  OCC takes corners 1 um apart for one, and the result came out 0.07%
+  // heavy; the next step on it, an offset, was refused.
+  it("chamfers a flange whose side it stops just short of the top of", () => {
+    const [out, neck, leg] = [3.16, 3.01, 0.15];
+    const down = 0.49996;
+    const body = occ.booleanOp(
+      [
+        occ.makeBox(-neck, -neck, 0, neck, neck, 0.8),
+        occ.makeBox(-out, -out, 0.8, out, out, 1.3),
+      ],
+      "union",
+    );
+    // Run the way that puts the distance on the underside.
+    const edges = rim(2 * out, 2 * out, 0.8).map((e) => ({
+      ax: e.ax - out,
+      ay: e.ay - out,
+      az: 0.8,
+      bx: e.bx - out,
+      by: e.by - out,
+      bz: 0.8,
+      dir: [e.ax - e.bx, e.ay - e.by, 0],
+    }));
+    const done = occ.chamferShape(
+      body,
+      pick(edges),
+      leg,
+      Math.atan(down / leg),
+    );
+    near(
+      volume(body) - volume(done),
+      leg * down * 4 * out - (4 * leg * leg * down) / 3,
+      "removed",
+    );
+  });
+
   // Two slots nearer each other than twice the chamfer: where the two
   // chamfers meet, each takes what the other leaves, the shared part once.
   it("chamfers two holes whose chamfers run into each other", () => {

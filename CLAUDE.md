@@ -1050,6 +1050,13 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
     standing, and of others it cut nothing or emptied the body, all without a
     word. One piece at a time, each has to take its own volume (less only
     where the side really is shorter), then once more with a fuzzy 1e-5.
+  - The bevelled block's tolerances are tightened first (`LimitTolerance`,
+    then `UpdateTolerances`, on a copy). OCC leaves a bevel's corners 1 um
+    loose, and a cut then takes a corner that near for the same point: a
+    chamfer stopping 0.4 um short of a side's far edge came back valid, 0.07%
+    heavy, its exact and meshed volumes 0.5 mm3 apart, and the next offset
+    was refused. A 0.2% check let it through; it is 0.02% now. Comparing
+    those two volumes is a good test of any built solid.
   - Each loop gets its own block. Two holes' chamfers running into each other
     on one block came back valid and wrong.
   - Refused where the bevel ENDS at anything but a square, plain corner: at a

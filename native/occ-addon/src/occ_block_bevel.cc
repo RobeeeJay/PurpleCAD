@@ -11,6 +11,7 @@
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <ShapeFix_Face.hxx>
+#include <ShapeFix_ShapeTolerance.hxx>
 
 namespace occ {
 
@@ -256,8 +257,20 @@ TopoDS_Shape RimPiece(
     }
     onBlock.push_back({e, ref});
   }
-  const TopoDS_Shape bevelled = bevel(block.Shape(), onBlock);
-  if (bevelled.IsNull() || !BRepCheck_Analyzer(bevelled).IsValid()) return {};
+  TopoDS_Shape bevelled = bevel(block.Shape(), onBlock);
+  if (bevelled.IsNull()) return {};
+  // OCC leaves a bevel's corners up to 1 um loose whatever their real gaps.
+  // A cut then takes a hole's corner that near for the same point, and the
+  // chamfer of a filter chimney ended up with faces its exact and meshed
+  // volumes differed on, which a later offset refused.
+  // Where they can't be tightened the block is used as it came.
+  const TopoDS_Shape tight = BRepBuilderAPI_Copy(bevelled).Shape();
+  ShapeFix_ShapeTolerance().LimitTolerance(tight, 0, 1e-7);
+  BRepLib::UpdateTolerances(tight);
+  if (BRepCheck_Analyzer(tight).IsValid())
+    bevelled = tight;
+  else if (!BRepCheck_Analyzer(bevelled).IsValid())
+    return {};
   BRepPrimAPI_MakePrism under(rim.face, gp_Vec(up) * (-2 * size));
   if (!under.IsDone()) return {};
   BRepAlgoAPI_Cut piece(under.Shape(), bevelled, CancelRange());
@@ -293,7 +306,8 @@ TopoDS_Shape BevelOnBlock(
       if (corners.Contains(own(i))) return {};
     for (int i = 1; i <= own.Extent(); i++) corners.Add(own(i));
   }
-  // One piece at a time, and each checked: asked for a medal's four at once,
+  // One piece at a time, and each checked to 0.02% (a body from Fusion can be
+  // loose enough to be 0.011% out): asked for a medal's four at once,
   // OCC left one of them standing, and of a light box's splines it cut
   // nothing, both without a word.
   TopoDS_Shape raw = body;
@@ -325,8 +339,8 @@ TopoDS_Shape BevelOnBlock(
       if (!cut.IsDone() || cut.Shape().IsNull()) continue;
       const double left = AdaptiveVolume(cut.Shape(), 1e-9);
       const double taken = volume - left;
-      if (taken > all * 1.002 + slack ||
-          taken < all * (inAir ? 0.25 : 0.998) - slack)
+      if (taken > all * 1.0002 + slack ||
+          taken < all * (inAir ? 0.25 : 0.9998) - slack)
         continue;
       next = cut.Shape();
       volume = left;
