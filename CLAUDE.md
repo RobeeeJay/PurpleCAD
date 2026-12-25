@@ -1067,13 +1067,11 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
     sampled to 7/8 of it, a base 0.94 of the way down was cut into.
   - Rims of two faces that meet at a corner are refused: neither block has
     that corner. That and leaning walls are most of what is still refused.
-- **Where that can't be done either, the bevel is built 1e-4
+- **Where that can't be done either, nor chain by chain (below), the bevel is
+  built 1e-4
   smaller and finished off** (`BevelToFaceEnd`, occ_face_end.cc): a chain of
   edges with only one narrow face beside it, say. The near-size bevel leaves
-  strips of the faces it should have taken. First each chain of edges is
-  bevelled on its own at full size, and kept if its volume agrees with the
-  near-size one: two rounds of half a wall's thickness, meeting along its
-  top, come out exact that way. Otherwise the strips are closed by
+  strips of the faces it should have taken. The strips are closed by
   `BRepAlgoAPI_Defeaturing`, and the bevel is 1e-4 of its size out. A strip
   must never be left in: a later step trips over a face 0.1 um wide. Two
   limits, both measured on the Fusion designs. Closing is tried only between
@@ -1081,6 +1079,31 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   box and 75 s on a surfboard, both refused in under 2 s before. And only
   1e-4 is tried: 1e-3 built two more, but 0.2% light, which would put their
   faces out of reach of a later step's pick (`onFace`, 1 um).
+- **Picks OCC won't bevel together are bevelled chain by chain**, a chain
+  being picks that touch end to end: first in turn, each on the result of the
+  last (`BevelInTurn`, occ_face_end.cc, before `BevelToFaceEnd`), which makes
+  two rounds of half a wall's thickness exactly; then, as the last resort,
+  each on the body as it was, and what each takes cut from it (`BevelApart`,
+  occ_block_bevel.cc), where the first bevel changes an edge the next needs.
+  - Two ROUNDS nearer than two radii on one face are refused (`RunTogether`).
+    A Pi case rounds both edges of a 2 mm tab by 1.03 mm: Fusion's STEP has
+    ONE lopsided cylinder there and a tab 0.3 mm shorter. Two rounds come out
+    valid, and 0.06% of the body off, under the import's 0.1% check. No
+    volume check can find it either (the overlap is 0.0001 mm3): it is the
+    distance between the edges that says it. Two CHAMFERS that near are
+    right: a union of cuts, as Fusion makes them.
+  - A cut can say it is done with a corner held by a 0.11 mm vertex tolerance
+    (an air filter's); anything looser than 10 um, or than twice what the
+    body came with, is refused.
+  - Fusion's own volume can be the loose one: a cooling duct's chamfer read 3%
+    light against it, and the STEP's faces work out to ours to 1e-5.
+  - Measure what a cut took by `VolumeLost`, not by two whole volumes: only
+    the faces that changed count, and a spline body took 24 s to measure.
+  - Mind the time a refusal takes. A stand with 170 picked splines was refused
+    in 3 s, and with these ways in it hadn't finished after four minutes, in
+    the solid classifier, then in the booleans. Walls whose outline shows them
+    plain aren't asked about now (`PlainByOutline`), and over 100 picks
+    `BevelApart` isn't tried.
 - **A round WIDER than the face beside its edge is tall runs over that face
   and is cut off by the face beyond.** Fusion does that (a tape dispenser
   rounds 0.375 mm reliefs by 0.4 mm; its STEP has the torus running past the

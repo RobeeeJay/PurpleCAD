@@ -62,12 +62,8 @@ TopoDS_Edge SameEdgeIn(const TopoDS_Shape& s, const TopoDS_Edge& edge) {
 
 }  // namespace
 
-// Two rounds of half a wall's thickness meet along the middle of its top.
-// Together they leave nothing of it, and OCC refuses; one after the other,
-// the second takes a face of just its own radius, which BevelThroughFace does.
-TopoDS_Shape BevelOneByOne(const TopoDS_Shape& shape,
-                           const std::vector<SelectedEdge>& picked, double d,
-                           bool round) {
+std::vector<std::vector<SelectedEdge>> ChainsOf(
+    const std::vector<SelectedEdge>& picked) {
   std::vector<std::vector<SelectedEdge>> chains;
   for (const auto& se : picked) {
     std::vector<SelectedEdge> chain{se};
@@ -89,45 +85,69 @@ TopoDS_Shape BevelOneByOne(const TopoDS_Shape& shape,
     apart.push_back(chain);
     chains = apart;
   }
-  if (chains.size() < 2) return TopoDS_Shape();
+  return chains;
+}
+
+// The pick on a body that has changed elsewhere; a null edge when it's gone.
+static SelectedEdge SamePickIn(const TopoDS_Shape& body,
+                               const SelectedEdge& pick) {
+  SelectedEdge out{SameEdgeIn(body, pick.edge), TopoDS_Face()};
+  if (out.edge.IsNull() || pick.refFace.IsNull()) return out;
+  auto normal = [](const TopoDS_Face& f, const TopoDS_Edge& e) {
+    double u0, u1;
+    const Handle(Geom2d_Curve) on = BRep_Tool::CurveOnSurface(e, f, u0, u1);
+    gp_Vec n;
+    if (on.IsNull()) return n;
+    const gp_Pnt2d at = on->Value(0.5 * (u0 + u1));
+    gp_Pnt p;
+    gp_Vec du, dv;
+    BRepAdaptor_Surface(f).D1(at.X(), at.Y(), p, du, dv);
+    n = du.Crossed(dv);
+    if (n.Magnitude() > 1e-14) n.Normalize();
+    if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
+    return n;
+  };
+  const gp_Vec want = normal(pick.refFace, pick.edge);
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  for (const TopoDS_Shape& f : edgeFaces.FindFromKey(out.edge))
+    if (normal(TopoDS::Face(f), out.edge).Dot(want) > 1 - 1e-6)
+      out.refFace = TopoDS::Face(f);
+  if (out.refFace.IsNull()) out.edge.Nullify();
+  return out;
+}
+
+// Two rounds of half a wall's thickness meet along the middle of its top.
+// Together they leave nothing of it, and OCC refuses; one after the other,
+// the second takes a face of just its own radius, which BevelThroughFace does.
+TopoDS_Shape BevelInTurn(const TopoDS_Shape& shape,
+                         const std::vector<SelectedEdge>& picked, double size,
+                         const std::vector<BevelWay>& ways) {
+  const std::vector<std::vector<SelectedEdge>> chains = ChainsOf(picked);
+  if (chains.size() < 2) return {};
   TopoDS_Shape body = shape;
+  std::vector<SelectedEdge> done;
   for (const auto& chain : chains) {
+    if (RunTogether(shape, chain, done, size)) return {};
     std::vector<SelectedEdge> here;
     for (const auto& se : chain) {
-      const TopoDS_Edge e = SameEdgeIn(body, se.edge);
-      if (e.IsNull()) return TopoDS_Shape();
-      here.push_back({e, TopoDS_Face()});
+      here.push_back(SamePickIn(body, se));
+      if (here.back().edge.IsNull()) return {};
     }
-    TopoDS_Shape next;
-    try {
-      next = BevelThroughFace(body, here, d, round);
-    } catch (const std::exception&) { /* the plain bevel, then */ }
-    if (next.IsNull() && round) {
-      BRepFilletAPI_MakeFillet mk(body, ChFi3d_Rational);
-      for (const auto& se : here) mk.Add(d, se.edge);
-      mk.Build(CancelRange());
-      if (mk.IsDone()) next = mk.Shape();
-    } else if (next.IsNull()) {
-      BRepFilletAPI_MakeChamfer mk(body);
-      for (const auto& se : here) mk.Add(d, se.edge);
-      mk.Build(CancelRange());
-      if (mk.IsDone()) next = mk.Shape();
-    }
-    if (next.IsNull()) return next;
+    const TopoDS_Shape next = FirstBevel(ways, body, here);
+    if (next.IsNull()) return {};
     body = next;
+    done.insert(done.end(), chain.begin(), chain.end());
   }
   return body;
 }
 
 // One ten-thousandth smaller, the bevel leaves strips that wide of the faces
-// it should have taken.  Its size then checks the bevel made chain by chain at
-// its full size; failing that, the strips are closed up by running the faces
-// beside each on until they meet, and the bevel is a ten-thousandth of its
-// size out.
+// it should have taken.  They are closed up by running the faces beside each
+// on until they meet, and the bevel is a ten-thousandth of its size out.
 TopoDS_Shape BevelToFaceEnd(const TopoDS_Shape& shape, double size,
                             const char* what,
-                            const std::function<TopoDS_Shape(double)>& build,
-                            const std::function<TopoDS_Shape()>& oneByOne) {
+                            const std::function<TopoDS_Shape(double)>& build) {
   const double less = 1e-4;
   const double width = 4 * less * size;
   // The body's own strips couldn't be told from the bevel's.
@@ -145,10 +165,6 @@ TopoDS_Shape BevelToFaceEnd(const TopoDS_Shape& shape, double size,
              std::abs(AdaptiveVolume(s, 1e-9) - v) <
                  4 * less * bevel + 1e-8 * std::abs(v);
     };
-    try {
-      const TopoDS_Shape exact = oneByOne();
-      if (agrees(exact)) return RequireValidBevel(exact, what, shape);
-    } catch (const std::exception&) { /* close the strips instead */ }
     if (!ClosesQuickly(near, strips)) return TopoDS_Shape();
     BRepAlgoAPI_Defeaturing close;
     close.SetShape(near);

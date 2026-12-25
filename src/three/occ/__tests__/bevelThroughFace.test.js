@@ -294,6 +294,30 @@ describe("a bevel with one face beside it just as wide", () => {
     const out = occ.filletShape(body, pick(edges), d);
     near(volume(body) - volume(out), 2 * roundPiece, "removed");
   });
+
+  // A top 1 wide, 0.5 of it taken from each side and 0.3 off each wall.
+  it("chamfers a wall's top away from both sides, at two distances", () => {
+    const wall = occ.makeBox(0, 0, 0, length, 1, 2);
+    const both = [
+      { ax: 0, ay: 0, az: 2, bx: length, by: 0, bz: 2, dir: [1, 0, 0] },
+      { ax: length, ay: 1, az: 2, bx: 0, by: 1, bz: 2, dir: [-1, 0, 0] },
+    ];
+    const out = occ.chamferShape(wall, pick(both), d, null, false, 0.3);
+    near(volume(wall) - volume(out), 2 * ((d * 0.3) / 2) * length, "removed");
+  });
+
+  // Rounds that overlap aren't two rounds: Fusion makes one lopsided one, and
+  // the same solid can't be told from its volume.
+  it("refuses to round both edges of a wall thinner than two radii", () => {
+    const wall = occ.makeBox(0, 0, 0, length, 1, 2);
+    const both = [
+      { ax: 0, ay: 0, az: 2, bx: length, by: 0, bz: 2 },
+      { ax: 0, ay: 1, az: 2, bx: length, by: 1, bz: 2 },
+    ];
+    expect(() => occ.filletShape(wall, pick(both), 0.515)).toThrow(
+      /Fillet failed/,
+    );
+  });
 });
 
 // The plain bevel, cut from what lies under the face.

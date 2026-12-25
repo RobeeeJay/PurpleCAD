@@ -7,9 +7,11 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BndLib_Add3dCurve.hxx>
+#include <Bnd_Box.hxx>
 #include <ElSLib.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
-#include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <ShapeFix_Face.hxx>
 #include <ShapeFix_ShapeTolerance.hxx>
 
@@ -26,7 +28,7 @@ bool IsFlat(const TopoDS_Face& f) {
   return BRepAdaptor_Surface(f).GetType() == GeomAbs_Plane;
 }
 
-// Picked edges round one loop of a flat face.
+// Picked edges in one run along a loop of a flat face.
 struct Rim {
   TopoDS_Face face;
   TopoDS_Wire loop;
@@ -34,8 +36,8 @@ struct Rim {
 };
 
 // The picked edges sorted by the flat face they run round, the face with the
-// most of them first (the larger of two, which has room for the bevel), and by
-// its loops.  Empty when an edge has no such face.
+// most of them first (the larger of two, which has room for the bevel), by its
+// loops, and by the runs of edges round each.  Empty when an edge has no such face.
 std::vector<Rim> RimsOf(
     const std::vector<SelectedEdge>& picked,
     const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces) {
@@ -75,13 +77,14 @@ std::vector<Rim> RimsOf(
     // Two loops' bevels can run into each other -- the hexagons cut in a Pi
     // case's lid are nearer than twice the distance -- and on one block OCC
     // built that wrong, 2% light, and called it valid.  Cut one after the
-    // other they are right.
+    // other they are right.  So can the two sides of one tab.
     for (TopExp_Explorer w(best.face, TopAbs_WIRE); w.More(); w.Next()) {
       Rim loop{best.face, TopoDS::Wire(w.Current()), {}};
       for (TopExp_Explorer e(w.Current(), TopAbs_EDGE); e.More(); e.Next())
         for (const auto& se : best.edges)
           if (se.edge.IsSame(e.Current())) loop.edges.push_back(se);
-      if (!loop.edges.empty()) rims.push_back(loop);
+      for (const auto& chain : ChainsOf(loop.edges))
+        rims.push_back({loop.face, loop.loop, chain});
     }
   }
   return rims;
@@ -109,6 +112,75 @@ double AngleAt(const TopoDS_Edge& a, const TopoDS_Edge& b,
 
 enum class Wall { kOther, kShort, kPlain };
 
+// Whether the outline of an upright wall shows it plain down to `depth`: apart
+// from the rim's edge it is upright edges from the rim's ends, at least that
+// long, and edges deeper than that.  Whatever stood in front of the wall, or
+// ended it sooner, would leave another edge on it.  Asking the solid instead
+// took a stand with 170 spline-sided walls minutes.
+bool PlainByOutline(const TopoDS_Edge& edge, const TopoDS_Face& wall,
+                    const gp_Dir& up, double depth) {
+  TopTools_IndexedMapOfShape ends;
+  TopExp::MapShapes(edge, TopAbs_VERTEX, ends);
+  if (ends.Extent() != 2) return false;
+  const gp_Pnt top = BRep_Tool::Pnt(TopoDS::Vertex(ends(1)));
+  auto below = [&](const gp_Pnt& p) { return -gp_Vec(top, p).Dot(gp_Vec(up)); };
+  for (TopExp_Explorer ex(wall, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge e = TopoDS::Edge(ex.Current());
+    if (e.IsSame(edge)) continue;
+    if (BRep_Tool::Degenerated(e)) return false;
+    const BRepAdaptor_Curve c(e);
+    TopoDS_Vertex v0, v1;
+    TopExp::Vertices(e, v0, v1);
+    if (v0.IsNull() || v1.IsNull()) return false;
+    const double h0 = below(BRep_Tool::Pnt(v0)), h1 = below(BRep_Tool::Pnt(v1));
+    if (c.GetType() == GeomAbs_Line && std::min(h0, h1) >= depth) continue;
+    if (c.GetType() == GeomAbs_Line &&
+        c.Line().Direction().IsParallel(up, 1e-6) &&
+        (ends.Contains(v0) || ends.Contains(v1)) && std::max(h0, h1) >= depth)
+      continue;
+    // A curve is judged by the box round it.
+    Bnd_Box box;
+    BndLib_Add3dCurve::Add(c, 0, box);
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    for (int k = 0; k < 8; k++)
+      if (below(gp_Pnt(k & 1 ? x1 : x0, k & 2 ? y1 : y0, k & 4 ? z1 : z0)) <
+          depth)
+        return false;
+  }
+  return true;
+}
+
+// The outward normal of `wall` at `u` along its edge; no length where it has
+// none.
+gp_Vec NormalAt(const TopoDS_Edge& edge, const TopoDS_Face& wall, double u) {
+  double u0, u1;
+  const Handle(Geom2d_Curve) on = BRep_Tool::CurveOnSurface(edge, wall, u0, u1);
+  gp_Vec n(0, 0, 0);
+  if (on.IsNull()) return n;
+  const gp_Pnt2d at = on->Value(u);
+  gp_Pnt p;
+  gp_Vec du, dv;
+  BRep_Tool::Surface(wall)->D1(at.X(), at.Y(), p, du, dv);
+  n = du.Crossed(dv);
+  if (n.Magnitude() < 1e-14) return gp_Vec(0, 0, 0);
+  n.Normalize();
+  if (wall.Orientation() == TopAbs_REVERSED) n.Reverse();
+  return n;
+}
+
+// Whether `wall` is square to the rim's face all along `edge`.
+bool IsUpright(const TopoDS_Edge& edge, const TopoDS_Face& wall,
+               const gp_Dir& up) {
+  const BRepAdaptor_Curve c(edge);
+  const double u0 = c.FirstParameter(), u1 = c.LastParameter();
+  for (int i = 1; i < 8; i++) {
+    const gp_Vec n = NormalAt(edge, wall, u0 + (u1 - u0) * i / 8.0);
+    if (n.Magnitude() < 0.5 || std::abs(n.Dot(gp_Vec(up))) > 1e-6) return false;
+  }
+  return true;
+}
+
 // The wall below `edge`: plain when it is square to the rim's face down to
 // `depth` with nothing in front of it, short when it stops before that.  A
 // wall that leans isn't the block's, and one with a base coming out of it
@@ -128,23 +200,13 @@ Wall WallBelow(const TopoDS_Edge& edge, const TopoDS_Face& wall,
     else
       u0 = u1 - part;
   }
-  const Handle(Geom_Surface) s = BRep_Tool::Surface(wall);
   bool reaches = true;
   for (int i = 1; i < 8; i++) {
-    const gp_Pnt p =
-        c.Value(u0 + (u1 - u0) * i / 8.0);
-    GeomAPI_ProjectPointOnSurf onto(p, s);
-    if (onto.NbPoints() == 0) return Wall::kOther;
-    double u, v;
-    onto.LowerDistanceParameters(u, v);
-    gp_Pnt q;
-    gp_Vec du, dv;
-    s->D1(u, v, q, du, dv);
-    gp_Vec n = du.Crossed(dv);
-    if (n.Magnitude() < 1e-14) return Wall::kOther;
-    n.Normalize();
-    if (wall.Orientation() == TopAbs_REVERSED) n.Reverse();
-    if (std::abs(n.Dot(gp_Vec(up))) > 1e-6) return Wall::kOther;
+    const double u = u0 + (u1 - u0) * i / 8.0;
+    const gp_Pnt p = c.Value(u);
+    const gp_Vec n = NormalAt(edge, wall, u);
+    if (n.Magnitude() < 0.5 || std::abs(n.Dot(gp_Vec(up))) > 1e-6)
+      return Wall::kOther;
     for (int k = 1; k < (from.IsNull() ? 9 : 2); k++) {
       const gp_Pnt at =
           p.Translated(n * (1e-3 * depth) - gp_Vec(up) * (depth * std::min(k / 8.0, 0.999)));
@@ -169,13 +231,21 @@ TopoDS_Shape RimPiece(
   const gp_Dir up = OutwardOf(rim.face);
   TopTools_IndexedMapOfShape picked, ends;
   BRepClass3d_SolidClassifier in(body);
+  // All of these first: telling what is in front of a wall is slow, and a
+  // stand whose spline walls lean spent minutes on it before one was found.
+  for (const auto& se : rim.edges)
+    for (const TopoDS_Shape& f : edgeFaces.FindFromKey(se.edge))
+      if (!f.IsSame(rim.face) && !IsUpright(se.edge, TopoDS::Face(f), up))
+        return {};
   for (const auto& se : rim.edges) {
     picked.Add(se.edge);
     for (TopExp_Explorer v(se.edge, TopAbs_VERTEX); v.More(); v.Next())
       ends.Add(v.Current());
     for (const TopoDS_Shape& f : edgeFaces.FindFromKey(se.edge))
       if (!f.IsSame(rim.face)) {
-        const Wall wall = WallBelow(se.edge, TopoDS::Face(f), up, size, in);
+        const TopoDS_Face side = TopoDS::Face(f);
+        if (PlainByOutline(se.edge, side, up, size)) continue;
+        const Wall wall = WallBelow(se.edge, side, up, size, in);
         if (wall == Wall::kOther) return {};
         inAir = inAir || wall == Wall::kShort;
       }
@@ -275,9 +345,80 @@ TopoDS_Shape RimPiece(
   if (!under.IsDone()) return {};
   BRepAlgoAPI_Cut piece(under.Shape(), bevelled, CancelRange());
   if (!piece.IsDone() || piece.Shape().IsNull() ||
-      !(AdaptiveVolume(piece.Shape(), 1e-9) > 0))
+      !(AdaptiveVolume(piece.Shape(), 1e-6) > 0))
     return {};
   return piece.Shape();
+}
+
+// What a bevel takes off along one run of edges.
+struct Piece {
+  TopoDS_Shape shape;
+  bool inAir = false;  // some of it lies beyond a side shorter than the bevel
+  std::vector<SelectedEdge> edges;
+};
+
+double Loosest(const TopoDS_Shape& s) {
+  double loose = 0;
+  for (TopExp_Explorer v(s, TopAbs_VERTEX); v.More(); v.Next())
+    loose =
+        std::max(loose, BRep_Tool::Tolerance(TopoDS::Vertex(v.Current())));
+  return loose;
+}
+
+bool IsRound(const char* what) { return std::string(what) == "fillet"; }
+
+// The body less the pieces.  One at a time, and each checked: asked for a
+// medal's four at once, OCC left one of them standing, and of a light box's
+// splines it cut nothing, both without a word.
+TopoDS_Shape CutAway(const TopoDS_Shape& body, const std::vector<Piece>& pieces,
+                     double size, const char* what) {
+  const double whole = AdaptiveVolume(body, 1e-3);
+  TopoDS_Shape raw = body;
+  const bool round = IsRound(what);
+  std::vector<Piece> gone;
+  for (const Piece& p : pieces) {
+    TopoDS_Shape piece = p.shape;
+    // What two share, the first took: at a corner where they cross, or along
+    // the middle where two holes' chamfers meet.  Rounds that meet along the
+    // middle aren't two rounds (RunTogether).
+    for (const Piece& g : gone) {
+      if (round && RunTogether(body, p.edges, g.edges, size)) return {};
+      BRepAlgoAPI_Cut rest(piece, g.shape, CancelRange());
+      if (!rest.IsDone() || rest.Shape().IsNull()) return {};
+      piece = rest.Shape();
+    }
+    gone.push_back(p);
+    const double all = AdaptiveVolume(piece, 1e-6);
+    const double slack = BevelSlack(body, whole, all, size * LengthOf(p.edges));
+    TopoDS_Shape next;
+    for (const double fuzzy : {0.0, 1e-5}) {
+      TopTools_ListOfShape args, tools;
+      args.Append(raw);
+      tools.Append(piece);
+      BRepAlgoAPI_Cut cut;
+      cut.SetArguments(args);
+      cut.SetTools(tools);
+      cut.SetFuzzyValue(fuzzy);
+      cut.Build(CancelRange());
+      if (!cut.IsDone() || cut.Shape().IsNull()) continue;
+      const double taken = VolumeLost(raw, cut.Shape(), 1e-6);
+      if (taken > all + slack || taken < (p.inAir ? 0.25 * all : all) - slack)
+        continue;
+      next = cut.Shape();
+      break;
+    }
+    if (next.IsNull()) return {};
+    raw = next;
+  }
+  // A corner held together by a tolerance of over 10 um hides a gap: an air
+  // filter's came out 0.11 mm wide, on a body that passed every other check.
+  if (Loosest(raw) > std::max(1e-3, 2 * Loosest(body))) return {};
+  try {
+    return RequireValidBevel(
+        UnifyWithinATurn(BRepBuilderAPI_Copy(raw).Shape()).shape, what, body);
+  } catch (const InvalidBevel&) {
+    return RequireValidBevel(raw, what, body);
+  }
 }
 
 }  // namespace
@@ -306,55 +447,99 @@ TopoDS_Shape BevelOnBlock(
       if (corners.Contains(own(i))) return {};
     for (int i = 1; i <= own.Extent(); i++) corners.Add(own(i));
   }
-  // One piece at a time, and each checked to 0.02% (a body from Fusion can be
-  // loose enough to be 0.011% out): asked for a medal's four at once,
-  // OCC left one of them standing, and of a light box's splines it cut
-  // nothing, both without a word.
-  TopoDS_Shape raw = body;
-  double volume = AdaptiveVolume(body, 1e-9);
-  const double slack = 1e-8 * volume;
-  TopTools_ListOfShape cutAway;
+  std::vector<Piece> pieces;
   for (const auto& rim : rims) {
-    bool inAir;
-    TopoDS_Shape piece =
-        RimPiece(body, rim, size, edgeFaces, bevel, inAir);
-    if (piece.IsNull()) return {};
-    for (const TopoDS_Shape& gone : cutAway) {
-      BRepAlgoAPI_Cut rest(piece, gone, CancelRange());
-      if (!rest.IsDone() || rest.Shape().IsNull()) return {};
-      piece = rest.Shape();
-    }
-    const double all = AdaptiveVolume(piece, 1e-9);
-    cutAway.Append(piece);
-    TopoDS_Shape next;
-    for (const double fuzzy : {0.0, 1e-5}) {
-      TopTools_ListOfShape args, tools;
-      args.Append(raw);
-      tools.Append(piece);
-      BRepAlgoAPI_Cut cut;
-      cut.SetArguments(args);
-      cut.SetTools(tools);
-      cut.SetFuzzyValue(fuzzy);
-      cut.Build(CancelRange());
-      if (!cut.IsDone() || cut.Shape().IsNull()) continue;
-      const double left = AdaptiveVolume(cut.Shape(), 1e-9);
-      const double taken = volume - left;
-      if (taken > all * 1.0002 + slack ||
-          taken < all * (inAir ? 0.25 : 0.9998) - slack)
-        continue;
-      next = cut.Shape();
-      volume = left;
-      break;
-    }
-    if (next.IsNull()) return {};
-    raw = next;
+    Piece piece;
+    piece.shape = RimPiece(body, rim, size, edgeFaces, bevel, piece.inAir);
+    if (piece.shape.IsNull()) return {};
+    piece.edges = rim.edges;
+    pieces.push_back(piece);
   }
-  try {
-    return RequireValidBevel(
-        UnifyWithinATurn(BRepBuilderAPI_Copy(raw).Shape()).shape, what, body);
-  } catch (const InvalidBevel&) {
-    return RequireValidBevel(raw, what, body);
+  return CutAway(body, pieces, size, what);
+}
+
+TopoDS_Shape FirstBevel(const std::vector<BevelWay>& ways,
+                        const TopoDS_Shape& body,
+                        const std::vector<SelectedEdge>& edges) {
+  for (const auto& way : ways) {
+    try {
+      const TopoDS_Shape s = way(body, edges);
+      if (!s.IsNull()) return s;
+    } catch (const std::exception&) { /* the next way */ }
   }
+  return {};
+}
+
+double LengthOf(const std::vector<SelectedEdge>& edges) {
+  double length = 0;
+  for (const auto& se : edges) {
+    GProp_GProps g;
+    BRepGProp::LinearProperties(se.edge, g);
+    length += g.Mass();
+  }
+  return length;
+}
+
+bool RunTogether(const TopoDS_Shape& body, const std::vector<SelectedEdge>& a,
+                 const std::vector<SelectedEdge>& b, double size) {
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  auto oneFace = [&](const TopoDS_Edge& e, const TopoDS_Edge& f) {
+    for (const TopoDS_Shape& s : edgeFaces.FindFromKey(e))
+      for (const TopoDS_Shape& t : edgeFaces.FindFromKey(f))
+        if (s.IsSame(t)) return true;
+    return false;
+  };
+  for (const auto& se : a)
+    for (const auto& other : b) {
+      if (!oneFace(se.edge, other.edge)) continue;
+      const BRepAdaptor_Curve c(se.edge);
+      for (const double t : {0.25, 0.5, 0.75}) {
+        BRepExtrema_DistShapeShape gap(
+            BRepBuilderAPI_MakeVertex(c.Value(c.FirstParameter() * (1 - t) +
+                                              c.LastParameter() * t))
+                .Vertex(),
+            other.edge);
+        // Exactly two apart they only touch.
+        if (gap.IsDone() && gap.Value() < 2 * size * (1 - 1e-6)) return true;
+      }
+    }
+  return false;
+}
+
+double BevelSlack(const TopoDS_Shape& body, double whole, double piece,
+                  double area) {
+  return 2e-4 * piece + 2e-7 * whole +
+         std::min(Loosest(body) * area, 2e-3 * piece);
+}
+
+TopoDS_Shape BevelApart(const TopoDS_Shape& body,
+                        const std::vector<SelectedEdge>& picked, double size,
+                        const char* what, const std::vector<BevelWay>& ways) {
+  const std::vector<std::vector<SelectedEdge>> chains = ChainsOf(picked);
+  // A stand's 170 picked splines hadn't been cut after over four minutes.
+  if (chains.size() < 2 || picked.size() > 100) return {};
+  for (size_t i = 1; IsRound(what) && i < chains.size(); i++)
+    for (size_t j = 0; j < i; j++)
+      if (RunTogether(body, chains[i], chains[j], size)) return {};
+  const double whole = AdaptiveVolume(body, 1e-3);
+  std::vector<Piece> pieces;
+  for (const auto& chain : chains) {
+    const TopoDS_Shape one = FirstBevel(ways, body, chain);
+    if (one.IsNull()) return {};
+    BRepAlgoAPI_Cut off(body, one, CancelRange());
+    if (!off.IsDone() || off.Shape().IsNull()) return {};
+    Piece piece;
+    piece.shape = off.Shape();
+    piece.edges = chain;
+    // A bevel that fills a corner in has taken nothing off.
+    const double all = AdaptiveVolume(piece.shape, 1e-6);
+    if (!(all > 0) || std::abs(VolumeLost(body, one, 1e-6) - all) >
+                          BevelSlack(body, whole, all, size * LengthOf(chain)))
+      return {};
+    pieces.push_back(piece);
+  }
+  return CutAway(body, pieces, size, what);
 }
 
 }  // namespace occ

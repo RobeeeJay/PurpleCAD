@@ -315,15 +315,8 @@ Val ShapeCount(Js& js) {
 // refined for minutes, as a textured lamp shade's was, deaf to a cancel.
 // Sharing the error over the whole body instead was tried, and moved other
 // bodies' volumes by up to 3e-4, so the numbers are OCC's own.
-double AdaptiveVolume(const TopoDS_Shape& shape, double eps) {
-  // Measured from the middle of the vertices, as BRepGProp does.
-  gp_XYZ sum(0, 0, 0);
-  int vertices = 0;
-  for (TopExp_Explorer ex(shape, TopAbs_VERTEX); ex.More(); ex.Next()) {
-    sum += BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())).XYZ();
-    vertices++;
-  }
-  const gp_Pnt from(vertices ? sum / vertices : sum);
+static double FacesVolume(const TopoDS_Shape& shape, const gp_Pnt& from,
+                          double eps, const TopTools_MapOfShape& without) {
   BRepGProp_Vinert measure;
   measure.SetLocation(from);
   BRepGProp_Face on;
@@ -335,12 +328,40 @@ double AdaptiveVolume(const TopoDS_Shape& shape, double eps) {
     if (face.Orientation() != TopAbs_FORWARD &&
         face.Orientation() != TopAbs_REVERSED)
       continue;
+    if (without.Contains(face)) continue;
     on.Load(face);
     if (face.NbChildren() > 0) within.Init(face);
     measure.Perform(on, within, eps);
     volume += measure.Mass();
   }
   return volume;
+}
+
+// Measured from the middle of the vertices, as BRepGProp does.
+static gp_Pnt MiddleOfVertices(const TopoDS_Shape& shape) {
+  gp_XYZ sum(0, 0, 0);
+  int vertices = 0;
+  for (TopExp_Explorer ex(shape, TopAbs_VERTEX); ex.More(); ex.Next()) {
+    sum += BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())).XYZ();
+    vertices++;
+  }
+  return gp_Pnt(vertices ? sum / vertices : sum);
+}
+
+double AdaptiveVolume(const TopoDS_Shape& shape, double eps) {
+  return FacesVolume(shape, MiddleOfVertices(shape), eps, {});
+}
+
+double VolumeLost(const TopoDS_Shape& before, const TopoDS_Shape& after,
+                  double eps) {
+  const gp_Pnt from = MiddleOfVertices(before);
+  auto changed = [&](const TopoDS_Shape& s, const TopoDS_Shape& other) {
+    TopTools_MapOfShape kept;
+    for (TopExp_Explorer f(other, TopAbs_FACE); f.More(); f.Next())
+      kept.Add(f.Current());
+    return FacesVolume(s, from, eps, kept);
+  };
+  return changed(before, after) - changed(after, before);
 }
 
 // shapeVolume(id) → the signed volume of a stored shape.  An op checks a

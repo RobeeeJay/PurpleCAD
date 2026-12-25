@@ -552,29 +552,55 @@ Val ChamferShape(Js& js) {
                       : std::map<std::string, TopoDS_Shape>{};
     return mk.Shape();
   };
+  // The other leg: the second distance, or what the angle makes it at a
+  // square corner.
+  const double other =
+      twoDistances ? amount2 : useAngle ? amount * std::tan(angleRad) : 0;
+  auto plain = [&](const TopoDS_Shape& s,
+                   const std::vector<SelectedEdge>& edges) {
+    BRepFilletAPI_MakeChamfer mk(s);
+    for (const auto& se : edges) addTo(mk, se, false, 1);
+    mk.Build(CancelRange());
+    return mk.IsDone() ? mk.Shape() : TopoDS_Shape();
+  };
+  // The ways of making it, for picks that hang together: MakeChamfer's own,
+  // then those past its refusal.
+  const std::vector<BevelWay> ways = {
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        const TopoDS_Shape made = plain(s, es);
+        return made.IsNull() ? made : RequireValidBevel(made, "chamfer", s);
+      },
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        return BevelThroughFace(s, es, amount, false, useAngle ? angleRad : 0,
+                                amount2);
+      },
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        return BevelOnBlock(s, es, std::max(amount, other), "chamfer", plain);
+      }};
+  auto unnamed = [&](const TopoDS_Shape& s) {
+    return s.IsNull()
+               ? 0
+               : StoreNamedSolid(s, std::map<std::string, TopoDS_Shape>{});
+  };
   auto onBlock = [&] {
-    try {
-      const double other =
-          twoDistances ? amount2 : useAngle ? amount * std::tan(angleRad) : 0;
-      const TopoDS_Shape s = BevelOnBlock(
-          shape, SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges),
-          std::max(amount, other), "chamfer",
-          [&](const TopoDS_Shape& block, const std::vector<SelectedEdge>& es) {
-            BRepFilletAPI_MakeChamfer mk(block);
-            for (const auto& se : es) addTo(mk, se, false, 1);
-            mk.Build(CancelRange());
-            return mk.IsDone() ? mk.Shape() : TopoDS_Shape();
-          });
-      if (!s.IsNull())
-        return StoreNamedSolid(s, std::map<std::string, TopoDS_Shape>{});
-    } catch (const std::exception&) { /* the next way, or the refusal */ }
-    return 0;
+    return unnamed(FirstBevel(
+        {ways[2]}, shape,
+        SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges)));
+  };
+  // Not on a block: cutting one's piece from a body already bevelled took OCC
+  // over four minutes on a stand's splines, and `apart` cuts them from the
+  // body as it was.
+  auto inTurn = [&] {
+    return unnamed(BevelInTurn(
+        shape, SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges),
+        std::max(amount, other), {ways[0], ways[1]}));
+  };
+  auto apart = [&] {
+    const auto picked = SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges);
+    const double size = std::max(amount, other);
+    return unnamed(BevelApart(shape, picked, size, "chamfer", ways));
   };
   auto toFaceEnd = [&] {
-    // The other leg: the second distance, or what the angle makes it at a
-    // square corner.
-    const double other =
-        twoDistances ? amount2 : useAngle ? amount * std::tan(angleRad) : 0;
     const TopoDS_Shape s = BevelToFaceEnd(
         shape, std::max(amount, other), "chamfer",
         [&](double k) {
@@ -585,18 +611,17 @@ Val ChamferShape(Js& js) {
           } catch (const std::exception&) {
             return attempt(UnifyWithinATurn(shape).shape, false, k);
           }
-        },
-        [&] {
-          return BevelOneByOne(
-              shape, useAngle || twoDistances
-                         ? std::vector<SelectedEdge>()
-                         : SelectSubGeoEdges(shape, spec, &rec.faces,
-                                             &rec.edges),
-              amount, false);
         });
     return s.IsNull()
                ? 0
                : StoreNamedSolid(s, std::map<std::string, TopoDS_Shape>{});
+  };
+  // The ways past a refusal, for all the picks together.
+  auto past = [&] {
+    if (const int made = onBlock()) return made;
+    if (const int made = inTurn()) return made;
+    if (const int made = toFaceEnd()) return made;
+    return apart();
   };
 
   try {
@@ -634,8 +659,7 @@ Val ChamferShape(Js& js) {
     if (result.IsNull()) return js.makeNumber(0);
     return js.makeNumber(StoreNamedSolid(result, resultFaces));
   } catch (const InvalidBevel& e) {
-    if (const int block = onBlock()) return js.makeNumber(block);
-    if (const int whole = toFaceEnd()) return js.makeNumber(whole);
+    if (const int made = past()) return js.makeNumber(made);
     // The cause is known and already says what to do -- no wrapper.
     throw std::runtime_error(e.what());
   } catch (const std::exception& e) {
@@ -656,8 +680,7 @@ Val ChamferShape(Js& js) {
     if (!through.IsNull())
       return js.makeNumber(
           StoreNamedSolid(through, std::map<std::string, TopoDS_Shape>{}));
-    if (const int block = onBlock()) return js.makeNumber(block);
-    if (const int whole = toFaceEnd()) return js.makeNumber(whole);
+    if (const int made = past()) return js.makeNumber(made);
     if (fusionAngle) {
       try {
         TopoDS_Shape result = attempt(shape, true);
@@ -738,19 +761,43 @@ Val FilletShape(Js& js) {
       return r;
     }), k);
   };
+  auto plain = [&](const TopoDS_Shape& s,
+                   const std::vector<SelectedEdge>& edges) {
+    BRepFilletAPI_MakeFillet mk(s, ChFi3d_Rational);
+    for (const auto& se : edges) mk.Add(radius, se.edge);
+    mk.Build(CancelRange());
+    return mk.IsDone() ? mk.Shape() : TopoDS_Shape();
+  };
+  const std::vector<BevelWay> ways = {
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        const TopoDS_Shape made = plain(s, es);
+        return made.IsNull() ? made
+                             : RequireValidBevel(made, "fillet", s, true);
+      },
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        return BevelThroughFace(s, es, radius, true);
+      },
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        return BevelOnBlock(s, es, radius, "fillet", plain);
+      },
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        std::vector<TopoDS_Edge> edges;
+        for (const auto& se : es) edges.push_back(se.edge);
+        const TopoDS_Shape over = FilletOverflow(s, edges, radius);
+        return over.IsNull() ? over : RequireValidBevel(over, "fillet", s, true);
+      }};
   auto onBlock = [&] {
-    try {
-      const TopoDS_Shape s = BevelOnBlock(
-          shape, picked, radius, "fillet",
-          [&](const TopoDS_Shape& block, const std::vector<SelectedEdge>& es) {
-            BRepFilletAPI_MakeFillet mk(block, ChFi3d_Rational);
-            for (const auto& se : es) mk.Add(radius, se.edge);
-            mk.Build(CancelRange());
-            return mk.IsDone() ? mk.Shape() : TopoDS_Shape();
-          });
-      if (!s.IsNull()) return StoreShape(s);
-    } catch (const std::exception&) { /* the next way, or the refusal */ }
-    return 0;
+    const TopoDS_Shape s = FirstBevel({ways[2]}, shape, picked);
+    return s.IsNull() ? 0 : StoreShape(s);
+  };
+  auto inTurn = [&] {
+    const TopoDS_Shape s =
+        BevelInTurn(shape, picked, radius, {ways[0], ways[1], ways[3]});
+    return s.IsNull() ? 0 : StoreShape(s);
+  };
+  auto apart = [&] {
+    const TopoDS_Shape s = BevelApart(shape, picked, radius, "fillet", ways);
+    return s.IsNull() ? 0 : StoreShape(s);
   };
   auto toFaceEnd = [&] {
     const TopoDS_Shape s =
@@ -762,9 +809,15 @@ Val FilletShape(Js& js) {
           } catch (const std::exception&) {
             return onUnified(k);
           }
-        },
-        [&] { return BevelOneByOne(shape, picked, radius, true); });
+        });
     return s.IsNull() ? 0 : StoreShape(s);
+  };
+  // The ways past a refusal, for all the picks together.
+  auto past = [&] {
+    if (const int made = onBlock()) return made;
+    if (const int made = inTurn()) return made;
+    if (const int made = toFaceEnd()) return made;
+    return apart();
   };
 
   try {
@@ -806,8 +859,7 @@ Val FilletShape(Js& js) {
     if (result.IsNull()) return js.makeNumber(0);
     return js.makeNumber(StoreShape(result));
   } catch (const InvalidBevel& e) {
-    if (const int block = onBlock()) return js.makeNumber(block);
-    if (const int whole = toFaceEnd()) return js.makeNumber(whole);
+    if (const int made = past()) return js.makeNumber(made);
     throw std::runtime_error(e.what());
   } catch (const std::exception& e) {
     // Same two causes as chamfer (see ChamferShape): too-large radius for the
@@ -819,8 +871,7 @@ Val FilletShape(Js& js) {
       through = BevelThroughFace(shape, picked, radius, true);
     } catch (const std::exception&) { /* report the original refusal */ }
     if (!through.IsNull()) return js.makeNumber(StoreShape(through));
-    if (const int block = onBlock()) return js.makeNumber(block);
-    if (const int whole = toFaceEnd()) return js.makeNumber(whole);
+    if (const int made = past()) return js.makeNumber(made);
     TopoDS_Shape over;
     try {
       over = FilletOverflow(shape, pickedEdges, radius);

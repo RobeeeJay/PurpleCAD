@@ -321,14 +321,15 @@ TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
                               const std::vector<SelectedEdge>& picked,
                               double d, bool round, double angle = 0,
                               double other = 0);
+// The picked edges in runs that touch end to end.
+std::vector<std::vector<SelectedEdge>> ChainsOf(
+    const std::vector<SelectedEdge>& picked);
 // The bevel built a hair smaller and run on to the end of the face it nearly
 // takes (occ_face_end.cc); null when it isn't one.  `build(k)` makes it at k
-// times its size, `size` is its longest leg, `oneByOne` makes it at its full
-// size chain by chain, or gives null.
+// times its size, `size` is its longest leg.
 TopoDS_Shape BevelToFaceEnd(const TopoDS_Shape& shape, double size,
                             const char* what,
-                            const std::function<TopoDS_Shape(double)>& build,
-                            const std::function<TopoDS_Shape()>& oneByOne);
+                            const std::function<TopoDS_Shape(double)>& build);
 // A bevel round flat faces that runs into something, made on a block of just
 // the picked outline and cut from what lies under each face
 // (occ_block_bevel.cc); null when the edges aren't such rims.  `size` is its
@@ -338,11 +339,38 @@ TopoDS_Shape BevelOnBlock(
     double size, const char* what,
     const std::function<TopoDS_Shape(const TopoDS_Shape&,
                                      const std::vector<SelectedEdge>&)>& bevel);
-// Each chain of picked edges bevelled on the result of the last; null when
-// there is only one chain, or one of them can't be.
-TopoDS_Shape BevelOneByOne(const TopoDS_Shape& shape,
-                           const std::vector<SelectedEdge>& picked, double d,
-                           bool round);
+// A way of bevelling some of a body's edges; null, or a throw, when it isn't
+// for them.
+using BevelWay = std::function<TopoDS_Shape(
+    const TopoDS_Shape&, const std::vector<SelectedEdge>&)>;
+// The first of `ways` that bevels the edges, or null.
+TopoDS_Shape FirstBevel(const std::vector<BevelWay>& ways,
+                        const TopoDS_Shape& body,
+                        const std::vector<SelectedEdge>& edges);
+double LengthOf(const std::vector<SelectedEdge>& edges);
+// Whether an edge of one and an edge of the other, both of one face, are less
+// than two bevels apart clear of their ends.  Rounds that near aren't two: on
+// both edges of a 2 mm tab, at 1.03 mm, Fusion makes one lopsided round
+// and shortens the tab by a third of a millimetre.
+bool RunTogether(const TopoDS_Shape& body, const std::vector<SelectedEdge>& a,
+                 const std::vector<SelectedEdge>& b, double size);
+// How far what a bevel took may differ from what it should: 0.02%, what two
+// readings of a body `whole` big differ by, and the skin as thick as the
+// body's own tolerance over `area`, which is a bevel's reach times its
+// length.  A spool guide from Fusion is loose by 9 um.
+double BevelSlack(const TopoDS_Shape& body, double whole, double piece,
+                  double area);
+// Each chain of picked edges bevelled on the result of the last, by the first
+// of `ways` that works (occ_face_end.cc); null when there is only one chain,
+// one can't be bevelled, or two run into each other.
+TopoDS_Shape BevelInTurn(const TopoDS_Shape& shape,
+                         const std::vector<SelectedEdge>& picked, double size,
+                         const std::vector<BevelWay>& ways);
+// Each chain bevelled on the body by itself, and what it takes off cut from
+// it (occ_block_bevel.cc); null as above, or when one adds material.
+TopoDS_Shape BevelApart(const TopoDS_Shape& body,
+                        const std::vector<SelectedEdge>& picked, double size,
+                        const char* what, const std::vector<BevelWay>& ways);
 
 // A round wider than a face beside its edge is tall, run over that face and
 // cut off where it meets the face beyond (occ_overflow.cc); null if not so.
@@ -358,6 +386,11 @@ TopoDS_Wire PlanarLoopWire(const double* pts, size_t n, const double* runs,
 // BRepGProp's plain integral has a fixed order and was 6% off on a meter's
 // case, and -25 for 21 on two bodies 500 apart, so it can't decide anything.
 double AdaptiveVolume(const TopoDS_Shape& shape, double eps);
+// The volume `before` lost in becoming `after`.  The faces they share cancel
+// out, so only the changed ones are measured: a stand of spline faces took
+// 24 s to measure whole.
+double VolumeLost(const TopoDS_Shape& before, const TopoDS_Shape& after,
+                  double eps);
 
 // Whether two cylinders are the same surface.
 bool SameCylinder(const gp_Cylinder& a, const gp_Cylinder& b);
