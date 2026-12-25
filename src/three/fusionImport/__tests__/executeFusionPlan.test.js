@@ -9,6 +9,7 @@ import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
 import { edgeChains, partialBevel } from "../bodyEdits.js";
+import { bevelOrders } from "../bevelSets.js";
 import { recalculateTimeline } from "../../regenerateOrchestrator.js";
 import { textRegions } from "../texts.js";
 import {
@@ -1704,6 +1705,70 @@ describe("executeFusionPlan", () => {
     const v = blockVolumes();
     expect(v.Left, JSON.stringify(v)).toBeCloseTo(0.5 - round, 9);
     expect(v.Right, JSON.stringify(v)).toBeCloseTo(1 - round, 9);
+  }, 60000);
+
+  // Fusion rounds a fillet's edge sets all at once.  One after the other in
+  // Fusion's order, a frame's rim went first, and OCC refused its uprights'
+  // larger round where the two meet.
+  it("rounds a block's uprights before its rim when the rim is listed first", async () => {
+    useStore.getState().newDocument();
+    const set = (radius, picks) => ({
+      type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+      radius: { expression: `${radius * 10} mm`, value: radius },
+      edges: { items: picks },
+    });
+    const upright = ([x, y]) => ({
+      type: "adsk::fusion::BRepEdge",
+      curve: "Line3D",
+      start: [x, y, 0],
+      end: [x, y, 0.5],
+    });
+    const top = {
+      type: "adsk::fusion::BRepFace",
+      point: [0.5, 0.5, 0.5],
+      normal: [0, 0, 1],
+    };
+    const corners = [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 1],
+    ];
+    const fillet = {
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Left" }] },
+      },
+      inputs: {
+        edgeSets: { items: [set(0.1, [top]), set(0.2, corners.map(upright))] },
+      },
+    };
+    // Up the rim's round every section is the rounded square moved in by
+    // `inset`, its corners' radius less by as much.
+    const section = (inset) =>
+      (1 - 2 * inset) ** 2 - (4 - Math.PI) * (0.2 - inset) ** 2;
+    const steps = 2000;
+    let want = 0.4 * section(0);
+    for (let k = 0; k < steps; k++) {
+      const turn = ((k + 0.5) / steps) * (Math.PI / 2);
+      want +=
+        section(0.1 * (1 - Math.cos(turn))) *
+        (0.1 * Math.cos(turn) * (Math.PI / 2 / steps));
+    }
+    const result = await executeFusionPlan(
+      planFromProbe(twoBlocksProbe([fillet], [want, 1])),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.unbuilt, result.notes.join("\n")).toEqual([]);
+    const v = blockVolumes();
+    expect(v.Left, JSON.stringify(v)).toBeCloseTo(want, 6);
+    // The order that was refused leaves no step behind.
+    const labels = useStore.getState().history.map((h) => h.label);
+    expect(
+      labels.filter((l) => l === "Filleted").length,
+      labels.join(", "),
+    ).toBe(2);
   }, 60000);
 
   // Fusion text is a box: a corner, an angle and a size.  It comes across as
@@ -4090,6 +4155,24 @@ describe("executeFusionPlan", () => {
     },
     120000,
   );
+});
+
+describe("the orders a fillet's edge sets are tried in", () => {
+  const set = (name, size) => ({ name, size, edges: [name], faces: [] });
+  const names = (sets) =>
+    bevelOrders(sets).map((o) => o.map((s) => s.edges.join("+")).join(" "));
+
+  it("tries Fusion's, then one fillet per radius from the largest, then Fusion's backwards", () => {
+    expect(names([set("a", 1), set("b", 2), set("c", 1)])).toEqual([
+      "a b c",
+      "b a+c",
+      "c b a",
+    ]);
+  });
+
+  it("tries no order twice", () => {
+    expect(names([set("a", 2), set("b", 1)])).toEqual(["a b", "b a"]);
+  });
 });
 
 describe("bevel chains", () => {

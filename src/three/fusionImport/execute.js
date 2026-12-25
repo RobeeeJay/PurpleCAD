@@ -35,6 +35,7 @@ import { addLoft, addRevolve, addSweep, lumpNames } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
 import { addSolids, removeBody } from "./solids.js";
 import { canBring, stepCheck } from "./check.js";
+import { addBevelSets } from "./bevelSets.js";
 import { nameNewBodies } from "./newBodyNames.js";
 import { separateBodies, splitBody } from "./separate.js";
 import { taperBody } from "./taper.js";
@@ -526,6 +527,8 @@ export async function executeFusionPlan(
   // bodies came from Fusion's result instead.
   const unbuilt = new Set(plan.skipped);
   const replaced = new Set();
+  // The fillets whose edge sets were all built with the first of them.
+  const together = new Set();
   const addBrought = async (step) => {
     const { made, missing } = await addSolids(step, {
       files: meshFiles,
@@ -830,14 +833,25 @@ export async function executeFusionPlan(
       } else if (step.kind === "fillet" || step.kind === "chamfer") {
         // Part of a bevel is only worth having where Fusion's isn't.
         const whole = canBring(plan, entry, meshFiles);
-        for (const [id, part] of bevelParts(step, bodies)) {
-          const note = await addBevel(part, id, whole);
-          if (note) {
-            notes.push(note);
-            unbuilt.add(entry);
+        const sets = plan.steps.filter(
+          (s, k) => s.kind === "fillet" && plan.entries?.[k] === entry,
+        );
+        if (sets.length > 1 && sets[0] === step)
+          try {
+            built.push(...(await addBevelSets(sets, bodies)));
+            together.add(entry);
+          } catch (err) {
+            if (whole) throw err;
           }
-          built.push({ step: step.name, id });
-        }
+        if (!together.has(entry))
+          for (const [id, part] of bevelParts(step, bodies)) {
+            const note = await addBevel(part, id, whole);
+            if (note) {
+              notes.push(note);
+              unbuilt.add(entry);
+            }
+            built.push({ step: step.name, id });
+          }
       }
       // Work given up can come back as an empty body and no error.
       if (limit && (await limitTime(0))) throw new Error(tooLong);
