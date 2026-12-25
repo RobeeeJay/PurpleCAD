@@ -1707,6 +1707,86 @@ describe("executeFusionPlan", () => {
     expect(v.Right, JSON.stringify(v)).toBeCloseTo(1 - round, 9);
   }, 60000);
 
+  // A small block in the notch of an L sits inside the L's bounds.  Both held
+  // its edge, and the whole fillet then went to the first body, which rounded
+  // its own edge and left the block's sharp without a word.
+  it("fillets each of two interlocking bodies' edges on the body it is on", async () => {
+    useStore.getState().newDocument();
+    const outline = (pts) =>
+      pts.map((p, k) => line(p.join(), pts[(k + 1) % pts.length].join()));
+    const probe = twoBlocksProbe([], [2.5, 0.125]);
+    probe.timeline[0].entity.curves = [
+      ...outline([
+        [0, 0],
+        [3, 0],
+        [3, 1],
+        [1, 1],
+        [1, 3],
+        [0, 3],
+      ]),
+      ...outline([
+        [2, 2],
+        [2.5, 2],
+        [2.5, 2.5],
+        [2, 2.5],
+      ]),
+    ];
+    const extrude = probe.timeline[1].entity;
+    extrude.profile.items = [
+      [5, [1.1, 1.1, 0]],
+      [0.25, [2.25, 2.25, 0]],
+    ].map(([area, centroid]) => ({
+      type: "adsk::fusion::Profile",
+      sketch: "Blocks",
+      area,
+      centroid,
+    }));
+    const edge = (x, y) => ({
+      type: "adsk::fusion::BRepEdge",
+      curve: "Line3D",
+      start: [x, y, 0],
+      end: [x, y, 0.5],
+    });
+    probe.timeline.push({
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: {
+          items: ["Left", "Right"].map((name) => ({
+            type: "adsk::fusion::BRepBody",
+            name,
+          })),
+        },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+              radius: { expression: "2 mm", value: 0.2 },
+              edges: { items: [edge(0, 0), edge(2.5, 2.5)] },
+            },
+          ],
+        },
+      },
+    });
+    const round = (0.04 - Math.PI * 0.01) * 0.5;
+    probe.bodies = [
+      { name: "Left", volume: 2.5 - round, min: [0, 0, 0], max: [3, 3, 0.5] },
+      {
+        name: "Right",
+        volume: 0.125 - round,
+        min: [2, 2, 0],
+        max: [2.5, 2.5, 0.5],
+      },
+    ];
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const v = blockVolumes();
+    expect(v.Left, JSON.stringify(v)).toBeCloseTo(2.5 - round, 9);
+    expect(v.Right, JSON.stringify(v)).toBeCloseTo(0.125 - round, 9);
+  }, 60000);
+
   // Fusion rounds a fillet's edge sets all at once.  One after the other in
   // Fusion's order, a frame's rim went first, and OCC refused its uprights'
   // larger round where the two meet.

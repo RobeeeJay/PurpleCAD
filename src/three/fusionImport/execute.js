@@ -17,7 +17,6 @@ import { resolveItemDepth } from "../geometryParams.js";
 import { variablesToMap } from "../../utils/formulas.js";
 import { limitTime, touchingItems } from "../occClient.js";
 import {
-  bevelParts,
   addBevel,
   addEmboss,
   addPushPull,
@@ -35,7 +34,7 @@ import { addLoft, addRevolve, addSweep, lumpNames } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
 import { addSolids, removeBody } from "./solids.js";
 import { canBring, stepCheck } from "./check.js";
-import { addBevelSets } from "./bevelSets.js";
+import { addBevelSets, bevelParts } from "./bevelSets.js";
 import { nameNewBodies } from "./newBodyNames.js";
 import { separateBodies, splitBody } from "./separate.js";
 import { taperBody } from "./taper.js";
@@ -844,7 +843,7 @@ export async function executeFusionPlan(
             if (whole) throw err;
           }
         if (!together.has(entry))
-          for (const [id, part] of bevelParts(step, bodies)) {
+          for (const [id, part] of await bevelParts(step, bodies)) {
             const note = await addBevel(part, id, whole);
             if (note) {
               notes.push(note);
