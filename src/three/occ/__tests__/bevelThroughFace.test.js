@@ -205,6 +205,86 @@ describe("a bevel as wide as the ring beside an arc", () => {
     const want = (Math.PI * d * d * (R - d / 3)) / 2;
     near(volume(body) - volume(out), want, "removed");
   });
+
+  // The rim's direction names the face the distance is on: one way round it's the ring,
+  // which the chamfer takes whole, the other way the wall.  By Pappus, a
+  // triangle p across the ring and q down the wall takes
+  // pi p q (R - p / 3).
+  const legs = (p, q) => Math.PI * p * q * (R - p / 3);
+  const rim = (way) => ({ ...circle(R), dir: [0, 0, way] });
+
+  it("cuts an angled chamfer away round the rim, either way round", () => {
+    const body = ringed();
+    const angle = Math.PI / 6;
+    const q = d * Math.tan(angle);
+    const took = (way) =>
+      volume(body) - volume(occ.chamferShape(body, pick([rim(way)]), d, angle));
+    const [onRing, onWall] = [took(1), took(-1)].sort((x, y) => y - x);
+    near(onWall, legs(d, q), "removed with the distance on the ring");
+    near(onRing, legs(q, d), "removed with the distance on the wall");
+  });
+
+  it("cuts a two-distance chamfer away round the rim", () => {
+    const body = ringed();
+    const took = (way) =>
+      volume(body) -
+      volume(occ.chamferShape(body, pick([rim(way)]), d, null, false, 0.2));
+    const [onWall, onRing] = [took(1), took(-1)].sort((x, y) => x - y);
+    near(onWall, legs(d, 0.2), "removed with the first distance on the ring");
+    near(onRing, legs(0.2, d), "removed with the first distance on the wall");
+  });
+});
+
+// Beside a longer chain of edges, one face can be just as wide as the bevel
+// and the rest wider, so there is no piece to build for the chain as a whole.
+// It is built a ten-thousandth smaller instead, and the strip that leaves of
+// the narrow face closed up, so the size is right to about that.
+describe("a bevel with one face beside it just as wide", () => {
+  const faceCount = (id) => occ.shapeToBrep(id).match(/^Fa$/gm).length;
+  const closely = (got, want, what) =>
+    expect(
+      Math.abs(got - want) / want,
+      `${what} ${got}, worked out ${want}`,
+    ).toBeLessThan(4e-4);
+
+  // A block on a wider base that comes up to d below the block's top on one
+  // side.  Chamfered by d all round, the top loses a frustum's worth:
+  // d^2 (a + b) - 4 d^3 / 3.
+  it("chamfers a rim whose one side is only as tall as the chamfer", () => {
+    const a = 4;
+    const b = 3;
+    const body = occ.booleanOp(
+      [occ.makeBox(0, 0, 0, a, b, 2), occ.makeBox(0, -1, 0, a, 0, 2 - d)],
+      "union",
+    );
+    const rim = [
+      { ax: 0, ay: 0, az: 2, bx: a, by: 0, bz: 2 },
+      { ax: a, ay: 0, az: 2, bx: a, by: b, bz: 2 },
+      { ax: a, ay: b, az: 2, bx: 0, by: b, bz: 2 },
+      { ax: 0, ay: b, az: 2, bx: 0, by: 0, bz: 2 },
+    ];
+    const out = occ.chamferShape(body, pick(rim), d, null);
+    closely(
+      volume(body) - volume(out),
+      d * d * (a + b) - (4 * d ** 3) / 3,
+      "removed",
+    );
+    // Bottom, back, two ends, base front and top, block top, four chamfers:
+    // no strip left of the side the chamfer took.
+    expect(faceCount(out)).toBe(11);
+  });
+
+  // A wall 2 d thick, both top edges rounded by d: the rounds meet along the
+  // middle of its top.  One after the other, each is exact.
+  it("rounds a wall over from both sides", () => {
+    const body = occ.makeBox(0, 0, 0, length, 2 * d, 2);
+    const edges = [
+      { ax: 0, ay: 0, az: 2, bx: length, by: 0, bz: 2 },
+      { ax: 0, ay: 2 * d, az: 2, bx: length, by: 2 * d, bz: 2 },
+    ];
+    const out = occ.filletShape(body, pick(edges), d);
+    near(volume(body) - volume(out), 2 * roundPiece, "removed");
+  });
 });
 
 // A round wider than the face beside its edge is tall: a tape dispenser

@@ -506,7 +506,8 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   face matching), `occ_names.cc` (persistent face and edge names),
   `occ_build.cc` (primitives, sweeps,
   transforms), `occ_modify.cc` (boolean, draft, shell, hole, thread),
-  `occ_bevel.cc` (chamfer/fillet), `occ_round.cc` (full round),
+  `occ_bevel.cc` (chamfer/fillet), `occ_face_end.cc` (a bevel exactly as
+  wide as a face), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
   `occ_pushpull.cc` (push/pull and Offset Faces), `occ_offset_prism.cc`
   (where Offset Faces is the push/pull prism), `occ_io.cc` (STEP, mesh
@@ -1026,13 +1027,28 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   square to the edge, and ARCS between a flat face square to their axis and
   the cylinder round it (`ArcPiece`: the section turned through the arc, ends
   square to it -- a wire guide chamfers a 1 mm groove's mouth by 1 mm);
-  anything else is still refused. Tell an arc's inside corner from an outside
+  anything else goes to `BevelToFaceEnd`, below. An arc takes an angle or two
+  distances too. Tell an arc's inside corner from an outside
   one by a point INSIDE the piece: a ring's centre of mass is on its axis,
   outside the ring, so the first try cut away a piece it should have fused
   (it added 0). A chamfer at an angle goes the same way on straight edges,
   `d` on its distance face and the corner triangle's third side on the
   other: a TV signal generator's surround takes its 1.5 mm underside whole at
   30 degrees.
+- **Where `BevelThroughFace` can't build the piece, the bevel is built 1e-4
+  smaller and finished off** (`BevelToFaceEnd`, occ_face_end.cc): a chain of
+  edges with only one narrow face beside it, say. The near-size bevel leaves
+  strips of the faces it should have taken. First each chain of edges is
+  bevelled on its own at full size, and kept if its volume agrees with the
+  near-size one: two rounds of half a wall's thickness, meeting along its
+  top, come out exact that way. Otherwise the strips are closed by
+  `BRepAlgoAPI_Defeaturing`, and the bevel is 1e-4 of its size out. A strip
+  must never be left in: a later step trips over a face 0.1 um wide. Two
+  limits, both measured on the Fusion designs. Closing is tried only between
+  flat and round faces: among splines it ran for over ten minutes on one light
+  box and 75 s on a surfboard, both refused in under 2 s before. And only
+  1e-4 is tried: 1e-3 built two more, but 0.2% light, which would put their
+  faces out of reach of a later step's pick (`onFace`, 1 um).
 - **A round WIDER than the face beside its edge is tall runs over that face
   and is cut off by the face beyond.** Fusion does that (a tape dispenser
   rounds 0.375 mm reliefs by 0.4 mm; its STEP has the torus running past the

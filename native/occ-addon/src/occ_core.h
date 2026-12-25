@@ -314,6 +314,27 @@ struct InvalidBevel : std::runtime_error {
 TopoDS_Shape RequireValidBevel(const TopoDS_Shape& result, const char* what,
                                const TopoDS_Shape& source, bool repair = false);
 
+// A bevel as wide as a face beside its edge, taking the whole of that face
+// (straight edges and arcs); null when it isn't one.  `angle` and `other` are
+// a chamfer's angle or second distance.
+TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
+                              const std::vector<SelectedEdge>& picked,
+                              double d, bool round, double angle = 0,
+                              double other = 0);
+// The bevel built a hair smaller and run on to the end of the face it nearly
+// takes (occ_face_end.cc); null when it isn't one.  `build(k)` makes it at k
+// times its size, `size` is its longest leg, `oneByOne` makes it at its full
+// size chain by chain, or gives null.
+TopoDS_Shape BevelToFaceEnd(const TopoDS_Shape& shape, double size,
+                            const char* what,
+                            const std::function<TopoDS_Shape(double)>& build,
+                            const std::function<TopoDS_Shape()>& oneByOne);
+// Each chain of picked edges bevelled on the result of the last; null when
+// there is only one chain, or one of them can't be.
+TopoDS_Shape BevelOneByOne(const TopoDS_Shape& shape,
+                           const std::vector<SelectedEdge>& picked, double d,
+                           bool round);
+
 // A round wider than a face beside its edge is tall, run over that face and
 // cut off where it meets the face beyond (occ_overflow.cc); null if not so.
 TopoDS_Shape FilletOverflow(const TopoDS_Shape& body,
