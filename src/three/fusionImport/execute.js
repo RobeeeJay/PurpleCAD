@@ -546,10 +546,16 @@ export async function executeFusionPlan(
     unbuilt.add(entry);
     const steps = plan.fallbacks?.get(entry);
     if (!steps) return false;
+    // A Combine that built has already used up its tools.
+    const used = useStore
+      .getState()
+      .items.find((i) => i.id === bodies.get(step.target))
+      ?.regenerator?.inputIds;
     try {
       for (const s of steps)
         if (s.kind === "remove") {
-          if (bodies.has(s.bodyName)) await removeBody(s, bodies, notes);
+          if (used?.includes(bodies.get(s.bodyName))) bodies.delete(s.bodyName);
+          else if (bodies.has(s.bodyName)) await removeBody(s, bodies, notes);
           tainted.delete(`body:${s.bodyName}`);
         } else
           await addBrought({

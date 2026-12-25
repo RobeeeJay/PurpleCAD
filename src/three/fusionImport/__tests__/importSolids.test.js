@@ -306,11 +306,11 @@ describe("Fusion bodies with no timeline", () => {
         type: "adsk::fusion::BRepBody",
         entityToken: probe.bodies[0].token,
       };
-      const brought = (b) => ({
+      const brought = (b, gone = []) => ({
         files: [
           { component: "Clip v1", file: FILE, bodies: [{ ...base, ...b }] },
         ],
-        gone: [],
+        gone,
       });
       probe.designType = 1;
       probe.occurrences = [];
@@ -321,9 +321,9 @@ describe("Fusion bodies with no timeline", () => {
           entityType: "adsk::fusion::BaseFeature",
           solids: brought({}),
         },
-        ...entries.map(({ brings, ...e }) => ({
+        ...entries.map(({ brings, gone, ...e }) => ({
           ...e,
-          ...(brings && { solids: brought(brings) }),
+          ...(brings && { solids: brought(brings, gone) }),
         })),
       ];
       state().newDocument();
@@ -502,6 +502,44 @@ describe("Fusion bodies with no timeline", () => {
       expect(drawn, said).toEqual(asBar);
       // Still the probe's to bring, though it has.
       expect(result.unbuilt).toEqual([1]);
+    }, 30000);
+
+    // A Combine that builds has used up its tool, and Fusion's result still
+    // says to remove it: that used to fail, and the wrong body stayed.
+    it("stand in for a Combine that built wrong, whose tool is already gone", async () => {
+      const body = (name) => ({ type: "adsk::fusion::BRepBody", name });
+      const { result, drawn, said } = await withBase(
+        {
+          name: "Copy1",
+          entityType: "adsk::fusion::CopyPasteBody",
+          entity: {
+            sourceBody: { items: [body("Base")] },
+            bodies: { items: [body("Tool")] },
+          },
+        },
+        {
+          name: "Combine1",
+          entityType: "adsk::fusion::CombineFeature",
+          volumes: [{ ...body("Base"), volume: 16 }],
+          entity: {
+            operation: 0,
+            isKeepToolBodies: false,
+            isNewComponent: false,
+            bodies: { items: [body("Base")] },
+          },
+          inputs: {
+            targetBody: body("Base"),
+            toolBodies: { items: [body("Tool")] },
+          },
+          brings: bar,
+          gone: [body("Tool")],
+        },
+      );
+      expect(result.failed, said).toEqual([]);
+      expect(said).toContain(
+        "Combine1: taken from Fusion's result instead, because Base came out",
+      );
+      expect(drawn, said).toEqual(asBar);
     }, 30000);
 
     it("are asked for when it builds a body of another size and the dump has none", async () => {
