@@ -328,10 +328,11 @@ CylinderBand BandUnderCylinder(const TopoDS_Shape& shape,
 // taking 0.089 cm3 where running the face on along the slope takes 0.023.
 // One case says nothing about which slopes Fusion takes for chamfers, so
 // these are left out.
-static bool CouldBeChamfer(
+bool CouldBeChamfer(
     const TopoDS_Face& g, const TopoDS_Edge& edge, const gp_Dir& out,
     const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces) {
   if (BRepAdaptor_Surface(g, false).GetType() != GeomAbs_Plane) return false;
+  if (BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line) return false;
   const gp_Dir along = BRepAdaptor_Curve(edge).Line().Direction();
   for (TopExp_Explorer ex(g, TopAbs_EDGE); ex.More(); ex.Next()) {
     const TopoDS_Edge& e = TopoDS::Edge(ex.Current());

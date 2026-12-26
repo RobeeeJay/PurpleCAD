@@ -340,6 +340,12 @@ TopoDS_Shape BevelOnBlock(
     double size, const char* what,
     const std::function<TopoDS_Shape(const TopoDS_Shape&,
                                      const std::vector<SelectedEdge>&)>& bevel);
+// A chamfer round the flat face the edges share, past rounded corners no wider
+// than it (occ_corner_chamfer.cc): `amount` on each pick's reference face,
+// `other` on the face beside it.  Null when it has no such corner.
+TopoDS_Shape ChamferPastCorners(const TopoDS_Shape& block,
+                                const std::vector<SelectedEdge>& edges,
+                                double amount, double other);
 // A way of bevelling some of a body's edges; null, or a throw, when it isn't
 // for them.
 using BevelWay = std::function<TopoDS_Shape(
@@ -399,6 +405,17 @@ double VolumeLost(const TopoDS_Shape& before, const TopoDS_Shape& after,
 
 // Whether two cylinders are the same surface.
 bool SameCylinder(const gp_Cylinder& a, const gp_Cylinder& b);
+
+// Whether a flat, sloping face could be a chamfer Fusion carries along with
+// the face beside it (occ_offset_prism.cc).
+bool CouldBeChamfer(const TopoDS_Face& g, const TopoDS_Edge& edge,
+                    const gp_Dir& out,
+                    const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces);
+// Offset Faces from the pieces the surfaces round the faces cut the body into
+// (occ_offset_cells.cc), for what BRepOffset refuses; null when it can't tell.
+TopoDS_Shape OffsetByCells(const TopoDS_Shape& body,
+                           const std::vector<TopoDS_Face>& faces,
+                           double distance);
 
 // Offset Faces where the push/pull prism is the offset (occ_offset_prism.cc).
 // A column the prisms need beside them: `edge` swept along `a`, then `b`.

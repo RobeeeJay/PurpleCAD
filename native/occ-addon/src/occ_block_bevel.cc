@@ -110,6 +110,41 @@ double AngleAt(const TopoDS_Edge& a, const TopoDS_Edge& b,
   return away[0].Angle(away[1]);
 }
 
+// The picks and every edge that runs smoothly on from one round a flat face.
+// MakeChamfer takes those along by itself, and one pick on a rounded plate's
+// rim is all of the rim.
+std::vector<SelectedEdge> WithSmoothNeighbours(
+    std::vector<SelectedEdge> picked,
+    const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces) {
+  TopTools_IndexedMapOfShape have;
+  for (const auto& se : picked) have.Add(se.edge);
+  for (size_t k = 0; k < picked.size(); k++) {
+    const SelectedEdge from = picked[k];
+    for (const TopoDS_Shape& f : edgeFaces.FindFromKey(from.edge)) {
+      const TopoDS_Face face = TopoDS::Face(f);
+      if (!IsFlat(face)) continue;
+      for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+        const TopoDS_Edge next = TopoDS::Edge(e.Current());
+        if (have.Contains(next)) continue;
+        bool smooth = false;
+        for (TopExp_Explorer v(next, TopAbs_VERTEX); v.More(); v.Next())
+          smooth = smooth || AngleAt(from.edge, next,
+                                     TopoDS::Vertex(v.Current())) > M_PI - 0.01;
+        if (!smooth) continue;
+        // Its distance is on the same side as its neighbour's.
+        TopoDS_Face ref;
+        if (!from.refFace.IsNull())
+          for (const TopoDS_Shape& g : edgeFaces.FindFromKey(next))
+            if (g.IsSame(face) == from.refFace.IsSame(face))
+              ref = TopoDS::Face(g);
+        have.Add(next);
+        picked.push_back({next, ref});
+      }
+    }
+  }
+  return picked;
+}
+
 enum class Wall { kOther, kShort, kPlain };
 
 // Whether the outline of an upright wall shows it plain down to `depth`: apart
@@ -219,16 +254,36 @@ Wall WallBelow(const TopoDS_Edge& edge, const TopoDS_Face& wall,
   return reaches ? Wall::kPlain : Wall::kShort;
 }
 
+// Whether the rim is an inside corner: material under the face past its edge.
+bool IsInside(const TopoDS_Shape& body, const Rim& rim, double size,
+              const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces) {
+  const TopoDS_Edge& edge = rim.edges.front().edge;
+  const BRepAdaptor_Curve c(edge);
+  const double u = (c.FirstParameter() + c.LastParameter()) / 2;
+  for (const TopoDS_Shape& f : edgeFaces.FindFromKey(edge)) {
+    if (f.IsSame(rim.face)) continue;
+    const gp_Vec off = NormalAt(edge, TopoDS::Face(f), u) -
+                       gp_Vec(OutwardOf(rim.face));
+    BRepClass3d_SolidClassifier in(body, c.Value(u).Translated(off * (1e-3 * size)),
+                                   1e-7);
+    return in.State() == TopAbs_IN;
+  }
+  return false;
+}
+
 // What the bevel takes off the body along one rim; null when it can't be
 // told.  `inAir`: some of it lies beyond a side shorter than the bevel.
+// `fills`: the walls rise out of the face, and it is what the bevel adds.
 TopoDS_Shape RimPiece(
     const TopoDS_Shape& body, const Rim& rim, double size,
     const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces,
     const std::function<TopoDS_Shape(const TopoDS_Shape&,
                                      const std::vector<SelectedEdge>&)>& bevel,
-    bool& inAir) {
+    bool& inAir, bool fills) {
   inAir = false;
-  const gp_Dir up = OutwardOf(rim.face);
+  const gp_Dir outward = OutwardOf(rim.face);
+  // Away from the walls.
+  const gp_Dir up = fills ? outward.Reversed() : outward;
   TopTools_IndexedMapOfShape picked, ends;
   BRepClass3d_SolidClassifier in(body);
   // All of these first: telling what is in front of a wall is slow, and a
@@ -255,7 +310,7 @@ TopoDS_Shape RimPiece(
   for (TopExp_Explorer e(rim.face, TopAbs_EDGE); e.More(); e.Next())
     for (const TopoDS_Shape& s : edgeFaces.FindFromKey(e.Current())) {
       const TopoDS_Face f = TopoDS::Face(s);
-      if (!f.IsSame(rim.face) && IsFlat(f) && OutwardOf(f).Dot(up) > 1 - 1e-9)
+      if (!f.IsSame(rim.face) && IsFlat(f) && OutwardOf(f).Dot(outward) > 1 - 1e-9)
         return {};
     }
   // Where the bevel ends, the block has a square corner, so the body must too:
@@ -281,6 +336,14 @@ TopoDS_Shape RimPiece(
           return {};
     }
   }
+  // What is added is only over the face, so it would be left out over a post or
+  // a hole in the bevel's way, and be wrong where the post is the lower.
+  if (fills)
+    for (TopExp_Explorer w(rim.face, TopAbs_WIRE); w.More(); w.Next()) {
+      if (w.Current().IsSame(rim.loop)) continue;
+      BRepExtrema_DistShapeShape gap(w.Current(), rim.loop);
+      if (!gap.IsDone() || gap.Value() < size) return {};
+    }
   // The block's outline is this loop.  Round a hole, it is a plate well clear
   // of it.
   const gp_Pln plane = BRepAdaptor_Surface(rim.face).Plane();
@@ -354,12 +417,13 @@ TopoDS_Shape RimPiece(
 struct Piece {
   TopoDS_Shape shape;
   bool inAir = false;  // some of it lies beyond a side shorter than the bevel
+  bool fills = false;  // it is added, in an inside corner
   std::vector<SelectedEdge> edges;
 };
 
 bool IsRound(const char* what) { return std::string(what) == "fillet"; }
 
-// The body less the pieces.  One at a time, and each checked: asked for a
+// The body less the pieces, or with those that fill added.  One at a time, and each checked: asked for a
 // medal's four at once, OCC left one of them standing, and of a light box's
 // splines it cut nothing, both without a word.
 TopoDS_Shape CutAway(const TopoDS_Shape& body, const std::vector<Piece>& pieces,
@@ -374,6 +438,7 @@ TopoDS_Shape CutAway(const TopoDS_Shape& body, const std::vector<Piece>& pieces,
     // the middle where two holes' chamfers meet.  Rounds that meet along the
     // middle aren't two rounds (RunTogether).
     for (const Piece& g : gone) {
+      if (g.fills != p.fills) continue;
       if (round && RunTogether(body, p.edges, g.edges, size)) return {};
       BRepAlgoAPI_Cut rest(piece, g.shape, CancelRange());
       if (!rest.IsDone() || rest.Shape().IsNull()) return {};
@@ -387,13 +452,17 @@ TopoDS_Shape CutAway(const TopoDS_Shape& body, const std::vector<Piece>& pieces,
       TopTools_ListOfShape args, tools;
       args.Append(raw);
       tools.Append(piece);
-      BRepAlgoAPI_Cut cut;
+      BRepAlgoAPI_Cut taking;
+      BRepAlgoAPI_Fuse adding;
+      BRepAlgoAPI_BooleanOperation& cut =
+          p.fills ? static_cast<BRepAlgoAPI_BooleanOperation&>(adding) : taking;
       cut.SetArguments(args);
       cut.SetTools(tools);
       cut.SetFuzzyValue(fuzzy);
       cut.Build(CancelRange());
       if (!cut.IsDone() || cut.Shape().IsNull()) continue;
-      const double taken = VolumeLost(raw, cut.Shape(), 1e-6);
+      const double taken = p.fills ? VolumeLost(cut.Shape(), raw, 1e-6)
+                                   : VolumeLost(raw, cut.Shape(), 1e-6);
       if (taken > all + slack || taken < (p.inAir ? 0.25 * all : all) - slack)
         continue;
       next = cut.Shape();
@@ -426,7 +495,9 @@ TopoDS_Shape BevelOnBlock(
     if (!edgeFaces.Contains(se.edge) ||
         edgeFaces.FindFromKey(se.edge).Extent() != 2)
       return {};
-  const std::vector<Rim> rims = RimsOf(picked, edgeFaces);
+  const std::vector<Rim> rims = RimsOf(
+      IsRound(what) ? picked : WithSmoothNeighbours(picked, edgeFaces),
+      edgeFaces);
   if (rims.empty()) return {};
   // Rims that meet share a corner neither block has.
   TopTools_IndexedMapOfShape corners;
@@ -442,8 +513,11 @@ TopoDS_Shape BevelOnBlock(
   std::vector<Piece> pieces;
   for (const auto& rim : rims) {
     Piece piece;
-    piece.shape = RimPiece(body, rim, size, edgeFaces, bevel, piece.inAir);
-    if (piece.shape.IsNull()) return {};
+    // Rounds in an inside corner haven't been held against OCC's or Fusion's.
+    piece.fills = !IsRound(what) && IsInside(body, rim, size, edgeFaces);
+    piece.shape =
+        RimPiece(body, rim, size, edgeFaces, bevel, piece.inAir, piece.fills);
+    if (piece.shape.IsNull() || (piece.fills && piece.inAir)) return {};
     piece.edges = rim.edges;
     pieces.push_back(piece);
   }

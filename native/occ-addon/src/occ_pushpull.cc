@@ -218,8 +218,9 @@ static TopoDS_Shape OffsetSolid(const TopoDS_Shape& shape,
 // turned a speaker's back of 1,437 faces into two faces, inside out (320 cm3
 // into -0.05) and called it done: both passed as the moved body.
 static int StoreMoved(const TopoDS_Shape& before, const TopoDS_Shape& after) {
-  if (after.IsNull() ||
-      AdaptiveVolume(before, 1e-3) * AdaptiveVolume(after, 1e-3) <= 0)
+  const double had = AdaptiveVolume(before, 1e-3);
+  // Not merely above nothing: a latch BRepOffset had emptied measured 6e-22.
+  if (after.IsNull() || AdaptiveVolume(after, 1e-3) / had < 1e-9)
     throw std::runtime_error(
         "Push/pull failed — try a smaller distance (nothing of the body would "
         "be left)");
@@ -357,10 +358,34 @@ Val PushPullFaces(Js& js) {
         }
         moved = out;
       }
+      // BRepOffset can lose the face and call it done: a harness box's bore
+      // 0.2 mm deeper took 9.5 cm3 where the face sweeps 0.006, and narrowing
+      // a half-round groove filled it in.  So where the amount isn't the
+      // sweep's, the pieces get the first say; but a small face between steep
+      // neighbours does move several times its sweep (3.6 on a label cog), so
+      // without them only an amount past five is refused.
+      if (asOffset) {
+        double sweep = 0;
+        for (const auto& f : faces) {
+          GProp_GProps area;
+          BRepGProp::SurfaceProperties(f, area);
+          sweep += area.Mass() * distance;
+        }
+        const double times = VolumeLost(moved, shape, 1e-6) / sweep;
+        if (times < 0.95 || times > 1.05) {
+          const TopoDS_Shape pieces = OffsetByCells(shape, faces, distance);
+          if (!pieces.IsNull())
+            moved = pieces;
+          else if (times < 0 || times > 5)
+            throw std::runtime_error("the faces could not be offset together");
+        }
+      }
     } catch (const std::exception& e) {
-      throw std::runtime_error(
-          std::string("Push/pull failed — try a smaller distance (") +
-          e.what() + ")");
+      moved = asOffset ? OffsetByCells(shape, faces, distance) : TopoDS_Shape();
+      if (moved.IsNull())
+        throw std::runtime_error(
+            std::string("Push/pull failed — try a smaller distance (") +
+            e.what() + ")");
     }
     return js.makeNumber(StoreMoved(shape, moved));
   };
