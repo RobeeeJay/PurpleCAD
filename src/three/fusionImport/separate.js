@@ -9,7 +9,10 @@ import { maxItemId } from "../../store/internals.js";
 import { waitForSettled } from "../../api/settle.js";
 import { separateItem, withCommitGuard } from "../occClient.js";
 import { activePrecision } from "../resolution.js";
+import { unpackGeometryData } from "../../store/geometryPack.js";
+import { bodyBox } from "./bevelSets.js";
 import { addSplit } from "./bodyEdits.js";
+import { meshVolume } from "./meshes.js";
 import { nameNewBodies } from "./newBodyNames.js";
 
 // Every recalculation separates the body once more, and every later op on a
@@ -86,6 +89,7 @@ export async function separateBodies(ids, names, finished, shown) {
 // Fusion's Split by a plane: each piece's name and id.  The +normal side's
 // piece is a new body and the other keeps the name (bodySteps.js#splitStep).
 export async function splitBody(step, bodies, finished, shown) {
+  if (step.bodyNames) return splitBodies(step, bodies, finished, shown);
   const halves = await addSplit(step, bodies.get(step.bodyName), [
     shown(step.newNames[0]),
     shown(step.bodyName),
@@ -99,4 +103,45 @@ export async function splitBody(step, bodies, finished, shown) {
       `${step.name}: the cut doesn't leave Fusion's ${all.length} pieces`,
     );
   return apart;
+}
+
+// One plane through several bodies.  It can miss some of them: Fusion lists
+// what was picked, and only what it cut comes back as two.
+async function splitBodies(step, bodies, finished, shown) {
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+    new THREE.Vector3(...step.normal).normalize(),
+    new THREE.Vector3(...step.point),
+  );
+  const cut = [];
+  for (const n of step.bodyNames) {
+    const box = await bodyBox(bodies.get(n));
+    // Shrunk, so a body that only touches the plane isn't cut.
+    if (box?.expandByScalar(-1e-5).intersectsPlane(plane)) cut.push(n);
+  }
+  if (cut.length !== step.newNames.length)
+    throw new Error(
+      `${step.name}: the cut goes through ${cut.length} bodies, where Fusion's made ${step.newNames.length} new ones`,
+    );
+  const out = [];
+  const made = [];
+  for (const n of cut) {
+    const [far, near] = await addSplit(step, bodies.get(n), [n, shown(n)]);
+    out.push([n, near]);
+    made.push(far);
+  }
+  const state = useStore.getState();
+  const pieces = made.map((id) => state.items.find((i) => i.id === id));
+  const named = nameNewBodies(
+    step.newNames,
+    pieces.map((item) => ({
+      volume: Math.abs(meshVolume(unpackGeometryData(item.geometryData))),
+      centre: new THREE.Vector3().copy(item.position),
+    })),
+    finished,
+  );
+  made.forEach((id, k) => {
+    state.renameItem(id, shown(named[k]));
+    out.push([named[k], id]);
+  });
+  return out;
 }

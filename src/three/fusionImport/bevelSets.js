@@ -61,6 +61,26 @@ export async function addBevelSets(sets, bodies) {
   throw refusal;
 }
 
+const drawn = async (item, allItems) =>
+  (
+    await tessellateItem({
+      source: item,
+      allItems,
+      printPrecision: activePrecision(),
+    })
+  )?.geometryData;
+
+// A body's box in the scene.  A primitive holds only its measurements, so it
+// is drawn first.
+export async function bodyBox(id) {
+  const { items } = useStore.getState();
+  const item = items.find((i) => i.id === id);
+  return (
+    worldBox(item) ??
+    worldBox({ ...item, geometryData: await drawn(item, items) })
+  );
+}
+
 // The body in `ids` whose surface a pick lies on, or null when it lies on
 // more than one of them as near as makes no difference.
 async function touched(ids, { edges, faces }) {
@@ -68,13 +88,7 @@ async function touched(ids, { edges, faces }) {
   const gaps = [];
   for (const id of ids) {
     const item = items.find((i) => i.id === id);
-    const mesh = (
-      await tessellateItem({
-        source: item,
-        allItems: items,
-        printPrecision: activePrecision(),
-      })
-    )?.geometryData;
+    const mesh = await drawn(item, items);
     const local = localSelection(item, { edges, faces });
     const points = [
       ...local.edges.flatMap((e) => [
@@ -107,25 +121,22 @@ function furthest({ positions, indices }, points) {
   return Math.max(...gaps);
 }
 
-// A bevel Fusion ran on several bodies at once, as one bevel per body: each
+// A step Fusion ran on several bodies at once, as one step per body: each
 // pick goes to the body whose bounds hold it.  A drum stick holder rounds a
 // face of the holder and the same face of its copy in one fillet, and on the
 // holder alone the copy's face was nowhere to be found.  Bounds overlap where
 // bodies interlock, and there the pick goes to the body it touches: a
 // keyboard case split along a stepped line lost the rounds of its whole left
 // half, because three of its edges were in both halves' bounds and everything
-// then went to the right one.  When a pick is still in no body, or in
-// several, the whole bevel goes to the first body.
-export async function bevelParts(step, bodies) {
-  const first = bodies.get(step.bodyName);
+// then went to the right one.  Null when a pick is still in no body, or in
+// several.
+export async function pickParts(step, bodies) {
   const ids = [
     ...new Set((step.bodyNames ?? []).map((n) => bodies.get(n))),
   ].filter((id) => id != null);
-  if (ids.length < 2) return [[first, step]];
-  const items = useStore.getState().items;
-  const boxes = ids.map((id) =>
-    worldBox(items.find((i) => i.id === id))?.expandByScalar(1e-3),
-  );
+  if (ids.length < 2) return [[bodies.get(step.bodyName), step]];
+  const boxes = [];
+  for (const id of ids) boxes.push((await bodyBox(id))?.expandByScalar(1e-3));
   const owner = async (points, pick) => {
     const holds = ids.filter((_, k) =>
       points.every((p) => boxes[k]?.containsPoint(new THREE.Vector3(...p))),
@@ -133,20 +144,24 @@ export async function bevelParts(step, bodies) {
     return holds.length > 1 ? touched(holds, pick) : (holds[0] ?? null);
   };
   const edgeOwners = [];
-  for (const e of step.edges)
+  for (const e of step.edges ?? [])
     edgeOwners.push(await owner([e.a, e.b], { edges: [e], faces: [] }));
   const faceOwners = [];
   for (const f of step.faces)
     faceOwners.push(await owner([f.point], { edges: [], faces: [f] }));
-  if ([...edgeOwners, ...faceOwners].includes(null)) return [[first, step]];
+  if ([...edgeOwners, ...faceOwners].includes(null)) return null;
   return ids
     .map((id) => [
       id,
       {
         ...step,
-        edges: step.edges.filter((_, k) => edgeOwners[k] === id),
+        edges: (step.edges ?? []).filter((_, k) => edgeOwners[k] === id),
         faces: step.faces.filter((_, k) => faceOwners[k] === id),
       },
     ])
     .filter(([, part]) => part.edges.length || part.faces.length);
 }
+
+// A bevel whose picks can't be shared out goes to its first body whole.
+export const bevelParts = async (step, bodies) =>
+  (await pickParts(step, bodies)) ?? [[bodies.get(step.bodyName), step]];

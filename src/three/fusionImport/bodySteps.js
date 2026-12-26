@@ -79,11 +79,9 @@ export function offsetFacesStep(entry, bodies, toScene, report) {
   )
     return skip("the dump doesn't say where its faces are");
   const after = items(entry.entity.bodies).map((b) => b.name);
-  if (after.length !== 1)
-    return skip(`it offsets faces of ${after.length} bodies at once`);
-  const [bodyName] = after;
-  if (!bodies.has(bodyName))
-    return skip(`its body ${bodyName} was not imported`);
+  if (!after.length) return skip("the dump doesn't say which body it changes");
+  const gone = after.find((n) => !bodies.has(n));
+  if (gone) return skip(`its body ${gone} was not imported`);
   const param = f.distance;
   if (typeof param?.value !== "number")
     return skip("the dump doesn't give its distance");
@@ -97,7 +95,9 @@ export function offsetFacesStep(entry, bodies, toScene, report) {
   return {
     kind: "pushpull",
     name,
-    bodyName,
+    bodyName: after[0],
+    // Several are one push/pull each (bevelSets.js#pickParts).
+    ...(after.length > 1 && { bodyNames: after }),
     faces: faces.map((x) => facePick(x, toScene)),
     distanceMm: mm,
     offset: true,
@@ -328,7 +328,9 @@ export function pasteStep(entry, bodies, patterns, report) {
 // one piece and names the other, and the dump doesn't say which is which.
 // Wherever the dumps show both pieces where Fusion left them, the one that
 // keeps the name lies on the side the face's normal points away from -- read
-// off the finished bodies' boxes, not measured in Fusion.
+// off the finished bodies' boxes, not measured in Fusion.  Several bodies
+// split at once are cut one after another, and the new names given out by size
+// (separate.js#splitBody).
 export function splitStep(entry, bodies, toScene, report) {
   const f = { ...entry.entity, ...entry.inputs };
   const name = entry.name;
@@ -338,11 +340,11 @@ export function splitStep(entry, bodies, toScene, report) {
   };
   const split = items(f.splitBodies).map((b) => b.name);
   const made = items(entry.entity.bodies).map((b) => b.name);
-  if (split.length !== 1)
-    return skip(`it splits ${split.length} bodies at once`);
-  if (!bodies.has(split[0]))
-    return skip(`its body ${split[0]} was not imported`);
-  if (made.length < 2 || made[0] !== split[0])
+  if (!split.length) return skip("the dump doesn't say which body it splits");
+  const gone = split.find((n) => !bodies.has(n));
+  if (gone) return skip(`its body ${gone} was not imported`);
+  const newNames = made.filter((n) => !split.includes(n));
+  if (!newNames.length || split.some((n) => !made.includes(n)))
     return skip(`it makes ${made.length} bodies`);
   if (!entry.entity.isSplittingToolExtended)
     return skip("its splitting tool isn't extended to cut the whole body");
@@ -364,12 +366,12 @@ export function splitStep(entry, bodies, toScene, report) {
     return skip(
       `it splits with a ${kind(tool?.type) || "tool"}${tool?.surface ? ` (${tool.surface})` : ""}, not a plane`,
     );
-  const newNames = made.slice(1);
   for (const n of newNames) bodies.add(n);
   return {
     kind: "split",
     name,
     bodyName: split[0],
+    ...(split.length > 1 && { bodyNames: split }),
     newNames,
     point: new THREE.Vector3(...point).applyMatrix4(toScene).toArray(),
     normal: new THREE.Vector3(...normal).transformDirection(toScene).toArray(),
