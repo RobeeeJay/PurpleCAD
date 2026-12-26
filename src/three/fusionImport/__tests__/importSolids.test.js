@@ -465,7 +465,7 @@ describe("Fusion bodies with no timeline", () => {
       });
       expect(result.failed, said).toEqual(["Fillet1"]);
       expect(said).toContain(
-        "Split1: not rebuilt, because it splits 0 bodies at once",
+        "Split1: not rebuilt, because the dump doesn't say which body it splits",
       );
       expect(drawn, said).toEqual(asBar);
       expect(said).not.toContain("Not finished");

@@ -147,8 +147,11 @@ export function stepIO(step) {
       return { reads: bodies(step.bodyNames), writes: bodies(step.bodyNames) };
     case "split":
       return {
-        reads: bodies([step.bodyName]),
-        writes: bodies([step.bodyName, ...step.newNames]),
+        reads: bodies(step.bodyNames ?? [step.bodyName]),
+        writes: bodies([
+          ...(step.bodyNames ?? [step.bodyName]),
+          ...step.newNames,
+        ]),
       };
     case "remove":
       return {
@@ -189,7 +192,7 @@ function splitPattern(step, patterns) {
   for (const [name, copies] of patterns) {
     const n = copies.filter((c) => takes.has(c)).length;
     if (n > 0 && n < copies.length)
-      return `it changes only some of ${name}'s copies`;
+      return { name, why: `it changes only some of ${name}'s copies` };
   }
   return null;
 }
@@ -254,7 +257,10 @@ function patternWithItself(step, patterns) {
       copies.includes(step.target) &&
       step.tools.some((t) => copies.includes(t))
     )
-      return `it ${step.op === "difference" ? "cuts" : "intersects"} ${name}'s copies with each other`;
+      return {
+        name,
+        why: `it ${step.op === "difference" ? "cuts" : "intersects"} ${name}'s copies with each other`,
+      };
   return null;
 }
 
@@ -300,7 +306,7 @@ function addAxisLine(step, steps, sketchCurves) {
   delete step.axisToken;
 }
 
-export function planFromProbe(probe, { up } = {}) {
+export function planFromProbe(probe, { up, apart = new Set() } = {}) {
   const report = [];
   // Told, else the preference the probe recorded (version 3), else Z.
   up = up ?? probe?.upPreference ?? "Z";
@@ -310,6 +316,7 @@ export function planFromProbe(probe, { up } = {}) {
   const versionNote = probeVersionNote(probe.version);
   if (versionNote) report.push(versionNote);
   // Every step below knows a body, sketch or feature by its name.
+  const given = probe;
   const unique = uniqueNames(probe);
   probe = unique.probe;
   const past = entriesPastMarker(probe);
@@ -375,6 +382,7 @@ export function planFromProbe(probe, { up } = {}) {
   const canvases = [];
   // Each imported pattern's copies, which are one body here.
   const patterns = new Map();
+  const patternAt = new Map();
   // The construction planes planned so far, by token, for the sketches on
   // them; by name where a sketch's plane token matches none (nine sample
   // sketches name a plane by a token its own entry doesn't carry).
@@ -592,6 +600,14 @@ export function planFromProbe(probe, { up } = {}) {
       if (c) canvases.push({ ...c, at: steps.length });
     } else
       report.push(`${entry.name}: ${k || "this step"} is not imported yet`);
+    if (apart.has(at)) {
+      report.push(
+        `${entry.name}${NOT_IMPORTED}a later step changes only some of its copies`,
+      );
+      planned = [];
+      bodies.clear();
+      for (const b of before) bodies.add(b);
+    }
     planned = planned.filter(Boolean);
     const clash = (made) =>
       made
@@ -600,7 +616,16 @@ export function planFromProbe(probe, { up } = {}) {
           patternWithItself(s, patterns),
         ])
         .find(Boolean);
-    const why = clash(planned);
+    const clashing = clash(planned);
+    const why = clashing?.why;
+    // One body can't do for the copies then, so the pattern is planned again
+    // from Fusion's, each a body, where the probe has them.
+    const patternOf = patternAt.get(clashing?.name);
+    if (probe.timeline[patternOf]?.solids?.files && !apart.has(patternOf))
+      return planFromProbe(given, {
+        up,
+        apart: new Set([...apart, patternOf]),
+      });
     // A fillet of two bodies plans the one that was imported.
     const partial = report
       .slice(reported)
@@ -646,7 +671,10 @@ export function planFromProbe(probe, { up } = {}) {
       continue;
     }
     for (const s of planned) {
-      if (s.kind === "pattern") patterns.set(s.bodyName ?? s.name, s.copies);
+      if (s.kind === "pattern") {
+        patterns.set(s.bodyName ?? s.name, s.copies);
+        patternAt.set(s.bodyName ?? s.name, at);
+      }
       if (s.kind === "revolve") addAxisLine(s, steps, sketchCurves);
       entryOf.set(s, at);
       // A step that names its component is in that one, not the entry's.

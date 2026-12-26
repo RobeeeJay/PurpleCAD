@@ -32,6 +32,37 @@ static int InvalidFaces(const TopoDS_Shape& s) {
   return std::max(n, 1);
 }
 
+// The body a bevel started from is judged against on every try, and counting
+// it took nearly all the time of a refusal on a big one (a fillet itself 1%),
+// so the last one's counts are kept.  Holding the shape keeps its address from
+// being given to another.
+struct SourceCounts {
+  TopoDS_Shape shape;
+  int invalid = -1;
+  long open = -2;
+};
+
+static SourceCounts& CountsOf(const TopoDS_Shape& source) {
+  static thread_local SourceCounts last;
+  if (!last.shape.IsPartner(source)) {
+    last = SourceCounts();
+    last.shape = source;
+  }
+  return last;
+}
+
+static int SourceInvalidFaces(const TopoDS_Shape& source) {
+  SourceCounts& c = CountsOf(source);
+  if (c.invalid < 0) c.invalid = InvalidFaces(source);
+  return c.invalid;
+}
+
+static long SourceOpenEdges(const TopoDS_Shape& source) {
+  SourceCounts& c = CountsOf(source);
+  if (c.open < -1) c.open = OpenEdgeCount(source, 0.01);
+  return c.open;
+}
+
 // Did the bevel break the body?  Judged against the user's body as it was,
 // not against an ideal: an imported mesh can arrive already failing BRepCheck
 // or with a sliver gap in its surface (MultiSystem2's base has 3 open edges,
@@ -42,12 +73,12 @@ static int InvalidFaces(const TopoDS_Shape& s) {
 // the broken bevels this check exists for open hundreds of edges -- is still
 // refused.
 bool BevelBrokeBody(const TopoDS_Shape& result, const TopoDS_Shape& source) {
-  const bool valid = BRepCheck_Analyzer(result).IsValid();
+  const int invalid = InvalidFaces(result);
+  if (invalid > 0 && invalid > SourceInvalidFaces(source)) return true;
   const long open = OpenEdgeCount(result, 0.01);
-  if (valid && open == 0) return false;
   if (open < 0) return true;
-  if (!valid && InvalidFaces(result) > InvalidFaces(source)) return true;
-  const long sourceOpen = OpenEdgeCount(source, 0.01);
+  if (invalid == 0 && open == 0) return false;
+  const long sourceOpen = SourceOpenEdges(source);
   return sourceOpen < 0 || open > sourceOpen;
 }
 // OCC's fillet can come back closed and geometrically sound yet failing
@@ -66,7 +97,7 @@ bool BevelBrokeBody(const TopoDS_Shape& result, const TopoDS_Shape& source) {
 static TopoDS_Shape RepairedBevel(const TopoDS_Shape& result,
                                   const TopoDS_Shape& source) {
   const long open = OpenEdgeCount(result, 0.01);
-  if (open < 0 || (open > 0 && open > OpenEdgeCount(source, 0.01)))
+  if (open < 0 || (open > 0 && open > SourceOpenEdges(source)))
     return TopoDS_Shape();
   ShapeFix_Shape fix(result);
   fix.Perform();

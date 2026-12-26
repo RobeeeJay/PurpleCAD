@@ -1,6 +1,7 @@
 // Bevels: chamfer and fillet.  Whether one broke the body it was made on is
 // occ_bevel_check.cc's to say.
 #include "occ_core.h"
+#include <memory>
 #include <ShapeBuild_ReShape.hxx>
 #include <ShapeUpgrade_ShapeDivideAngle.hxx>
 #include <BRepTools_History.hxx>
@@ -593,7 +594,13 @@ Val ChamferShape(Js& js) {
     if (const int made = onBlock()) return made;
     if (const int made = inTurn()) return made;
     if (const int made = toFaceEnd()) return made;
-    return apart();
+    if (const int made = apart()) return made;
+    try {
+      return unnamed(BevelPastHollows(shape, pickedOn(shape),
+                                      std::max(amount, other), "chamfer", ways));
+    } catch (const std::exception&) {
+      return 0;
+    }
   };
 
   try {
@@ -670,6 +677,18 @@ Val ChamferShape(Js& js) {
   }
 }
 
+// Whether every face beside the picks is flat or one of the round kinds.
+static bool BetweenPlainFaces(const TopoDS_Shape& s,
+                              const std::vector<SelectedEdge>& picked) {
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(s, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  for (const auto& se : picked)
+    for (const TopoDS_Shape& f : edgeFaces.FindFromKey(se.edge))
+      if (BRepAdaptor_Surface(TopoDS::Face(f)).GetType() > GeomAbs_Torus)
+        return false;
+  return true;
+}
+
 // filletShape(id, subGeo, radius) → newShapeId
 // Mirrors filletShapeBy() from operations.js.
 Val FilletShape(Js& js) {
@@ -712,10 +731,11 @@ Val FilletShape(Js& js) {
   // The picks as edges of a changed copy: each one's replacement, or itself
   // when the copy left it alone; an edge that was removed is lost (and
   // RequireAllPicked refuses the retry).
-  auto carried = [&](auto replacementsOf) {
+  using Edges = std::vector<TopoDS_Edge>;
+  auto carried = [&](const Edges& from, auto replacementsOf) {
     std::vector<TopoDS_Edge> out;
     TopTools_IndexedMapOfShape seen;
-    for (const auto& e : pickedEdges)
+    for (const auto& e : from)
       for (const TopoDS_Shape& r : replacementsOf(e))
         for (TopExp_Explorer ex(r, TopAbs_EDGE); ex.More(); ex.Next())
           if (seen.Add(ex.Current()) > (int)out.size())
@@ -723,16 +743,60 @@ Val FilletShape(Js& js) {
     return out;
   };
 
-  auto onUnified = [&](double k) {
-    const Unified u = UnifyWithinATurn(shape);
+  // Made once: a chain tried edge by edge asks for it each time.
+  std::unique_ptr<Unified> unified;
+  auto merged = [&]() -> const Unified& {
+    if (!unified) unified = std::make_unique<Unified>(UnifyWithinATurn(shape));
+    return *unified;
+  };
+  auto onUnified = [&](const Edges& edges, double k) {
+    const Unified& u = merged();
     const Handle(BRepTools_History) h = u.history;
-    return attempt(u.shape, carried([&](const TopoDS_Edge& e) {
+    return attempt(u.shape, carried(edges, [&](const TopoDS_Edge& e) {
       TopTools_ListOfShape r;
       if (h->IsRemoved(e)) return r;
       r = h->Modified(e);
       if (r.IsEmpty()) r.Append(e);
       return r;
     }), k);
+  };
+  // MakeFillet on the body, then on copies mended for it.
+  auto built = [&](const Edges& edges) -> TopoDS_Shape {
+    try {
+      return attempt(shape, edges);
+    } catch (const InvalidBevel&) {
+      if (FaceCount(merged().shape) >= FaceCount(shape)) throw;
+      return onUnified(edges, 1);
+    } catch (const std::exception&) {
+      // Retry on a same-domain-unified copy — see ChamferShape.  Sliver
+      // coplanar faces / hairline seams left by booleans, shell or timeline
+      // regeneration make MakeFillet reject an otherwise-valid radius.
+      try {
+        return onUnified(edges, 1);
+      } catch (const InvalidBevel&) {
+        throw;
+      } catch (const std::exception&) {
+        // Then on a copy whose faces of revolution are cut into quarter
+        // turns.  A face that goes more than a full turn round its surface --
+        // which UnifyWithinATurn keeps our unions from making, but an
+        // imported body can still bring -- makes MakeFillet's walk along its
+        // edges fail (StripeStatus WalkingFailure) at any radius; cut up, the
+        // walk succeeds (measured on the Fusion medal's rim face, 0 to 7.67
+        // rad).  This used to split only CLOSED faces, and was credited with
+        // fixing the medal's fillet: that face isn't closed (it's open at the
+        // hook), nothing was split that mattered, and the fillet "worked"
+        // because the rim edge failed to re-match on the copy and was
+        // silently left out.  The picks are carried across now.
+        ShapeUpgrade_ShapeDivideAngle divide(M_PI / 2, shape);
+        divide.Perform();
+        const Handle(ShapeBuild_ReShape) ctx = divide.GetContext();
+        return attempt(divide.Result(), carried(edges, [&](const TopoDS_Edge& e) {
+          TopTools_ListOfShape r;
+          r.Append(ctx->Apply(e));
+          return r;
+        }));
+      }
+    }
   };
   auto plain = [&](const TopoDS_Shape& s,
                    const std::vector<SelectedEdge>& edges) {
@@ -780,7 +844,7 @@ Val FilletShape(Js& js) {
           } catch (const InvalidBevel&) {
             throw;
           } catch (const std::exception&) {
-            return onUnified(k);
+            return onUnified(pickedEdges, k);
           }
         });
     return s.IsNull() ? 0 : StoreShape(s);
@@ -792,46 +856,26 @@ Val FilletShape(Js& js) {
     if (const int made = inTurn()) return made;
     if (const int made = toFaceEnd()) return made;
     if (const int made = apart()) return made;
-    return alone({ways[3]});
+    if (const int made = alone({ways[3]})) return made;
+    return alone({[&](const TopoDS_Shape& s,
+                      const std::vector<SelectedEdge>& es) {
+      // Splines take seconds an edge, and none has been seen to work alone
+      // after failing in its chain.
+      if (!BetweenPlainFaces(s, es)) return TopoDS_Shape();
+      std::vector<BevelWay> each = ways;
+      each.insert(each.begin(), [&](const TopoDS_Shape&,
+                                    const std::vector<SelectedEdge>& one) {
+        firstLength = -1;
+        return built({one[0].edge});
+      });
+      return BevelApart(s, es, radius, "fillet", each, true);
+    }, [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+      return BevelPastHollows(s, es, radius, "fillet", ways);
+    }});
   };
 
   try {
-    TopoDS_Shape result;
-    try {
-      result = attempt(shape, pickedEdges);
-    } catch (const InvalidBevel&) {
-      if (FaceCount(UnifyWithinATurn(shape).shape) >= FaceCount(shape)) throw;
-      result = onUnified(1);
-    } catch (const std::exception&) {
-      // Retry on a same-domain-unified copy — see ChamferShape.  Sliver
-      // coplanar faces / hairline seams left by booleans, shell or timeline
-      // regeneration make MakeFillet reject an otherwise-valid radius.
-      try {
-        result = onUnified(1);
-      } catch (const InvalidBevel&) {
-        throw;
-      } catch (const std::exception&) {
-        // Then on a copy whose faces of revolution are cut into quarter
-        // turns.  A face that goes more than a full turn round its surface --
-        // which UnifyWithinATurn keeps our unions from making, but an
-        // imported body can still bring -- makes MakeFillet's walk along its
-        // edges fail (StripeStatus WalkingFailure) at any radius; cut up, the
-        // walk succeeds (measured on the Fusion medal's rim face, 0 to 7.67
-        // rad).  This used to split only CLOSED faces, and was credited with
-        // fixing the medal's fillet: that face isn't closed (it's open at the
-        // hook), nothing was split that mattered, and the fillet "worked"
-        // because the rim edge failed to re-match on the copy and was
-        // silently left out.  The picks are carried across now.
-        ShapeUpgrade_ShapeDivideAngle divide(M_PI / 2, shape);
-        divide.Perform();
-        const Handle(ShapeBuild_ReShape) ctx = divide.GetContext();
-        result = attempt(divide.Result(), carried([&](const TopoDS_Edge& e) {
-          TopTools_ListOfShape r;
-          r.Append(ctx->Apply(e));
-          return r;
-        }));
-      }
-    }
+    const TopoDS_Shape result = built(pickedEdges);
     if (result.IsNull()) return js.makeNumber(0);
     return js.makeNumber(StoreShape(result));
   } catch (const InvalidBevel& e) {

@@ -209,7 +209,10 @@ TopoDS_Shape RememberedOr(const Digest& key,
     g_rememberedFaces -= g_remembered.back().faces;
     g_remembered.pop_back();
   }
-  return result;
+  // The copy the next caller gets, not the original: the two write out
+  // differently, so a slow step built on this one was not found the first
+  // time it was asked for again.
+  return copyOf(g_remembered.front().shape);
 }
 
 int RememberedHits() { return g_rememberedHits; }

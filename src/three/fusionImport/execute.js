@@ -34,7 +34,7 @@ import { addLoft, addRevolve, addSweep, lumpNames } from "./sweeps.js";
 import { addMeshStep } from "./meshes.js";
 import { addSolids, removeBody } from "./solids.js";
 import { canBring, stepCheck } from "./check.js";
-import { addBevelSets, bevelParts } from "./bevelSets.js";
+import { addBevelSets, bevelParts, pickParts } from "./bevelSets.js";
 import { nameNewBodies } from "./newBodyNames.js";
 import { separateBodies, splitBody } from "./separate.js";
 import { taperBody } from "./taper.js";
@@ -815,14 +815,14 @@ export async function executeFusionPlan(
           `${step.name}: Fusion's ${step.copies.length} copies (${step.copies[0]} to ${step.copies.at(-1)}) are one body here, "${label}"`,
         );
         await waitForSettled();
-      } else if (step.kind === "pushpull") {
-        const id = bodies.get(step.bodyName);
-        await addPushPull(step, id);
-        built.push({ step: step.name, id });
-      } else if (step.kind === "deleteFaces") {
-        const id = bodies.get(step.bodyName);
-        await addDeleteFaces(step, id);
-        built.push({ step: step.name, id });
+      } else if (step.kind === "pushpull" || step.kind === "deleteFaces") {
+        const edit = step.kind === "pushpull" ? addPushPull : addDeleteFaces;
+        const parts = await pickParts(step, bodies);
+        if (!parts) throw new Error("its faces can't be told apart by body");
+        for (const [id, part] of parts) {
+          await edit(part, id);
+          built.push({ step: step.name, id });
+        }
       } else if (step.kind === "emboss") {
         const id = bodies.get(step.bodyName);
         const profiles = embossProfiles(step, sketches, sketchTexts);

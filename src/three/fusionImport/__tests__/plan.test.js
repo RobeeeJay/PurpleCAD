@@ -285,7 +285,7 @@ describe("planFromProbe", () => {
       "Apart: not imported yet, because its faces aren't all flat and facing one way",
       "Both: not imported yet, because its body Other was not imported",
       "Steps: not imported yet, because its faces are at different heights and it runs to a face",
-      "Thinner: not imported yet, because it offsets faces of 2 bodies at once",
+      "Thinner: not imported yet, because its body Other was not imported",
     ])
       expect(plan.report).toContain(line);
   });
@@ -1322,14 +1322,46 @@ describe("rectangular patterns", () => {
         ],
       }),
     );
+    // One body's copies are its own, though Fusion doesn't name them after it.
+    probe.timeline.push(
+      rectangularPattern("Plain", ["Lid"], ["Body7", "Body8"], {
+        one: [3, 3, [0, 1, 0]],
+      }),
+      // A negative distance runs back along its direction.  Fusion lists only
+      // the body it copied here, and the probe the ones it found afterwards.
+      {
+        ...rectangularPattern("Back", ["Lid"], [], {
+          one: [3, -2, [0, 0, 1]],
+          extent: false,
+          at: [
+            [0, 0, 0],
+            [0, 0, -4],
+          ],
+        }),
+        solids: {
+          files: [{ file: "x.step", bodies: [body("Down 1"), body("Down 2")] }],
+          gone: [],
+        },
+      },
+    );
     const plan = planFromProbe(probe);
-    expect(plan.report.join("\n")).not.toMatch(/R-Pattern1|Spaced/);
+    const back = plan.steps.find((s) => s.name === "Back");
+    expect(back?.copies, plan.report.join("\n")).toEqual(["Down 1", "Down 2"]);
+    expect(back.grid).toMatchObject({ countX: 1, countY: 3, countZ: 1 });
+    expect(back.grid.dy).toBeCloseTo(-2, 12);
+    expect(plan.steps.find((s) => s.name === "Plain")).toMatchObject({
+      source: "Lid",
+      copies: ["Body7", "Body8"],
+    });
+    expect(plan.report.join("\n")).not.toMatch(/R-Pattern1|Spaced|Plain/);
     const grid = { countX: 2, countY: 1, countZ: 2, dx: -4, dy: 0, dz: -3 };
     const patterns = plan.steps.filter((s) => s.kind === "pattern");
     expect(patterns.map((s) => s.bodyName)).toEqual([
       "R-Pattern1 (Plate)",
       "R-Pattern1 (Lid)",
       "Spaced",
+      "Plain",
+      "Back",
     ]);
     expect(patterns[0]).toMatchObject({
       patternType: "rectangular",
@@ -1379,6 +1411,61 @@ describe("rectangular patterns", () => {
     expect(plan.steps.map((s) => s.name)).not.toContain("Some");
     expect(plan.report).toContain(
       "Some: not imported yet, because it changes only some of R-Pattern1 (Plate)'s copies, which PurpleCAD makes as one body",
+    );
+  });
+
+  // A card holder's pattern built as one body left two cuts and a join of
+  // single copies with nothing to work on, and the finished part was wrong.
+  it("takes Fusion's copies when a later step changes only some of them", () => {
+    const probe = plateAndLid();
+    const solid = (name, x) => ({
+      ...body(name),
+      isSolid: true,
+      volume: 1,
+      min: [x, 0, 0],
+      max: [x + 1, 1, 1],
+    });
+    probe.timeline.push(
+      {
+        ...rectangularPattern("R-Pattern1", ["Plate"], ["Body7", "Body8"], {
+          one: [3, 3, [0, 1, 0]],
+        }),
+        solids: {
+          files: [
+            {
+              file: "copies.step",
+              bodies: [solid("Body7", 3), solid("Body8", 6)],
+            },
+          ],
+          gone: [],
+        },
+      },
+      {
+        name: "Some",
+        entityType: "adsk::fusion::CombineFeature",
+        entity: {
+          operation: 0,
+          isKeepToolBodies: false,
+          isNewComponent: false,
+        },
+        inputs: {
+          targetBody: body("Lid"),
+          toolBodies: { items: [body("Body7")] },
+        },
+      },
+    );
+    const plan = planFromProbe(probe);
+    expect(plan.steps.filter((s) => s.kind === "pattern")).toEqual([]);
+    expect(plan.steps.find((s) => s.name === "R-Pattern1")).toMatchObject({
+      kind: "solids",
+      bodies: [{ name: "Body7" }, { name: "Body8" }],
+    });
+    expect(plan.steps.find((s) => s.name === "Some")).toMatchObject({
+      kind: "combine",
+      tools: ["Body7"],
+    });
+    expect(plan.report).toContain(
+      "R-Pattern1: not rebuilt, because a later step changes only some of its copies",
     );
   });
 

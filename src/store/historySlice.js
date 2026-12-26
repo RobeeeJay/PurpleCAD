@@ -617,15 +617,18 @@ export const createHistorySlice = (set) => ({
         i.id === id ? Object.assign({}, i, { name: trimmed }) : i,
       );
 
+      const named = (item) =>
+        item?.id === id ? { ...item, name: trimmed } : item;
       const newHistory = state.history.map((entry) => {
         const inst = entry.instruction;
-        if (inst.type === "create" && inst.item && inst.item.id === id) {
-          return Object.assign({}, entry, {
-            instruction: Object.assign({}, inst, {
-              item: Object.assign({}, inst.item, { name: trimmed }),
-            }),
-          });
-        }
+        if (inst.type === "create" && inst.item?.id === id)
+          return { ...entry, instruction: { ...inst, item: named(inst.item) } };
+        // A split's piece, or one prism of several.
+        if (inst.type === "createGroup" && inst.items?.some((i) => i.id === id))
+          return {
+            ...entry,
+            instruction: { ...inst, items: inst.items.map(named) },
+          };
         return entry;
       });
 

@@ -512,6 +512,7 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   `occ_bevel.cc` (chamfer/fillet), `occ_bevel_check.cc` (whether one left the
   body sound), `occ_face_end.cc` (a bevel exactly as
   wide as a face), `occ_block_bevel.cc` (a bevel that runs into something),
+  `occ_bevel_past.cc` (a bevel with a hollow in its way),
   `occ_corner_chamfer.cc` (a chamfer as wide as a rounded corner's radius), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
   `occ_pushpull.cc` (push/pull and Offset Faces), `occ_offset_prism.cc`
@@ -633,14 +634,15 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   repair turned a holder that came out right into one 1.3% too big with half
   its fillet missing, and made no other design better.
 
-- **A slow boolean's result is remembered under its inputs' exact shape**
+- **A slow boolean's, loft's or push/pull's result is remembered under its
+  inputs' exact shape**
   (`RememberedOr`, occ_kernel.cc).  Every op rebuilds its body from the whole
   recipe, so each later step ran the first slow boolean again: a Fusion
   speaker's import did one 7 s cut nine times in its first two minutes and
   hadn't finished after 18; it takes 124 s now.  The digest is of the shapes
   as written out (`BinTools`), never of ids or addresses, so an answer can't
   go stale, and a copy is kept and a copy handed back, because OCC widens
-  tolerances in place.  A test that replays a boolean of over 0.1 s to see
+  tolerances in place.  A test that replays one of these over 0.1 s to see
   whether it varies has to call `clearAll` between runs, or it compares a
   result with itself.
 
@@ -950,9 +952,20 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   refuses rather than guess: beside a cone or a slope that may be a chamfer
   and beside a fillet (Fusion carries all of them along), when a piece
   reaches a face that isn't beside the moving ones, when one face's end
-  position cuts through what another sweeps (a sliver stayed behind), and on
-  splines, which don't run on. Each refusal has a test in
-  `offsetPieces.test.js` that fails with that check off.
+  position cuts through what another sweeps (a sliver stayed behind), and
+  when the moving face is itself a spline (a thread's flank took half a
+  minute and never came out). Each refusal has a test in
+  `offsetPieces.test.js` that fails with that check off, the last one
+  excepted.
+  A NEIGHBOUR may be a spline: `RunOn` carries it on along its tangents. A
+  piece may reach another face by up to 1% of the moving faces' area, which
+  is clipping it at a corner; Fusion's volumes agree at 0.04% and 0.3%, and
+  at 17% (a harness box) Fusion took only what the face itself sweeps.
+  **Never check an amount moved as the difference of two whole volumes
+  alone.** On a speaker's back that difference read 0.3% short of pieces that
+  were right to 1e-5, and the answer was thrown away; `LostWithin` measures
+  again inside a box round the pieces. No synthetic body found so far needs
+  it (the errors mostly cancel); four captured Fusion offsets do.
 - **`MakeChamfer` / `MakeFillet` can say `IsDone()` and hand back a broken
   solid.** A bevel wider than the material it runs along -- 1 mm off both
   sides of a cog's 1.4 mm tooth tips, 0.6 mm off both rims of a 1.0 mm wall --
@@ -1218,6 +1231,40 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
     the solid classifier, then in the booleans. Walls whose outline shows them
     plain aren't asked about now (`PlainByOutline`), and over 100 picks
     `BevelApart` isn't tried.
+  - A chain OCC refuses can still build EDGE BY EDGE (`BevelApart`'s
+    `eachEdge`, fillets only): a slot whose walls come down where the body's
+    own rounded end begins. Each round stops square at an inside corner, so
+    the nub between two of them is made from the two rounds slid on past it
+    (`NubBetween`; checked against the corner's worked-out volume). Refused
+    where three picks meet, which takes a piece of ball, beside splines, and
+    over 12 picks: those only cost time.
+  - A captured body is not the import's body. A doorbell mount's fillet built
+    from a capture and is still refused in a real import: the capture only
+    worked because the quarter-turn split handed MakeFillet an INVALID copy
+    that happened to suit it. Neither its loose vertex tolerances (5 um) nor
+    its cylinders starting on their seam is the cause: both were taken away,
+    and it was still refused. Re-import before counting a step as fixed.
+- **A hole, slot or pocket within reach of an edge stops MakeFillet, and
+  Fusion's round runs on past it.** `BevelPastHollows` (occ_bevel_past.cc, the
+  last way tried) closes the hollow up (`BRepAlgoAPI_Defeaturing`), bevels the
+  body without it, and takes what that took from the body itself; at an inside
+  corner it adds instead. The test is exact: the block rounded without its
+  hollow, then the hollow cut out (`filletPastHollows.test.js`), and an
+  enclosure's magnet doors come out at Fusion's volume.
+  - What the round ends on has to be there. A lens case's underside is a
+    0.4 mm strip beside the edge; the face beyond it was closed as a hollow and
+    the round came out 7% bigger than Fusion's. `RestsOnBody` refuses that, and
+    a bevel that loses over 5% of itself to the hollow is refused too.
+  - A limit of half the body's faces, meant to keep refusals quick, threw out
+    both magnet doors, whose pocket has more faces than the door around it.
+    It's a limit on the count (60) now.
+- **A refused bevel's time goes on CHECKING, not bevelling.** In a 3 s sample
+  of a chess board's refusal MakeFillet was 1%; the rest was `BRepCheck` and
+  the open-edge mesh. `BevelBrokeBody` therefore keeps the source body's
+  counts between tries and doesn't mesh a result it already knows is invalid
+  (`occ_bevel_check.cc`; 90 captured bevels went from 175 to 160 s). That
+  board's ten-edge fillet still takes 44 s to refuse, 23 before the
+  edge-by-edge way existed.
 - **A round WIDER than the face beside its edge is tall runs over that face
   and is cut off by the face beyond.** Fusion does that (a tape dispenser
   rounds 0.375 mm reliefs by 0.4 mm; its STEP has the torus running past the

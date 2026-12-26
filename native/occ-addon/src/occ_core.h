@@ -375,9 +375,25 @@ TopoDS_Shape BevelInTurn(const TopoDS_Shape& shape,
                          const std::vector<BevelWay>& ways);
 // Each chain bevelled on the body by itself, and what it takes off cut from
 // it (occ_block_bevel.cc); null as above, or when one adds material.
+// A bevel with a hole, a slot or a pocket in its way: made with the hollow
+// closed up, and what it took taken off the body (occ_bevel_past.cc).  Null
+// when nothing is in its way, or it would hang over the hollow.
+TopoDS_Shape BevelPastHollows(const TopoDS_Shape& body,
+                              const std::vector<SelectedEdge>& picked,
+                              double size, const char* what,
+                              const std::vector<BevelWay>& ways);
+
+// Whether the faces round these can be run on until they meet without OCC
+// taking minutes over it (occ_face_end.cc).
+bool ClosesQuickly(const TopoDS_Shape& s, const std::vector<TopoDS_Face>& strips);
+
+// The pick on a body that has changed elsewhere; a null edge when it's gone.
+SelectedEdge SamePickIn(const TopoDS_Shape& body, const SelectedEdge& pick);
+
 TopoDS_Shape BevelApart(const TopoDS_Shape& body,
                         const std::vector<SelectedEdge>& picked, double size,
-                        const char* what, const std::vector<BevelWay>& ways);
+                        const char* what, const std::vector<BevelWay>& ways,
+                        bool eachEdge = false);
 
 // A round wider than a face beside its edge is tall, run over that face and
 // cut off where it meets the face beyond (occ_overflow.cc); null if not so.

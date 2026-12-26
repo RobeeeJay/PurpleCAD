@@ -128,7 +128,7 @@ export function rectangularPatternSteps(entry, bodies, toScene, report) {
     .filter((x) => x.q !== 1);
   if (
     !dirs.length ||
-    dirs.some((x) => !Number.isInteger(x.q) || x.q < 1 || !(x.d > 0) || !x.u) ||
+    dirs.some((x) => !Number.isInteger(x.q) || x.q < 1 || !x.d || !x.u) ||
     ![0, 1].includes(f.patternDistanceType)
   )
     return skip("the dump doesn't give its counts, distances and directions");
@@ -197,8 +197,14 @@ export function rectangularPatternSteps(entry, bodies, toScene, report) {
     grid3[`d${key.toLowerCase()}`] = v.getComponent(axis);
   }
   const count = dirs.reduce((n, { q }) => n * q, 1);
-  const made = items(entry.entity.bodies).map((b) => b.name);
   const names = new Set(sources.map((s) => s.name));
+  let made = items(entry.entity.bodies).map((b) => b.name);
+  // Fusion can list the sources alone, and the probe then has the copies
+  // among the bodies it wrote out after the step (version 19).
+  if (made.every((n) => names.has(n)))
+    made = (entry.solids?.files ?? [])
+      .flatMap((f) => f.bodies.map((b) => b.name))
+      .filter((n) => !bodies.has(n));
   // By Fusion's names, which uniqueNames.js may have changed.
   const fusion = new Map(
     [...sources, ...items(entry.entity.bodies)].map((b) => [
@@ -212,7 +218,11 @@ export function rectangularPatternSteps(entry, bodies, toScene, report) {
         fusion.get(n).startsWith(`${source} (`) &&
         /^ \(\d+\)$/.test(fusion.get(n).slice(source.length)),
     );
-  const groups = sources.map((s) => copiesOf(fusion.get(s.name)));
+  // One body's copies need no telling apart, whatever Fusion called them.
+  const groups =
+    sources.length > 1
+      ? sources.map((s) => copiesOf(fusion.get(s.name)))
+      : [made.filter((n) => !names.has(n))];
   if (
     groups.some((g) => g.length !== count - 1) ||
     made.some((n) => !names.has(n) && !groups.some((g) => g.includes(n)))
