@@ -4,6 +4,7 @@
 // all, so nothing on the timeline said a split had happened.
 import { describe, it, expect, beforeEach } from "vitest";
 import { useStore } from "../../store";
+import { replayUpTo } from "../internals.js";
 
 const s = () => useStore.getState();
 const labels = () => s().history.map((h) => h.label);
@@ -67,6 +68,17 @@ describe("a plane split", () => {
   it("is one Split step, not two Added steps", () => {
     cut();
     expect(labels()).toEqual(["Scene created", "Added", "Split"]);
+  });
+
+  // The rename used to reach only bodies made on their own, so a piece took
+  // its old name back at the next replay.
+  it("keeps a renamed piece's name when the timeline is replayed", () => {
+    cut();
+    s().renameItem(12, "Tail");
+    const replayed = replayUpTo(s().history, s().history.length - 1);
+    expect(replayed.map((i) => i.name)).toEqual(
+      expect.arrayContaining(["Block (1)", "Tail"]),
+    );
   });
 
   it("records which body it cut, for the timeline to name it", () => {
