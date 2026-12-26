@@ -2098,6 +2098,11 @@ sources are picked) that reuses the creation UI.
   A text shape's `contours` are therefore NOT always straight text
   at its anchor: rebuild one through `makePathTextShape` when it has `path`,
   never `makeTextShape` (`ensureTextContours` does this).
+- **opentype.js refuses a whole font for one character map it can't read.**
+  Format 6 (Helvetica, Times, Courier, Silom...) left those fonts listed in the
+  Text dialog and failing to load, silently. `withReadableCmap` rewrites it as
+  format 12 first; every parse of a font file goes through it
+  (`ttfLoader.test.js`).
 - **Sketch region finding enumerates EVERY simple cycle -- and that explodes
   on overlap.** `findClosedLoopsWithShapes` returns each cycle through the split
   arcs/lines, which includes every union of adjacent regions, and

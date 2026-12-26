@@ -9,6 +9,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import opentype from "opentype.js";
+import { withReadableCmap } from "../../fontCmap.js";
 import { setLocalFontSource } from "../../sketchText.js";
 import { ensureOcc } from "../../occ/init.js";
 import { useStore } from "../../../store";
@@ -74,7 +75,9 @@ setLocalFontSource(async () => {
           face.byteOffset + face.length,
         );
         try {
-          const font = opentype.parse(buffer, { lowMemory: true });
+          const font = opentype.parse(withReadableCmap(buffer), {
+            lowMemory: true,
+          });
           // getEnglishName misses a name kept only per platform (Kefa III's).
           const name = (key) =>
             ["windows", "macintosh", "unicode"]

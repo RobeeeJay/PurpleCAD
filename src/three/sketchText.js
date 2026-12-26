@@ -4,6 +4,7 @@
 // pure geometry, so it's safe to import from rendering, preview, and the store.
 
 import { FontLoader } from "three/examples/jsm/loaders/FontLoader.js";
+import { withReadableCmap } from "./fontCmap.js";
 // Vendored from three@0.180 — three 0.181+ no longer ships examples/fonts in
 // the npm package.  Same SIL-licensed typeface JSONs, served from our bundle.
 import helvetiker from "../assets/fonts/helvetiker_regular.typeface.json";
@@ -75,8 +76,11 @@ export async function enumerateSystemFonts() {
           if (cut) systemFontCuts.set(`${f.family} ${cut}`, f);
           // Keep one representative file per family, preferring its Regular cut.
           const have = map.get(f.family);
-          if (!have || /regular|book/i.test(f.style || ""))
-            map.set(f.family, f);
+          // Not "Book Italic", which Bodoni 72 lists after its Book.
+          const regular =
+            /regular|book/i.test(f.style || "") &&
+            !/italic|oblique/i.test(f.style);
+          if (!have || regular) map.set(f.family, f);
         }
         return map;
       })();
@@ -133,7 +137,7 @@ export async function ensureFontLoaded(id) {
     // which breaks unit tests that partially mock "three"; this path only runs
     // when a user picks a system TTF font, so defer loading until then.
     const { TTFLoader } = await import("./vendor/TTFLoader.js");
-    const font = loader.parse(new TTFLoader().parse(buf));
+    const font = loader.parse(new TTFLoader().parse(withReadableCmap(buf)));
     loadedSystemFonts.set(id, font);
     return true;
   } catch {
