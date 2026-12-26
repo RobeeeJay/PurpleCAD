@@ -393,6 +393,11 @@ TopoDS_Wire PlanarLoopWire(const double* pts, size_t n, const double* runs,
 // edge passes BRepCheck.
 double Loosest(const TopoDS_Shape& s);
 
+// A boolean whose volumes add up (occ_boolean_check.cc).
+enum class BooleanKind { Union, Cut, Common };
+TopoDS_Shape BalancedBoolean(BooleanKind kind, const TopTools_ListOfShape& args,
+                             const TopTools_ListOfShape& tools, double fuzzy);
+
 // A shape's signed volume, each face to `eps` of what it adds (occ_io.cc).
 // BRepGProp's plain integral has a fixed order and was 6% off on a meter's
 // case, and -25 for 21 on two bodies 500 apart, so it can't decide anything.

@@ -507,6 +507,8 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   face matching), `occ_names.cc` (persistent face and edge names),
   `occ_build.cc` (primitives, sweeps,
   transforms), `occ_modify.cc` (boolean, draft, shell, hole, thread),
+  `occ_boolean_check.cc` (whether a boolean's volumes add up, and what is
+  tried when they don't),
   `occ_bevel.cc` (chamfer/fillet), `occ_bevel_check.cc` (whether one left the
   body sound), `occ_face_end.cc` (a bevel exactly as
   wide as a face), `occ_block_bevel.cc` (a bevel that runs into something),
@@ -607,6 +609,29 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   one on a second go. Both goes work on COPIES: the unifier writes to the
   body it is given, so a second go on the same body stayed broken, and a
   bevel's retry spoiled the stored body (`filletPicks.test.js`).
+
+- **Two flat faces a hair out of line make OCC's booleans wrong, silently.**
+  Planes 1e-8 to 1e-5 rad apart (bodies read back from STEP, whose numbers
+  are rounded) cross along a line in the middle of both faces, and OCC cuts
+  along it instead of taking them as one. A bar laid along a plate's side
+  that far out, 400 at random, where the right volume is known exactly: 59
+  joins, 57 commons and 23 cuts wrong, all but a few BRepCheck-valid, and a
+  larger fuzzy value cured none of the joins. The tell is a vertex
+  tolerance grown to millimetres, or bodies that meet reported as not
+  meeting. `BalancedBoolean` (occ_boolean_check.cc) looks for either, checks
+  that what is cut away and what is left make up the body, and if not turns
+  the tool so each of its flat faces lies in the plane it is within 1e-5 of
+  (none of 1,600 bars wrong after), then tries looser fits (an arm's screw
+  recess needed 1e-4). A result with neither tell is returned exactly as it
+  was. Two traps on the way: OCC widens its INPUTS' tolerances, so a retry
+  needs copies taken first, and `SetNonDestructive`, meant for that, gives
+  other (worse) answers. "Shares nothing and is whole" also adds up, so it
+  isn't believed where a face had to be lined up (`nearlyFlushBoolean.test.js`).
+  **Not kept: repairing a valid body's face that a boolean broke.** A slug
+  tent's join left a leg it never touched with a wire crossing itself, and
+  `ShapeFix_Face` cured it exactly; but over the 201 Fusion designs the same
+  repair turned a holder that came out right into one 1.3% too big with half
+  its fillet missing, and made no other design better.
 
 - **A slow boolean's result is remembered under its inputs' exact shape**
   (`RememberedOr`, occ_kernel.cc).  Every op rebuilds its body from the whole
@@ -2085,7 +2110,8 @@ sources are picked) that reuses the creation UI.
   An outline must have no zero-length segment: OCC's wire builder rejects the
   whole profile (the cog's first cut had a duplicated base-circle point).
   Text can also follow a path (`textOnPath.js`): the shape is still `text`,
-  with `path: { offset, align, flip, spacing, below }`, and a `textPath`
+  with `path: { offset, align, flip, spacing, below, mirror }` (`mirror` only
+  from a Fusion import, and carried through the dialog unseen), and a `textPath`
   constraint names the picked shape by `pathIdx`. The path runs on through
   every line, arc and bezier joined end to end with it by coincidents
   (`pathChain`), so hand `makePathTextShape` the chain, not
@@ -2098,6 +2124,17 @@ sources are picked) that reuses the creation UI.
   A text shape's `contours` are therefore NOT always straight text
   at its anchor: rebuild one through `makePathTextShape` when it has `path`,
   never `makeTextShape` (`ensureTextContours` does this).
+- **A volume check can't see mirrored lettering.** Three Fusion designs extrude
+  text against its sketch's normal; trying the other way and keeping it when
+  Fusion's volume matched "fixed" them, with the letters back to front. The
+  text's outline showed it: a text drawn on a sketch's far side is a mirror
+  image in it (`letterPose.js`). Before trusting a match by volume, ask what
+  else has that volume.
+- **opentype.js refuses a whole font for one character map it can't read.**
+  Format 6 (Helvetica, Times, Courier, Silom...) left those fonts listed in the
+  Text dialog and failing to load, silently. `withReadableCmap` rewrites it as
+  format 12 first; every parse of a font file goes through it
+  (`ttfLoader.test.js`).
 - **Sketch region finding enumerates EVERY simple cycle -- and that explodes
   on overlap.** `findClosedLoopsWithShapes` returns each cycle through the split
   arcs/lines, which includes every union of adjacent regions, and

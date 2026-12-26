@@ -3487,6 +3487,51 @@ describe("names Fusion repeats", () => {
     ]);
   });
 
+  // Cut out of a component since deleted, a body leaves nothing to say where
+  // that component stood: carried on, a spool holder's was built where the
+  // component's own frame has it.  The probe writes what was pasted.
+  it("takes a pasted body from the file the probe wrote it to", () => {
+    const probe = read("fusion-plate-probe.json");
+    const [before, after] = [fusionToken(A, 5), fusionToken(B, 6)];
+    probe.timeline[1].entity.bodies.items[0].entityToken = before;
+    const pasted = {
+      name: "Plate",
+      entityToken: after,
+      isSolid: true,
+      volume: 1,
+      min: [5, 0, 0],
+      max: [6, 1, 1],
+    };
+    probe.timeline.push({
+      name: "CutPasteBodies1",
+      entityType: "adsk::fusion::CutPasteBody",
+      inputs: {
+        sourceBody: {
+          items: [{ type: BODY, name: "Plate", entityToken: before }],
+        },
+      },
+      entity: {
+        bodies: { items: [{ type: BODY, name: "Plate", entityToken: after }] },
+      },
+      solids: {
+        files: [
+          {
+            component: probe.document,
+            file: "Plate-probe-3.step",
+            bodies: [pasted],
+          },
+        ],
+        gone: [],
+      },
+    });
+    const plan = planFromProbe(probe);
+    const made = plan.steps.filter((s) => s.name === "CutPasteBodies1");
+    expect(
+      made.map((s) => [s.kind, s.file]),
+      plan.report.join("\n"),
+    ).toEqual([["solids", "Plate-probe-3.step"]]);
+  });
+
   // Benchy Balancer's pattern of its Anchor makes a second body named Anchor
   // beside the first.  By name the copy was the source, and the pattern
   // made "0 bodies for 1 copies".

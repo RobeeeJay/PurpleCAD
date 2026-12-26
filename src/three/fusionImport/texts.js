@@ -17,6 +17,7 @@ import {
   textToLoops,
 } from "../sketchText.js";
 import { makePathTextShape, pathTextLoops } from "../textOnPath.js";
+import { letterPose } from "./letterPose.js";
 import { regionsWithShapes } from "../sceneObjects/closedLoops.js";
 import { activePrecision } from "../resolution.js";
 
@@ -30,14 +31,17 @@ import { activePrecision } from "../resolution.js";
 // (Fusion's newer box text) is another matter: see capHeight.
 const EM_PER_HEIGHT = 0.72;
 
-// The PurpleCAD height at which a font's capital H stands `height` tall.
+// The PurpleCAD height at which a font's capital A stands `height` tall.
 // Fusion's newer texts are that size: on the 15 plain ones in the sample
 // dumps whose letters PurpleCAD has, Fusion's box was the em-sized ink 1.397
 // times over both ways in Arial and Arial Black and 1.366 in CutOutsFLF,
-// which is one over each font's H (0.716 and 0.732 of the em).  Null for a
-// font with no H.
+// which is one over each font's H (0.716 and 0.732 of the em).  The letter is
+// the A, though, ink to ink: H and A are as tall in all of those, and in the
+// two that tell them apart, fitted to Fusion's own outlines, Bodoni 72 is
+// 0.7100 of the em (A 0.7100, H 0.6960) and Noteworthy Bold 0.8637 (A 0.8637,
+// H 0.8825).  Null for a font with no A.
 function capHeight(height, font) {
-  const ys = textToLoops("H", 1, font).flatMap((l) => l.pts.map((p) => p.y));
+  const ys = textToLoops("A", 1, font).flatMap((l) => l.pts.map((p) => p.y));
   const tall = ys.length ? Math.max(...ys) - Math.min(...ys) : 0;
   return tall > 0 ? height / tall : null;
 }
@@ -65,28 +69,48 @@ export function planTexts(sk, boxLines = new Map(), paths = new Map()) {
       ...planText(t, lineAngle, paths),
       token: t.entityToken,
       lineAngle,
+      outline: t.outline,
     };
   });
 }
 
 // Each box text's four box lines, by the text's token.  Fusion no longer
 // gives a box text's corner or angle (both read "InternalValidationError" in
-// every dump of version 12), but an extrude of the text lists the lines of
-// its box, which are construction lines of the sketch.  Line 0 runs along
+// every dump of version 12), but an extrude or emboss of the text lists the
+// lines of its box, which are construction lines of the sketch.  Line 0 runs along
 // the text: on all 25 such texts in the sample dumps, left-aligned text
 // starts at its start, top-aligned text reaches the side to its left, and
 // centred text is centred, though line 1 turns left of it in some boxes and
 // right in others.
 export function textBoxLines(probe) {
   const boxes = new Map();
-  for (const entry of probe.timeline ?? [])
-    for (const p of entry.entity?.profile?.items ?? [entry.entity?.profile])
+  for (const { entity } of probe.timeline ?? [])
+    for (const p of [
+      ...(entity?.profile?.items ?? [entity?.profile]),
+      ...(Array.isArray(entity?.profiles) ? entity.profiles : []),
+    ])
       if (p?.entityToken && Array.isArray(p.definition?.rectangleLines))
         boxes.set(
           p.entityToken,
           p.definition.rectangleLines.map((l) => l.entityToken),
         );
   return boxes;
+}
+
+// The corners of the box round a text's letters.  A dump can give an empty one
+// (a bookmark's "RIP" in Phosphate) or none; then it is taken from the ends of
+// the curves the letters are drawn with (probe version 15).
+function inkBounds(t) {
+  const min = t.boundingBox?.minPoint?.array;
+  const max = t.boundingBox?.maxPoint?.array;
+  const boxed = min && max && max[0] > min[0] && max[1] > min[1];
+  if (boxed || !t.outline?.length) return { min, max };
+  const xs = t.outline.flatMap(([, x0, , x1]) => [x0, x1]);
+  const ys = t.outline.flatMap(([, , y0, , y1]) => [y0, y1]);
+  return {
+    min: [Math.min(...xs), Math.min(...ys)],
+    max: [Math.max(...xs), Math.max(...ys)],
+  };
 }
 
 // One Fusion text.  A sketch's own list of texts comes without the box's
@@ -98,13 +122,19 @@ export function textBoxLines(probe) {
 export function planText(t, lineAngle, paths = new Map()) {
   let pos = t.position?.array;
   const at = { text: t.text, position: pos && [pos[0], pos[1]] };
-  if (t.isHorizontalFlip || t.isVerticalFlip)
+  // Flipped both ways is half a turn; once turns it over, and only its
+  // outline says which side it then reads from (letterPose.js).
+  const halfTurn = t.isHorizontalFlip && t.isVerticalFlip;
+  const flipped = !halfTurn && !!(t.isHorizontalFlip || t.isVerticalFlip);
+  if (
+    flipped &&
+    (!t.outline?.length || /OnPath|AlongPath/.test(t.definition?.type ?? ""))
+  )
     return { ...at, reason: "it is mirrored" };
   if (/OnPath|AlongPath/.test(t.definition?.type ?? ""))
     return pathText(t, at, paths);
   const angle = typeof t.angle === "number" ? t.angle : lineAngle;
-  const min = t.boundingBox?.minPoint?.array;
-  const max = t.boundingBox?.maxPoint?.array;
+  const { min, max } = inkBounds(t);
   if (!min || !max || !(pos || angle != null) || !t.fontName || !(t.height > 0))
     return { ...at, reason: "the dump has no box, font or height for it" };
   const W = max[0] - min[0];
@@ -123,6 +153,13 @@ export function planText(t, lineAngle, paths = new Map()) {
       (k) => (min[k] + max[k]) / 2 - (u[k] * w) / 2 - (v[k] * h) / 2,
     );
   }
+  let turned = angle ?? 0;
+  if (halfTurn) {
+    // The same box, read from its far corner.
+    const [cos, sin] = [Math.cos(turned), Math.sin(turned)];
+    pos = [pos[0] + cos * w - sin * h, pos[1] + sin * w + cos * h];
+    turned += Math.PI;
+  }
   return {
     ...at,
     position: [pos[0], pos[1]],
@@ -131,9 +168,11 @@ export function planText(t, lineAngle, paths = new Map()) {
     height: t.height,
     capHeight: /TextDefinition$/.test(t.definition?.type ?? ""),
     spacing: t.definition?.characterSpacing ?? 0,
-    angle: angle ?? 0,
+    angle: turned,
     w,
     h,
+    outline: t.outline,
+    flipped,
   };
 }
 
@@ -190,7 +229,8 @@ const kindOf = (type) =>
 export function fillTextBox(texts, index, item) {
   const planned = texts[index];
   if (!planned.reason) return;
-  const full = planText(item, planned.lineAngle);
+  const outline = item.outline ?? planned.outline;
+  const full = planText({ ...item, outline }, planned.lineAngle);
   if (!full.reason) texts[index] = { ...full, token: planned.token };
 }
 
@@ -244,12 +284,14 @@ async function fontFor(name, style) {
 
 // Add a sketch step's texts to its shapes before the sketch is made: for each,
 // a dashed line and text laid on it, linked by the text and textPath
-// constraints.  Returns the shapes, the constraints, and each planned text's
-// shape index (null where it was left out, with a note saying why).
+// constraints.  Returns the shapes, the constraints, each planned text's shape
+// index (null where it was left out, with a note saying why), and the shapes
+// of those drawn on the sketch's far side.
 export async function placeTexts(step, notes) {
   const shapes = [...step.shapes];
   const constraints = [...(step.constraints ?? [])];
   const textShapes = [];
+  const farSide = [];
   for (const t of step.texts ?? []) {
     const left = (why) => {
       notes.push(`${step.name}: text "${t.text}" left out, because ${why}`);
@@ -270,11 +312,11 @@ export async function placeTexts(step, notes) {
     // letters spaced as Fusion spaces them.
     const spacing = t.path ? 0 : t.spacing;
     const level = { type: "line", x1: 0, y1: 0, x2: 1, y2: 0 };
-    const pts = pathTextLoops(
+    const loops = pathTextLoops(
       { text: t.text, height, font, spacing },
       level,
-    ).flatMap((l) => l.pts);
-    if (!pts.length) {
+    ).map((l) => l.pts);
+    if (!loops.length) {
       left(`${t.fontName} has no outlines for it`);
       continue;
     }
@@ -306,29 +348,13 @@ export async function placeTexts(step, notes) {
       );
       continue;
     }
-    const xs = pts.map((p) => p.x);
-    const ys = pts.map((p) => p.y);
-    const ink = {
-      x0: Math.min(...xs),
-      x1: Math.max(...xs),
-      y0: Math.min(...ys),
-      y1: Math.max(...ys),
-    };
-    // Box frame: u along the text, v up it, from the box's corner.
-    const u = [Math.cos(t.angle), Math.sin(t.angle)];
-    const v = [-u[1], u[0]];
-    const at = (a, b) => ({
-      x: t.position[0] + u[0] * a + v[0] * b,
-      y: t.position[1] + u[1] * a + v[1] * b,
-    });
-    const bx = t.w / 2 - (ink.x0 + ink.x1) / 2;
-    const by = t.h / 2 - (ink.y0 + ink.y1) / 2;
+    const { ink, at, mirror } = letterPose(t, loops);
     const chars = [...t.text];
     const length =
       chars.reduce((a, ch) => a + glyphAdvance(ch, height, font), 0) +
       ((chars.length - 1) * spacing * averageCharWidth(height, font)) / 100;
-    const a = at(bx, by);
-    const b = at(bx + length, by);
+    const a = at({ x: 0, y: 0 });
+    const b = at({ x: length, y: 0 });
     const line = {
       type: "line",
       x1: a.x,
@@ -338,7 +364,7 @@ export async function placeTexts(step, notes) {
       dashed: true,
     };
     const text = makePathTextShape(
-      { text: t.text, height, font, spacing },
+      { text: t.text, height, font, spacing, mirror },
       line,
       0,
     );
@@ -349,17 +375,19 @@ export async function placeTexts(step, notes) {
       { type: "textPath", shapeIdx: lineIdx + 1, pathIdx: lineIdx },
     );
     textShapes.push(lineIdx + 1);
+    if (mirror !== t.flipped) farSide.push(lineIdx + 1);
     const mm = (n) => (n * 10).toFixed(2);
     notes.push(
-      `${step.name}: text "${t.text}" in ${t.fontName}, centred in Fusion's ${mm(t.w)} x ${mm(t.h)} mm box; its letters are ${mm(ink.x1 - ink.x0)} x ${mm(ink.y1 - ink.y0)} mm`,
+      `${step.name}: text "${t.text}" in ${t.fontName}, centred in Fusion's ${mm(t.w)} x ${mm(t.h)} mm box; its letters are ${mm(ink.x1 - ink.x0)} x ${mm(ink.y1 - ink.y0)} mm${mirror ? ", mirrored" : ""}`,
     );
   }
-  return { shapes, constraints, textShapes };
+  return { shapes, constraints, textShapes, farSide };
 }
 
 // The regions a text's glyphs make, as the document samples them: each
 // letter with its counters as holes.  A counter is also a region of its own,
-// and isn't one of the text's solid parts.
+// and isn't one of the text's solid parts; what stands inside a counter is
+// again, like the C in a copyright sign.
 export function textRegions(sketch, shapeIdx) {
   const mine = regionsWithShapes(sketch.shapes, 32, activePrecision()).filter(
     (r) =>
@@ -368,6 +396,11 @@ export function textRegions(sketch, shapeIdx) {
       r.loopShapes.outer[0] === shapeIdx,
   );
   const key = (p) => JSON.stringify(p);
-  const counters = new Set(mine.flatMap((r) => r.holes.map(key)));
-  return mine.filter((r) => !counters.has(key(r.polygon)));
+  const counters = new Set();
+  // Listed outermost first, so what a region stands in is settled before it.
+  return mine.filter((r) => {
+    if (counters.has(key(r.polygon))) return false;
+    for (const h of r.holes) counters.add(key(h));
+    return true;
+  });
 }

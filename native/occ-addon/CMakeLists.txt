@@ -79,6 +79,7 @@ add_library(occ_core OBJECT
   src/occ_face_end.cc
   src/occ_offset_cells.cc
   src/occ_bevel_check.cc
+  src/occ_boolean_check.cc
   src/occ_block_bevel.cc
   src/occ_round.cc
   src/occ_wrap.cc

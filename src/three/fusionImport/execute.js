@@ -219,8 +219,10 @@ async function addExtrude(
   // A face picked with sketch profiles runs the profiles' way from their
   // start, along or against its own outward normal (features.js).
   const sideOf = (k) => step.faceSides?.[k - fromSketch.length];
+  const farSide =
+    step.textWay && textIdx.every((i) => texts.farSide.includes(i));
   const depthOf = (k) => {
-    if ((sideOf(k)?.sign ?? 1) > 0) return step.depth;
+    if (!farSide && (sideOf(k)?.sign ?? 1) > 0) return step.depth;
     const n = Number(step.depth);
     return Number.isFinite(n) ? String(-n) : `-(${step.depth})`;
   };

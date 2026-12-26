@@ -46,6 +46,20 @@ function squareFont() {
   }).toArrayBuffer();
 }
 
+// The same font with its character map rewritten in format 6, in place of the
+// one opentype.js wrote (which is longer).
+function withFormat6Cmap(buffer) {
+  const v = new DataView(buffer.slice(0));
+  for (let i = 0; i < v.getUint16(4); i++) {
+    if (v.getUint32(12 + 16 * i) !== 0x636d6170) continue;
+    const cmap = v.getUint32(12 + 16 * i + 8);
+    const map = cmap + v.getUint32(cmap + 8);
+    // Format, length, language, first character, count, then "A"'s glyph.
+    [6, 12, 0, 65, 1, 1].forEach((n, k) => v.setUint16(map + 2 * k, n));
+  }
+  return v.buffer;
+}
+
 describe("a font file through the vendored TTFLoader", () => {
   it("turns a glyph's outline into the shape three draws", () => {
     const font = new FontLoader().parse(new TTFLoader().parse(squareFont()));
@@ -87,6 +101,57 @@ describe("a font file through the vendored TTFLoader", () => {
       expect(await ensureFontLoaded("sys:Square")).toBe(true);
       const loops = textToLoops("A", 1, "sys:Square");
       expect(loops.length, "the square's outline").toBe(1);
+    } finally {
+      setLocalFontSource(null);
+    }
+  });
+
+  // Silom and Noteworthy, which come with macOS, map their characters in a
+  // format opentype.js refuses the whole font for.
+  it("loads a font whose character map is in format 6", async () => {
+    const buffer = withFormat6Cmap(squareFont());
+    expect(() => opentype.parse(buffer), "as it comes").toThrow(/cmap/);
+    setLocalFontSource(async () => [
+      {
+        family: "Square",
+        style: "Regular",
+        blob: async () => new Blob([buffer]),
+      },
+      {
+        family: "Six",
+        style: "Regular",
+        blob: async () => new Blob([buffer]),
+      },
+    ]);
+    try {
+      await enumerateSystemFonts();
+      expect(await ensureFontLoaded("sys:Six")).toBe(true);
+      const xs = textToLoops("A", 0.72, "sys:Six").flatMap((l) =>
+        l.pts.map((p) => p.x),
+      );
+      expect(Math.max(...xs) - Math.min(...xs), "the A's width").toBeCloseTo(
+        0.6,
+        3,
+      );
+    } finally {
+      setLocalFontSource(null);
+    }
+  });
+
+  // Bodoni 72 lists Book, Book Italic and Bold, and came out italic.
+  it("sets a family in its upright book cut, not its italic one", async () => {
+    const blob = (font) => async () => new Blob([font]);
+    setLocalFontSource(async () => [
+      { family: "Bookish", style: "Book", blob: blob(squareFont()) },
+      {
+        family: "Bookish",
+        style: "Book Italic",
+        blob: blob(new Uint8Array(4)),
+      },
+    ]);
+    try {
+      await enumerateSystemFonts();
+      expect(await ensureFontLoaded("sys:Bookish"), "the Book file").toBe(true);
     } finally {
       setLocalFontSource(null);
     }

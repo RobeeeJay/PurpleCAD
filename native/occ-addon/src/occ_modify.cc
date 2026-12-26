@@ -174,11 +174,7 @@ static TopoDS_Shape BuildBoolean(const std::string& op,
     TopTools_ListOfShape args, tools;
     appendSolids(result, args);
     for (size_t i = 1; i < in.size(); i++) appendSolids(in[i], tools);
-    BRepAlgoAPI_Cut cut;
-    cut.SetArguments(args);
-    cut.SetTools(tools);
-    cut.Build(CancelRange());
-    return cut.Shape();
+    return BalancedBoolean(BooleanKind::Cut, args, tools, 0);
   }
   for (size_t i = 1; i < in.size(); i++) {
     const TopoDS_Shape& tool = in[i];
@@ -186,24 +182,11 @@ static TopoDS_Shape BuildBoolean(const std::string& op,
     appendSolids(result, args);
     appendSolids(tool, tools);
     if (op == "union") {
-      BRepAlgoAPI_Fuse fuse;
-      fuse.SetArguments(args);
-      fuse.SetTools(tools);
-      fuse.SetFuzzyValue(kFuzzy);
-      fuse.Build(CancelRange());
-      result = fuse.Shape();
+      result = BalancedBoolean(BooleanKind::Union, args, tools, kFuzzy);
     } else if (op == "difference") {
-      BRepAlgoAPI_Cut cut;
-      cut.SetArguments(args);
-      cut.SetTools(tools);
-      cut.Build(CancelRange());
-      result = cut.Shape();
+      result = BalancedBoolean(BooleanKind::Cut, args, tools, 0);
     } else if (op == "intersection") {
-      BRepAlgoAPI_Common common;
-      common.SetArguments(args);
-      common.SetTools(tools);
-      common.Build(CancelRange());
-      result = common.Shape();
+      result = BalancedBoolean(BooleanKind::Common, args, tools, 0);
     } else {
       throw std::runtime_error("unknown boolean operation: " + op);
     }
