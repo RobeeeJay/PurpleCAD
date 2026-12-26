@@ -9,6 +9,7 @@ import { describe, it, expect, beforeAll } from "vitest";
 import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
 import { ops, buildItemShapeLocal } from "../../occOps.js";
+import { budget } from "../../../testBudget.js";
 
 const occ = createRequire(import.meta.url)(
   "../../../../native/occ-addon/build/Release/occ_addon.node",
@@ -343,39 +344,43 @@ describe("a full-round fillet step", () => {
     ["", { x: 1, y: 1, z: 1 }, 0.9],
     [", stretched upright", { x: 1, y: 1.5, z: 1 }, 1.35],
   ])
-    it(`rebuilds from its recipe to the exact volume${name}`, async () => {
-      const { item, allItems } = await cup(scale);
-      const regenerator = {
-        kind: "chamfer",
-        source: item,
-        subGeo: top(topY),
-        amount: 0,
-        segments: 3,
-        fullRound: true,
-      };
-      const before = buildItemShapeLocal(item, allItems, 0.05);
-      const after = buildItemShapeLocal(
-        { id: 4, type: "csg", position: item.position, regenerator },
-        allItems,
-        0.05,
-      );
-      const want = perLength * 2 * Math.PI * 0.8;
-      const got = removed(before, after);
-      expect(
-        Math.abs(got - want) / want,
-        `removed ${got * 1000} mm3, worked out ${want * 1000}`,
-      ).toBeLessThan(1e-5);
+    it(
+      `rebuilds from its recipe to the exact volume${name}`,
+      async () => {
+        const { item, allItems } = await cup(scale);
+        const regenerator = {
+          kind: "chamfer",
+          source: item,
+          subGeo: top(topY),
+          amount: 0,
+          segments: 3,
+          fullRound: true,
+        };
+        const before = buildItemShapeLocal(item, allItems, 0.05);
+        const after = buildItemShapeLocal(
+          { id: 4, type: "csg", position: item.position, regenerator },
+          allItems,
+          0.05,
+        );
+        const want = perLength * 2 * Math.PI * 0.8;
+        const got = removed(before, after);
+        expect(
+          Math.abs(got - want) / want,
+          `removed ${got * 1000} mm3, worked out ${want * 1000}`,
+        ).toBeLessThan(1e-5);
 
-      // The tool's path, which also meshes the result.
-      const r = await ops.chamferOrFilletItem({
-        source: item,
-        subGeo: top(topY),
-        amount: 0,
-        segments: 3,
-        fullRound: true,
-        allItems,
-        printPrecision: 0.05,
-      });
-      expect(r.geometryData.positions.length).toBeGreaterThan(0);
-    }, 60000);
+        // The tool's path, which also meshes the result.
+        const r = await ops.chamferOrFilletItem({
+          source: item,
+          subGeo: top(topY),
+          amount: 0,
+          segments: 3,
+          fullRound: true,
+          allItems,
+          printPrecision: 0.05,
+        });
+        expect(r.geometryData.positions.length).toBeGreaterThan(0);
+      },
+      budget(60000),
+    );
 });

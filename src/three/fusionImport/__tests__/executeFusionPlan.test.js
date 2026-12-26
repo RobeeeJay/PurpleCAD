@@ -9,6 +9,7 @@ import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
 import { edgeChains, partialBevel } from "../bodyEdits.js";
+import { bevelOrders } from "../bevelSets.js";
 import { recalculateTimeline } from "../../regenerateOrchestrator.js";
 import { textRegions } from "../texts.js";
 import {
@@ -21,7 +22,7 @@ import * as THREE from "three";
 import { buildBrushTransform } from "../../csgUtils.js";
 import { polyAreaCentroid } from "../../sceneObjects/polygonUtil.js";
 import { createRequire } from "module";
-import { buildItemShapeLocal } from "../../occOps.js";
+import { buildItemShapeLocal, ops } from "../../occOps.js";
 import { activePrecision } from "../../resolution.js";
 
 const occAddon = createRequire(import.meta.url)(
@@ -1704,6 +1705,150 @@ describe("executeFusionPlan", () => {
     const v = blockVolumes();
     expect(v.Left, JSON.stringify(v)).toBeCloseTo(0.5 - round, 9);
     expect(v.Right, JSON.stringify(v)).toBeCloseTo(1 - round, 9);
+  }, 60000);
+
+  // A small block in the notch of an L sits inside the L's bounds.  Both held
+  // its edge, and the whole fillet then went to the first body, which rounded
+  // its own edge and left the block's sharp without a word.
+  it("fillets each of two interlocking bodies' edges on the body it is on", async () => {
+    useStore.getState().newDocument();
+    const outline = (pts) =>
+      pts.map((p, k) => line(p.join(), pts[(k + 1) % pts.length].join()));
+    const probe = twoBlocksProbe([], [2.5, 0.125]);
+    probe.timeline[0].entity.curves = [
+      ...outline([
+        [0, 0],
+        [3, 0],
+        [3, 1],
+        [1, 1],
+        [1, 3],
+        [0, 3],
+      ]),
+      ...outline([
+        [2, 2],
+        [2.5, 2],
+        [2.5, 2.5],
+        [2, 2.5],
+      ]),
+    ];
+    const extrude = probe.timeline[1].entity;
+    extrude.profile.items = [
+      [5, [1.1, 1.1, 0]],
+      [0.25, [2.25, 2.25, 0]],
+    ].map(([area, centroid]) => ({
+      type: "adsk::fusion::Profile",
+      sketch: "Blocks",
+      area,
+      centroid,
+    }));
+    const edge = (x, y) => ({
+      type: "adsk::fusion::BRepEdge",
+      curve: "Line3D",
+      start: [x, y, 0],
+      end: [x, y, 0.5],
+    });
+    probe.timeline.push({
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: {
+          items: ["Left", "Right"].map((name) => ({
+            type: "adsk::fusion::BRepBody",
+            name,
+          })),
+        },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+              radius: { expression: "2 mm", value: 0.2 },
+              edges: { items: [edge(0, 0), edge(2.5, 2.5)] },
+            },
+          ],
+        },
+      },
+    });
+    const round = (0.04 - Math.PI * 0.01) * 0.5;
+    probe.bodies = [
+      { name: "Left", volume: 2.5 - round, min: [0, 0, 0], max: [3, 3, 0.5] },
+      {
+        name: "Right",
+        volume: 0.125 - round,
+        min: [2, 2, 0],
+        max: [2.5, 2.5, 0.5],
+      },
+    ];
+    const result = await executeFusionPlan(planFromProbe(probe));
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    const v = blockVolumes();
+    expect(v.Left, JSON.stringify(v)).toBeCloseTo(2.5 - round, 9);
+    expect(v.Right, JSON.stringify(v)).toBeCloseTo(0.125 - round, 9);
+  }, 60000);
+
+  // Fusion rounds a fillet's edge sets all at once.  One after the other in
+  // Fusion's order, a frame's rim went first, and OCC refused its uprights'
+  // larger round where the two meet.
+  it("rounds a block's uprights before its rim when the rim is listed first", async () => {
+    useStore.getState().newDocument();
+    const set = (radius, picks) => ({
+      type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+      radius: { expression: `${radius * 10} mm`, value: radius },
+      edges: { items: picks },
+    });
+    const upright = ([x, y]) => ({
+      type: "adsk::fusion::BRepEdge",
+      curve: "Line3D",
+      start: [x, y, 0],
+      end: [x, y, 0.5],
+    });
+    const top = {
+      type: "adsk::fusion::BRepFace",
+      point: [0.5, 0.5, 0.5],
+      normal: [0, 0, 1],
+    };
+    const corners = [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 1],
+    ];
+    const fillet = {
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Left" }] },
+      },
+      inputs: {
+        edgeSets: { items: [set(0.1, [top]), set(0.2, corners.map(upright))] },
+      },
+    };
+    // Up the rim's round every section is the rounded square moved in by
+    // `inset`, its corners' radius less by as much.
+    const section = (inset) =>
+      (1 - 2 * inset) ** 2 - (4 - Math.PI) * (0.2 - inset) ** 2;
+    const steps = 2000;
+    let want = 0.4 * section(0);
+    for (let k = 0; k < steps; k++) {
+      const turn = ((k + 0.5) / steps) * (Math.PI / 2);
+      want +=
+        section(0.1 * (1 - Math.cos(turn))) *
+        (0.1 * Math.cos(turn) * (Math.PI / 2 / steps));
+    }
+    const result = await executeFusionPlan(
+      planFromProbe(twoBlocksProbe([fillet], [want, 1])),
+    );
+    expect(result.ok, result.notes.join("\n")).toBe(true);
+    expect(result.unbuilt, result.notes.join("\n")).toEqual([]);
+    const v = blockVolumes();
+    expect(v.Left, JSON.stringify(v)).toBeCloseTo(want, 6);
+    // The order that was refused leaves no step behind.
+    const labels = useStore.getState().history.map((h) => h.label);
+    expect(
+      labels.filter((l) => l === "Filleted").length,
+      labels.join(", "),
+    ).toBe(2);
   }, 60000);
 
   // Fusion text is a box: a corner, an angle and a size.  It comes across as
@@ -3706,10 +3851,10 @@ describe("executeFusionPlan", () => {
     expect(Math.max(...ys)).toBeCloseTo(15, 3);
   }, 60000);
 
-  // A ring wall 2 mm thick whose top Fusion fillets 1 mm: a full round,
-  // which OCC's fillet refuses.  The import retries it as one, and the wall
-  // loses exactly r^2 (2 - pi/2) per mm of its middle line.
-  it("rounds a wall's top off when Fusion's fillet of it is a full round", async () => {
+  // A ring wall 2 mm thick whose top Fusion fillets 1 mm, so its two rounds
+  // meet along the middle.  The wall loses exactly r^2 (2 - pi/2) per mm of
+  // its middle line.
+  async function roundOffWall() {
     useStore.getState().newDocument();
     const probe = ringsProbe();
     const sketch = probe.timeline[0].entity;
@@ -3764,7 +3909,6 @@ describe("executeFusionPlan", () => {
     expect(result.built.map((b) => b.step)).toContain("Fillet1");
     const items = useStore.getState().items;
     const wall = items.find((i) => i.name === "Wall" && i.visible !== false);
-    expect(wall.regenerator?.fullRound, "a full-round step").toBe(true);
     const mm3 =
       occAddon.shapeVolume(
         buildItemShapeLocal(wall, items, activePrecision()),
@@ -3775,6 +3919,30 @@ describe("executeFusionPlan", () => {
     expect(Math.abs(mm3 - want), `${mm3} mm3 against ${want}`).toBeLessThan(
       0.001,
     );
+    return wall;
+  }
+
+  // OCC's fillet used to refuse it and the import made a full round instead.
+  // The fillet builds it now, and keeps the radius Fusion gave.
+  it("fillets a wall's top right off when the rounds meet in the middle", async () => {
+    const wall = await roundOffWall();
+    expect(wall.regenerator?.fullRound, "a full-round step").toBeUndefined();
+  }, 60000);
+
+  // The coaster holder's wall top dips, and the fillet still refuses that; it
+  // is made to refuse here.
+  it("rounds a wall's top off in one when the fillet of it is refused", async () => {
+    const real = ops.chamferOrFilletItem;
+    ops.chamferOrFilletItem = (args) => {
+      if (!args.fullRound) throw new Error("Fillet failed");
+      return real(args);
+    };
+    try {
+      const wall = await roundOffWall();
+      expect(wall.regenerator?.fullRound, "a full-round step").toBe(true);
+    } finally {
+      ops.chamferOrFilletItem = real;
+    }
   }, 60000);
 
   // The same fillet on a face 0.375 mm above the wall's top: the top of an
@@ -4067,6 +4235,24 @@ describe("executeFusionPlan", () => {
     },
     120000,
   );
+});
+
+describe("the orders a fillet's edge sets are tried in", () => {
+  const set = (name, size) => ({ name, size, edges: [name], faces: [] });
+  const names = (sets) =>
+    bevelOrders(sets).map((o) => o.map((s) => s.edges.join("+")).join(" "));
+
+  it("tries Fusion's, then one fillet per radius from the largest, then Fusion's backwards", () => {
+    expect(names([set("a", 1), set("b", 2), set("c", 1)])).toEqual([
+      "a b c",
+      "b a+c",
+      "c b a",
+    ]);
+  });
+
+  it("tries no order twice", () => {
+    expect(names([set("a", 2), set("b", 1)])).toEqual(["a b", "b a"]);
+  });
 });
 
 describe("bevel chains", () => {

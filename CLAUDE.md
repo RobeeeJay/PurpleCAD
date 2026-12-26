@@ -147,7 +147,8 @@ Both must succeed before declaring work done. The build sometimes catches
 issues vitest misses (native module leaking into the renderer bundle, etc.).
 `vite.config.js` marks `occOps.js` as external so the Node.js
 `createRequire` usage doesn't pollute the browser bundle — verify that external
-survives any Vite upgrade (grep dist for `occ_addon`; it must be absent).
+survives any Vite upgrade (grep dist for `Release/occ_addon`; it must be absent -- the bare name is in
+the licence text the app shows).
 
 ## Environment setup
 
@@ -506,7 +507,9 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   face matching), `occ_names.cc` (persistent face and edge names),
   `occ_build.cc` (primitives, sweeps,
   transforms), `occ_modify.cc` (boolean, draft, shell, hole, thread),
-  `occ_bevel.cc` (chamfer/fillet), `occ_round.cc` (full round),
+  `occ_bevel.cc` (chamfer/fillet), `occ_bevel_check.cc` (whether one left the
+  body sound), `occ_face_end.cc` (a bevel exactly as
+  wide as a face), `occ_block_bevel.cc` (a bevel that runs into something), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
   `occ_pushpull.cc` (push/pull and Offset Faces), `occ_offset_prism.cc`
   (where Offset Faces is the push/pull prism), `occ_io.cc` (STEP, mesh
@@ -992,6 +995,52 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   too-big distance on the cog meant 30 s of nothing and a 4 s toast. The status
   line hides while a tool error shows -- it sits in the same place and covered
   the error's second line.
+- **A valid solid with the right volume can still be broken for the next
+  op, and a tolerance is where it hides.** Three ways, all found because a
+  later step failed on a bevel that had passed every check:
+  1. `UnifySameDomain` merges two cones in one line (a cone foot and the
+     chamfer that carries it on up a shaft) into a face whose rim lies 0.83 mm
+     off, under a tolerance as wide.  BRepCheck and the exact volume pass; it
+     draws 0.6% light and the next boolean goes wrong.  Two cones joined by
+     hand did the same.  Whether it happens hangs on the last digit (0.9 is
+     fine, 0.815 + 0.085 isn't).  `UnifyWithinATurn` now keeps such faces
+     apart, going by the vertex tolerance (`Loosest`).
+  2. A chamfer can leave two corners on one spot and an edge of no length
+     between them.  A Fusion fan duct's fused with a box far away and was cut
+     in two, then lost every face to a body touching that corner.
+     `WithoutPointEdges` closes them up.  A far-away fuse proves little: test a
+     bevel with small boxes AT its edges, a fresh copy of the body each time
+     (a boolean widens its arguments' tolerances).
+  3. A body already invalid somewhere let any invalid bevel through, since the
+     check only asked that a valid one stay valid.  It counts invalid FACES
+     now.  And don't measure such a body's volume whole: with a hole in its
+     surface it depends on where it is measured from.
+- **A chamfer that comes back closed but invalid is repaired, as a fillet
+  is** (`RepairedBevel`).  A chamfer as wide as a rib that runs into a flush
+  flange was refused for want of it; repaired, it is exact.  The repaired copy
+  has no face names.
+- **An edge on the line between two faces of one plane comes out of MakeFillet
+  and MakeChamfer as a broken solid, at any size** (a block skimmed in two
+  passes, a pocket cut along the line).  It is an invalid RESULT, not a
+  failure, so the retry on the merged copy was skipped; it runs now whenever
+  merging leaves fewer faces.
+- **A bevel's boolean can leave a piece standing and report success.** A tab
+  0.1% lower than its two rounds came back with one edge sharp.
+  `BevelThroughFace` checks a point inside every piece now.  And a cut of two
+  near-identical bodies can return the first one whole; `BevelApart` tries
+  again inside a box round the edges.
+- **Tried and dropped, for the bevels OCC refuses.** All of a fillet's radii in
+  one MakeFillet: agrees where the steps in turn build, and gains two of
+  fourteen, one of them 10% off Fusion.  The same picks in another order: OCC
+  can get round a chain from one edge and not another, but one of the two it
+  built was wrong (exact and meshed volumes 4% apart, booleans inconsistent)
+  and passed every check.
+- **One Fusion fillet can bevel several bodies, and their bounds can
+  overlap** (`bevelSets.js#bevelParts`): a pick inside several goes to the
+  body whose surface it touches.  Given to the first body instead, a keyboard
+  case's left half stayed sharp and nothing said so, because the volume check
+  after each step skips a body that still carries names Fusion didn't measure
+  there; `check.js` now learns when those lumps have been joined in.
 - **A full round (`FullRoundFaces`, occ_round.cc) is a cut and a fuse, never
   one cut -- and never offset a placed edge as it is.** One sweep of a box
   with the round bitten out leaves the round tangent to both side walls; on a
@@ -1026,13 +1075,89 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   square to the edge, and ARCS between a flat face square to their axis and
   the cylinder round it (`ArcPiece`: the section turned through the arc, ends
   square to it -- a wire guide chamfers a 1 mm groove's mouth by 1 mm);
-  anything else is still refused. Tell an arc's inside corner from an outside
+  anything else goes to `BevelToFaceEnd`, below. An arc takes an angle or two
+  distances too. Tell an arc's inside corner from an outside
   one by a point INSIDE the piece: a ring's centre of mass is on its axis,
   outside the ring, so the first try cut away a piece it should have fused
   (it added 0). A chamfer at an angle goes the same way on straight edges,
   `d` on its distance face and the corner triangle's third side on the
   other: a TV signal generator's surround takes its 1.5 mm underside whole at
   30 degrees.
+- **A way past a refused bevel costs the user its time whenever the bevel is
+  just too big**, which is nearly always. The ways past a refusal each build
+  the bevel again, and together they took a cog's too-big chamfer from 13 s to
+  53 s before anyone was told. Past `kMostRebuilt` (100) picked edges only the
+  cheap ones run, and a chamfer finds its picked edges once per body
+  (`pickedOn`): on a densely embossed ring that search alone takes 5 s. Time a
+  refusal as well as a success when adding another way (`cogBevel.test.js`).
+- **A bevel that runs into something -- a hole nearer its edge than the
+  distance, a side shorter than it -- is made on a clean block**
+  (`BevelOnBlock`, occ_block_bevel.cc): the picked loop of the flat face
+  extruded, bevelled there, and the difference cut from the body, limited to
+  what lies under the face. Fusion trims it the same way (a project box's
+  3 mm rim over a thinner wall, a joystick adapter's 1.2 mm past 1 mm sides,
+  both to under 1e-4 cm3), so a chamfer wider than the face beside it is
+  built now, where it used to be refused. It is tried after
+  `BevelThroughFace` and before `BevelToFaceEnd`. What it took to trust it,
+  each found by running it against MakeChamfer / MakeFillet at a size those
+  take, or against Fusion:
+  - The cut must be CHECKED. Given four pieces at once OCC left one of them
+    standing, and of others it cut nothing or emptied the body, all without a
+    word. One piece at a time, each has to take its own volume (less only
+    where the side really is shorter), then once more with a fuzzy 1e-5.
+  - The bevelled block's tolerances are tightened first (`LimitTolerance`,
+    then `UpdateTolerances`, on a copy). OCC leaves a bevel's corners 1 um
+    loose, and a cut then takes a corner that near for the same point: a
+    chamfer stopping 0.4 um short of a side's far edge came back valid, 0.07%
+    heavy, its exact and meshed volumes 0.5 mm3 apart, and the next offset
+    was refused. A 0.2% check let it through; it is 0.02% now. Comparing
+    those two volumes is a good test of any built solid.
+  - Each loop gets its own block. Two holes' chamfers running into each other
+    on one block came back valid and wrong.
+  - Refused where the bevel ENDS at anything but a square, plain corner: at a
+    step rising out of the face OCC's own bevel runs on past it (13% more on
+    one), and at a 2 degree tip Fusion's does (2% more).
+  - Nothing may stand in front of the wall anywhere down to the full depth:
+    sampled to 7/8 of it, a base 0.94 of the way down was cut into.
+  - Rims of two faces that meet at a corner are refused: neither block has
+    that corner. That and leaning walls are most of what is still refused.
+- **Where that can't be done either, nor chain by chain (below), the bevel is
+  built 1e-4
+  smaller and finished off** (`BevelToFaceEnd`, occ_face_end.cc): a chain of
+  edges with only one narrow face beside it, say. The near-size bevel leaves
+  strips of the faces it should have taken. The strips are closed by
+  `BRepAlgoAPI_Defeaturing`, and the bevel is 1e-4 of its size out. A strip
+  must never be left in: a later step trips over a face 0.1 um wide. Two
+  limits, both measured on the Fusion designs. Closing is tried only between
+  flat and round faces: among splines it ran for over ten minutes on one light
+  box and 75 s on a surfboard, both refused in under 2 s before. And only
+  1e-4 is tried: 1e-3 built two more, but 0.2% light, which would put their
+  faces out of reach of a later step's pick (`onFace`, 1 um).
+- **Picks OCC won't bevel together are bevelled chain by chain**, a chain
+  being picks that touch end to end: first in turn, each on the result of the
+  last (`BevelInTurn`, occ_face_end.cc, before `BevelToFaceEnd`), which makes
+  two rounds of half a wall's thickness exactly; then, as the last resort,
+  each on the body as it was, and what each takes cut from it (`BevelApart`,
+  occ_block_bevel.cc), where the first bevel changes an edge the next needs.
+  - Two ROUNDS nearer than two radii on one face are refused (`RunTogether`).
+    A Pi case rounds both edges of a 2 mm tab by 1.03 mm: Fusion's STEP has
+    ONE lopsided cylinder there and a tab 0.3 mm shorter. Two rounds come out
+    valid, and 0.06% of the body off, under the import's 0.1% check. No
+    volume check can find it either (the overlap is 0.0001 mm3): it is the
+    distance between the edges that says it. Two CHAMFERS that near are
+    right: a union of cuts, as Fusion makes them.
+  - A cut can say it is done with a corner held by a 0.11 mm vertex tolerance
+    (an air filter's); anything looser than 10 um, or than twice what the
+    body came with, is refused.
+  - Fusion's own volume can be the loose one: a cooling duct's chamfer read 3%
+    light against it, and the STEP's faces work out to ours to 1e-5.
+  - Measure what a cut took by `VolumeLost`, not by two whole volumes: only
+    the faces that changed count, and a spline body took 24 s to measure.
+  - Mind the time a refusal takes. A stand with 170 picked splines was refused
+    in 3 s, and with these ways in it hadn't finished after four minutes, in
+    the solid classifier, then in the booleans. Walls whose outline shows them
+    plain aren't asked about now (`PlainByOutline`), and over 100 picks
+    `BevelApart` isn't tried.
 - **A round WIDER than the face beside its edge is tall runs over that face
   and is cut off by the face beyond.** Fusion does that (a tape dispenser
   rounds 0.375 mm reliefs by 0.4 mm; its STEP has the torus running past the

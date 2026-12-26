@@ -44,10 +44,16 @@ async function volumeOf(item, fusion, seconds) {
 // The bodies of `measured` (names and Fusion's volumes) that differ here,
 // each with its volume here: 0 for one that isn't here at all.  Names that
 // share a body here are measured together, and left alone when Fusion hasn't
-// measured them all.  `slow` takes the names of any that took longer than
-// `seconds` to measure: nothing is said against those, and they aren't
-// measured at the steps after either.
-async function bodiesOff(measured, bodies, seconds, slow) {
+// measured them all -- unless the ones it has are as big as the whole body
+// here: the rest were joined into them, and `joined` keeps their names so the
+// body is checked from then on.  A lump's old name stays on the body it was
+// joined to, and kept a keyboard case's top from being checked at all, so a
+// fillet that missed it passed.  `slow` takes the names of any that took
+// longer than `seconds` to measure: nothing is said against those, and they
+// aren't measured at the steps after either.
+async function bodiesOff(measured, bodies, seconds, slow, joined) {
+  // Measured by name again, it is a body again.
+  for (const b of measured) joined.delete(b.name);
   const fusion = new Map(measured.map((b) => [b.name, b.volume]));
   const off = [];
   const done = new Set();
@@ -59,13 +65,20 @@ async function bodiesOff(measured, bodies, seconds, slow) {
       off.push({ name, ours: 0, fusion: volume });
       continue;
     }
-    const names = [...bodies].filter(([, i]) => i === id).map(([n]) => n);
+    const names = [...bodies]
+      .filter(([n, i]) => i === id && !joined.has(n))
+      .map(([n]) => n);
     for (const n of names) done.add(n);
-    if (!names.every((n) => fusion.has(n))) continue;
-    const all = names.reduce((sum, n) => sum + fusion.get(n), 0);
+    const here = names.filter((n) => fusion.has(n));
+    const all = here.reduce((sum, n) => sum + fusion.get(n), 0);
     const ours = await volumeOf(item, all, seconds);
     if (ours === UNKNOWN) {
       for (const n of names) slow.add(n);
+      continue;
+    }
+    if (here.length < names.length) {
+      if (ours != null && sameVolume(ours, all))
+        for (const n of names) if (!fusion.has(n)) joined.add(n);
       continue;
     }
     if (ours == null || !sameVolume(ours, all))
@@ -113,13 +126,14 @@ export function stepCheck({
   // ended as a sliver of it.
   const wrong = new Map();
   const slow = new Set();
+  const joined = new Set();
   const known = (b) =>
     wrong.has(b.name) && apart(b.ours, b.fusion) <= 3 * wrong.get(b.name);
   return async (step, entry) => {
     const measured = plan.measured?.get(entry);
     if (!measured || unbuilt.has(entry) || step.kind === "solids") return;
     const before = new Set(slow);
-    let off = await bodiesOff(measured, bodies, seconds, slow);
+    let off = await bodiesOff(measured, bodies, seconds, slow, joined);
     const late = [...slow].filter((n) => !before.has(n));
     if (late.length)
       notes.push(

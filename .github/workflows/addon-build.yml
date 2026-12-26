@@ -106,7 +106,9 @@ jobs:
       # createRequire would crash the browser side) — see vite.config.js.
       - name: Verify occ addon absent from bundle
         run: |
-          if grep -R "occ_addon" dist/ -q; then
+          # Its load path, not just its name: the licence text the app shows
+          # mentions occ_addon.node.
+          if grep -R "Release/occ_addon" dist/ -q; then
             echo "occ_addon leaked into the renderer bundle" >&2
             exit 1
           fi

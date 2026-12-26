@@ -50,11 +50,23 @@ function unsharedEdges({ positions: P, indices: I }) {
   return [...edges.values()].filter((n) => n !== 2).length;
 }
 
+// The 1 mm chamfer's refusal and how long it took, run once for both tests.
+let refusal;
+const refused = () =>
+  (refusal ??= (async () => {
+    const from = performance.now();
+    const error = await run(1, 0.1).then(
+      () => null,
+      (e) => e,
+    );
+    return { error, ms: performance.now() - from };
+  })());
+
 describe("bevelling the top of an extruded cog", () => {
   it(
     "a 1 mm chamfer is refused rather than drawn broken",
     async () => {
-      await expect(run(1, 0.1)).rejects.toThrow(/doesn't fit/);
+      expect((await refused()).error?.message).toMatch(/doesn't fit/);
     },
     budget(120000),
   );
@@ -74,6 +86,24 @@ describe("bevelling the top of an extruded cog", () => {
     "a 0.4 mm chamfer that would leave gaps in the top face is refused",
     async () => {
       await expect(run(1, 0.04)).rejects.toThrow(/doesn't fit/);
+    },
+    budget(120000),
+  );
+
+  // Each way past a refusal builds the whole rim again, and with all of them
+  // tried the user waited a minute to be told a chamfer was too big.  Against
+  // the time of one that fits, since machines differ: about 1 now, 4 then.
+  it(
+    "a chamfer too big for the teeth is refused about as fast as one is made",
+    async () => {
+      const { ms } = await refused();
+      const from = performance.now();
+      await run(1, 0.02);
+      const made = performance.now() - from;
+      expect(
+        ms / made,
+        `refused in ${Math.round(ms)} ms, made in ${Math.round(made)} ms`,
+      ).toBeLessThan(2);
     },
     budget(120000),
   );

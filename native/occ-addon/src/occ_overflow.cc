@@ -6,6 +6,7 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
 
@@ -157,7 +158,8 @@ bool Overflows(const TopoDS_Shape& shape, const std::vector<TopoDS_Edge>& edges,
 // slab cut away under the base (its faces thickened inward, so the sides
 // above run on down through it), rounded, and everything of the body on the
 // base's far side put back, which trims each round where it crosses the base.
-TopoDS_Shape Onto(const TopoDS_Shape& body, const Base& base, double r) {
+TopoDS_Shape Onto(const TopoDS_Shape& body, const Base& base, double r,
+                  double fuzzy) {
   gp_Pnt p0;
   gp_Vec out;
   if (!OnFace(base.faces[0], &p0, &out)) return {};
@@ -233,7 +235,7 @@ TopoDS_Shape Onto(const TopoDS_Shape& body, const Base& base, double r) {
   BRepAlgoAPI_Cut lower;
   lower.SetArguments(args);
   lower.SetTools(slabs);
-  lower.SetFuzzyValue(1e-5);
+  lower.SetFuzzyValue(fuzzy);
   lower.Build(CancelRange());
   if (!lower.IsDone()) return {};
   // Each side and the wall the slab left under it are one face, so the
@@ -259,11 +261,11 @@ TopoDS_Shape Onto(const TopoDS_Shape& body, const Base& base, double r) {
   const TopoDS_Shape rounded = mk.Shape();
 
   BRepAlgoAPI_Common keep(body, below);
-  keep.SetFuzzyValue(1e-5);
+  keep.SetFuzzyValue(fuzzy);
   keep.Build(CancelRange());
   if (!keep.IsDone()) return {};
   BRepAlgoAPI_Fuse join(rounded, keep.Shape());
-  join.SetFuzzyValue(1e-5);
+  join.SetFuzzyValue(fuzzy);
   join.Build(CancelRange());
   if (!join.IsDone()) return {};
   TopoDS_Shape result = join.Shape();
@@ -277,14 +279,20 @@ TopoDS_Shape Onto(const TopoDS_Shape& body, const Base& base, double r) {
     if (BRepCheck_Analyzer(unify.Shape()).IsValid()) result = unify.Shape();
   } catch (const Standard_Failure&) {
   }
-  // It can take off no more than the rounds took off the taller body.
+  // It can take off no more than the rounds took off the taller body, give or
+  // take the tolerance it was joined with.
   GProp_GProps a, b, c, d;
   BRepGProp::VolumeProperties(body, a, 1e-7);
   BRepGProp::VolumeProperties(result, b, 1e-7);
   BRepGProp::VolumeProperties(lowered, c, 1e-7);
   BRepGProp::VolumeProperties(rounded, d, 1e-7);
   const double took = a.Mass() - b.Mass(), most = c.Mass() - d.Mass();
-  if (!(took > 0) || took > most + 1e-7 * a.Mass()) return {};
+  double length = 0;
+  for (const auto& e : base.edges)
+    length += GCPnts_AbscissaPoint::Length(BRepAdaptor_Curve(e));
+  if (!(took > 0) ||
+      took > most + BevelSlack(result, a.Mass(), most, 2 * r * length))
+    return {};
   return result;
 }
 
@@ -328,8 +336,11 @@ TopoDS_Shape FilletOverflow(const TopoDS_Shape& body,
     if (!Overflows(cur, now, r, &again, &none) || again.size() != 1 ||
         !none.empty())
       return {};
-    cur = Onto(cur, again[0], r);
-    if (cur.IsNull()) return {};
+    // A round that runs over by about the fuzz comes out better without it.
+    TopoDS_Shape next = Onto(cur, again[0], r, 1e-5);
+    if (next.IsNull()) next = Onto(cur, again[0], r, 0);
+    if (next.IsNull()) return {};
+    cur = next;
   }
   return cur;
 }

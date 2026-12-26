@@ -58,12 +58,16 @@ describe("a chamfer as wide as the face beside it", () => {
     near(volume(out) - volume(body), chamferPiece, "added");
   });
 
-  // Wider than the face, there is no face edge for the chamfer to end on,
-  // and it is still refused rather than built as some other shape.
-  it("still refuses a chamfer wider than the face", () => {
-    expect(() =>
-      occ.chamferShape(plate(), pick([plateEdge]), d * 1.2, null),
-    ).toThrow(/Chamfer failed/);
+  // Wider than the face, it runs out of the plate's underside: Fusion takes
+  // a joystick adapter's 1.2 mm chamfers past sides only 1 mm tall, to 1e-5
+  // cm3 of this.  This used to be refused.
+  it("runs a chamfer wider than the face out of the far side", () => {
+    const body = plate();
+    const c = d * 1.2;
+    const out = occ.chamferShape(body, pick([plateEdge]), c, null);
+    // The triangle less its tip below the plate.
+    const across = (c * c - (c - d) ** 2) / 2;
+    near(volume(body) - volume(out), across * length, "removed");
   });
 });
 
@@ -97,10 +101,15 @@ describe("a fillet as wide as the face beside it", () => {
     near(volume(body) - volume(out), 4 * roundPiece - 4 * corner, "removed");
   });
 
-  it("still refuses a fillet wider than the face", () => {
-    expect(() => occ.filletShape(plate(), pick([plateEdge]), d * 1.2)).toThrow(
-      /Fillet failed/,
-    );
+  it("runs a fillet wider than the face out of the far side", () => {
+    const body = plate();
+    const r = d * 1.2;
+    const out = occ.filletShape(body, pick([plateEdge]), r);
+    // Down to depth d: the square less the disc's part of it.
+    const under = (t) =>
+      (t * Math.sqrt(r * r - t * t) + r * r * Math.asin(t / r)) / 2;
+    const across = r * d - (under(r) - under(r - d));
+    near(volume(body) - volume(out), across * length, "removed");
   });
 });
 
@@ -205,6 +214,205 @@ describe("a bevel as wide as the ring beside an arc", () => {
     const want = (Math.PI * d * d * (R - d / 3)) / 2;
     near(volume(body) - volume(out), want, "removed");
   });
+
+  // The rim's direction names the face the distance is on: one way round it's the ring,
+  // which the chamfer takes whole, the other way the wall.  By Pappus, a
+  // triangle p across the ring and q down the wall takes
+  // pi p q (R - p / 3).
+  const legs = (p, q) => Math.PI * p * q * (R - p / 3);
+  const rim = (way) => ({ ...circle(R), dir: [0, 0, way] });
+
+  it("cuts an angled chamfer away round the rim, either way round", () => {
+    const body = ringed();
+    const angle = Math.PI / 6;
+    const q = d * Math.tan(angle);
+    const took = (way) =>
+      volume(body) - volume(occ.chamferShape(body, pick([rim(way)]), d, angle));
+    const [onRing, onWall] = [took(1), took(-1)].sort((x, y) => y - x);
+    near(onWall, legs(d, q), "removed with the distance on the ring");
+    near(onRing, legs(q, d), "removed with the distance on the wall");
+  });
+
+  it("cuts a two-distance chamfer away round the rim", () => {
+    const body = ringed();
+    const took = (way) =>
+      volume(body) -
+      volume(occ.chamferShape(body, pick([rim(way)]), d, null, false, 0.2));
+    const [onWall, onRing] = [took(1), took(-1)].sort((x, y) => x - y);
+    near(onWall, legs(d, 0.2), "removed with the first distance on the ring");
+    near(onRing, legs(0.2, d), "removed with the first distance on the wall");
+  });
+});
+
+// Beside a longer chain of edges, one face can be just as wide as the bevel
+// and the rest wider, so there is no piece to build for the chain as a whole.
+// It is built a ten-thousandth smaller instead, and the strip that leaves of
+// the narrow face closed up, so the size is right to about that.
+describe("a bevel with one face beside it just as wide", () => {
+  const faceCount = (id) => occ.shapeToBrep(id).match(/^Fa$/gm).length;
+  const closely = (got, want, what) =>
+    expect(
+      Math.abs(got - want) / want,
+      `${what} ${got}, worked out ${want}`,
+    ).toBeLessThan(4e-4);
+
+  // A block on a wider base that comes up to d below the block's top on one
+  // side.  Chamfered by d all round, the top loses a frustum's worth:
+  // d^2 (a + b) - 4 d^3 / 3.
+  it("chamfers a rim whose one side is only as tall as the chamfer", () => {
+    const a = 4;
+    const b = 3;
+    const body = occ.booleanOp(
+      [occ.makeBox(0, 0, 0, a, b, 2), occ.makeBox(0, -1, 0, a, 0, 2 - d)],
+      "union",
+    );
+    const rim = [
+      { ax: 0, ay: 0, az: 2, bx: a, by: 0, bz: 2 },
+      { ax: a, ay: 0, az: 2, bx: a, by: b, bz: 2 },
+      { ax: a, ay: b, az: 2, bx: 0, by: b, bz: 2 },
+      { ax: 0, ay: b, az: 2, bx: 0, by: 0, bz: 2 },
+    ];
+    const out = occ.chamferShape(body, pick(rim), d, null);
+    closely(
+      volume(body) - volume(out),
+      d * d * (a + b) - (4 * d ** 3) / 3,
+      "removed",
+    );
+    // Bottom, back, two ends, base front and top, block top, four chamfers:
+    // no strip left of the side the chamfer took.
+    expect(faceCount(out)).toBe(11);
+  });
+
+  // A wall 2 d thick, both top edges rounded by d: the rounds meet along the
+  // middle of its top.  One after the other, each is exact.
+  it("rounds a wall over from both sides", () => {
+    const body = occ.makeBox(0, 0, 0, length, 2 * d, 2);
+    const edges = [
+      { ax: 0, ay: 0, az: 2, bx: length, by: 0, bz: 2 },
+      { ax: 0, ay: 2 * d, az: 2, bx: length, by: 2 * d, bz: 2 },
+    ];
+    const out = occ.filletShape(body, pick(edges), d);
+    near(volume(body) - volume(out), 2 * roundPiece, "removed");
+  });
+
+  // A top 1 wide, 0.5 of it taken from each side and 0.3 off each wall.
+  it("chamfers a wall's top away from both sides, at two distances", () => {
+    const wall = occ.makeBox(0, 0, 0, length, 1, 2);
+    const both = [
+      { ax: 0, ay: 0, az: 2, bx: length, by: 0, bz: 2, dir: [1, 0, 0] },
+      { ax: length, ay: 1, az: 2, bx: 0, by: 1, bz: 2, dir: [-1, 0, 0] },
+    ];
+    const out = occ.chamferShape(wall, pick(both), d, null, false, 0.3);
+    near(volume(wall) - volume(out), 2 * ((d * 0.3) / 2) * length, "removed");
+  });
+
+  // Rounds that overlap aren't two rounds: Fusion makes one lopsided one, and
+  // the same solid can't be told from its volume.
+  it("refuses to round both edges of a wall thinner than two radii", () => {
+    const wall = occ.makeBox(0, 0, 0, length, 1, 2);
+    const both = [
+      { ax: 0, ay: 0, az: 2, bx: length, by: 0, bz: 2 },
+      { ax: 0, ay: 1, az: 2, bx: length, by: 1, bz: 2 },
+    ];
+    expect(() => occ.filletShape(wall, pick(both), 0.515)).toThrow(
+      /Fillet failed/,
+    );
+  });
+});
+
+// The plain bevel, cut from what lies under the face.
+describe("a bevel that runs into something", () => {
+  const c = 0.3;
+  const rim = (a, b, z) => [
+    { ax: 0, ay: 0, az: z, bx: a, by: 0, bz: z },
+    { ax: a, ay: 0, az: z, bx: a, by: b, bz: z },
+    { ax: a, ay: b, az: z, bx: 0, by: b, bz: z },
+    { ax: 0, ay: b, az: z, bx: 0, by: 0, bz: z },
+  ];
+
+  // A box's lid rim, its wall 0.79 of the chamfer thick.  The chamfer takes
+  // the whole of the rim and comes out inside, and the hollow stays as it
+  // was: the frustum's ring less what of it lies over the hollow.
+  it("chamfers a hollow box whose wall is thinner than the chamfer", () => {
+    const [a, b, t] = [4, 3, 0.237];
+    const body = occ.booleanOp(
+      [occ.makeBox(0, 0, 0, a, b, 2), occ.makeBox(t, t, 0.2, a - t, b - t, 3)],
+      "difference",
+    );
+    const out = occ.chamferShape(body, pick(rim(a, b, 2)), c, null);
+    const ring = (x, y, leg) => leg * leg * (x + y) - (4 * leg ** 3) / 3;
+    near(
+      volume(body) - volume(out),
+      ring(a, b, c) - ring(a - 2 * t, b - 2 * t, c - t),
+      "removed",
+    );
+  });
+
+  // A flange 1.5 mm proud of a square chimney and 5 mm thick, its underside
+  // chamfered by the whole 1.5 mm at an angle that stops 0.4 um short of its
+  // top.  OCC takes corners 1 um apart for one, and the result came out 0.07%
+  // heavy; the next step on it, an offset, was refused.
+  it("chamfers a flange whose side it stops just short of the top of", () => {
+    const [out, neck, leg] = [3.16, 3.01, 0.15];
+    const down = 0.49996;
+    const body = occ.booleanOp(
+      [
+        occ.makeBox(-neck, -neck, 0, neck, neck, 0.8),
+        occ.makeBox(-out, -out, 0.8, out, out, 1.3),
+      ],
+      "union",
+    );
+    // Run the way that puts the distance on the underside.
+    const edges = rim(2 * out, 2 * out, 0.8).map((e) => ({
+      ax: e.ax - out,
+      ay: e.ay - out,
+      az: 0.8,
+      bx: e.bx - out,
+      by: e.by - out,
+      bz: 0.8,
+      dir: [e.ax - e.bx, e.ay - e.by, 0],
+    }));
+    const done = occ.chamferShape(
+      body,
+      pick(edges),
+      leg,
+      Math.atan(down / leg),
+    );
+    near(
+      volume(body) - volume(done),
+      leg * down * 4 * out - (4 * leg * leg * down) / 3,
+      "removed",
+    );
+  });
+
+  // Two slots nearer each other than twice the chamfer: where the two
+  // chamfers meet, each takes what the other leaves, the shared part once.
+  it("chamfers two holes whose chamfers run into each other", () => {
+    const gap = 0.4;
+    const slot = (x) => occ.makeBox(x, 0, -1, x + 1, 2, 3);
+    const body = occ.booleanOp(
+      [occ.makeBox(-2, -2, 0, 5, 4, 1), slot(0), slot(1 + gap)],
+      "difference",
+    );
+    const loop = (x) =>
+      rim(1, 2, 1).map((e) => ({ ...e, ax: e.ax + x, bx: e.bx + x }));
+    const out = occ.chamferShape(
+      body,
+      pick([...loop(0), ...loop(1 + gap)]),
+      c,
+      null,
+    );
+    // Round a slot the frustum grows outwards.  The overlap is a ridge, w
+    // wide at the top and w / 2 deep, over the slot's length plus the mitred
+    // ends, where both grow by the same amount: at depth s it is w - 2 s wide
+    // and 2 + 2 (c - s) long.
+    const one = c * c * 3 + (4 * c ** 3) / 3;
+    const w = 2 * c - gap;
+    const overlap =
+      (w * w * (2 + 2 * c)) / 4 -
+      2 * ((w * (w / 2) ** 2) / 2 - (2 * (w / 2) ** 3) / 3);
+    near(volume(body) - volume(out), 2 * one - overlap, "removed");
+  });
 });
 
 // A round wider than the face beside its edge is tall: a tape dispenser
@@ -278,5 +486,211 @@ describe("a round taller than the face beside it", () => {
     moment *= h / n / 3;
     const want = 2 * 2 * Math.PI * (R * across + moment);
     nearly(taken(body, out), want, "removed");
+  });
+});
+
+// Two ribs `w` wide standing off a plate and running into a flange as high as
+// they are, so rib tops and flange are one face.  A chamfer of `w` along a
+// rib's outside takes its whole top, and stops at the flange.
+describe("a chamfer as wide as a rib that runs into a flush flange", () => {
+  const w = 0.1;
+  const ribbed = () =>
+    occ.booleanOp(
+      [
+        occ.makeBox(-0.5, 0, -1, 1.25, 2, 0),
+        occ.makeBox(0, 0, 0, w, 1, 0.2),
+        occ.makeBox(0.65, 0, 0, 0.75, 1, 0.2),
+        occ.makeBox(-0.3, 1, 0, 1.05, 1.5, 0.2),
+      ],
+      "union",
+    );
+  const along = (x) => ({ ax: x, ay: 0, az: 0.2, bx: x, by: 1, bz: 0.2 });
+  const here = () => occ.makeBox(-2, -2, -2, 3, 3, 3);
+  const volumeHere = (id) =>
+    volume(occ.booleanOp([id, here()], "intersection"));
+
+  // OCC builds these closed but fails its own check, and a repair makes them
+  // good.  Only fillets were repaired; these were refused.
+  it.each([
+    ["one rib", [0]],
+    ["both ribs", [0, 0.75]],
+  ])("chamfers %s", (_, xs) => {
+    const body = ribbed();
+    const out = occ.chamferShape(body, pick(xs.map(along)), w, null);
+    near(volume(body) - volume(out), ((w * w) / 2) * xs.length, "removed");
+  });
+
+  // OCC can leave two corners on one spot with an edge between them.  A fan
+  // duct's chamfer did, passed every check, and lost all its faces to the
+  // first body that touched the corner.  Unrounded lengths bring it on.
+  it("leaves no edge without a length", () => {
+    const [l, gap] = [0.8192496738951884, 0.3760272953082003];
+    const x = w + gap;
+    const joined = occ.booleanOp(
+      [
+        occ.makeBox(-0.5, 0, -1, x + w + 0.5, l + 1, 0),
+        occ.makeBox(0, 0, 0, w, l, 0.2),
+        occ.makeBox(x, 0, 0, x + w, l, 0.2),
+        occ.makeBox(-0.3, l, 0, x + w + 0.3, l + 0.28050149661512186, 0.2),
+      ],
+      "union",
+    );
+    // Saved and read back, as a recalculation leaves it.
+    const body = occ.shapeFromBrep(occ.shapeToBrep(joined));
+    const edge = (at) => ({ ax: at, ay: 0, az: 0.2, bx: at, by: l, bz: 0.2 });
+    const out = occ.chamferShape(body, pick([edge(0), edge(x + w)]), w, null);
+    near(volume(body) - volume(out), w * w * l, "removed");
+    // An edge's curve, in BREP text: "1  curve location first last".
+    const lengths = [
+      ...occ.shapeToBrep(out).matchAll(/^1 {2}\d+ \d+ (.+) (.+)$/gm),
+    ].map(([, first, last]) => Number(last) - Number(first));
+    expect(lengths.length).toBeGreaterThan(30);
+    expect(Math.min(...lengths)).toBeGreaterThan(1e-7);
+  });
+
+  // A body with a hole in its surface somewhere is invalid before the bevel,
+  // so an invalid result used to pass whatever was wrong with it: here the
+  // next boolean lost the ribs and the plate, as a fan duct's did.
+  it("chamfers them as well on a body that is broken somewhere else", () => {
+    // prettier-ignore
+    const corners = [5,0,0, 6,0,0, 6,1,0, 5,1,0, 5,0,1, 6,0,1, 6,1,1, 5,1,1];
+    // A cube, less one of its twelve triangles.
+    // prettier-ignore
+    const triangles = [0,2,1, 0,3,2, 4,5,6, 4,6,7, 0,1,5, 0,5,4, 1,2,6, 1,6,5,
+      2,3,7, 2,7,6, 3,0,4];
+    const holed = occ.makeSolidFromMesh(
+      new Float64Array(corners),
+      new Uint32Array(triangles),
+      true,
+      false,
+    );
+    const body = occ.makeCompound([ribbed(), holed]);
+    const out = occ.chamferShape(body, pick([0, 0.75].map(along)), w, null);
+    near(volumeHere(body) - volumeHere(out), w * w, "removed");
+  });
+});
+
+// A cone foot and the 45 degree chamfer that carries it on up a shaft are two
+// cones in one line.  Merging them, OCC put the new face's rim 0.83 mm off
+// under a tolerance as wide: valid and the right volume, but drawn 0.6% light,
+// and the next boolean on it went wrong.
+describe("a chamfer that carries a cone on", () => {
+  const r = 0.815;
+  const w = 0.085;
+  // Not 0.9 and 1.1: the last digit is what set the merge off.
+  const foot = () => occ.makeCone(-0.15, r + w + 0.2, r + w, 0.2);
+  const drawn = (id) => {
+    const { positions: p, indices } = occ.tessellate(id, 0.001);
+    const at = (k) => [p[3 * k], p[3 * k + 1], p[3 * k + 2]];
+    let six = 0;
+    for (let k = 0; k < indices.length; k += 3) {
+      const [a, b, c] = [0, 1, 2].map((j) => at(indices[k + j]));
+      six +=
+        a[0] * (b[1] * c[2] - b[2] * c[1]) -
+        a[1] * (b[0] * c[2] - b[2] * c[0]) +
+        a[2] * (b[0] * c[1] - b[1] * c[0]);
+    }
+    return six / 6;
+  };
+  const cone = (r0, r1, h) => (Math.PI * h * (r0 * r0 + r0 * r1 + r1 * r1)) / 3;
+  const whole = cone(1.1, 0.815, 0.285) + Math.PI * r * r * 0.015;
+  const sound = (id) => {
+    near(volume(id), whole, "volume");
+    expect(Math.abs(drawn(id) / whole - 1), `drawn ${drawn(id)}`).toBeLessThan(
+      1e-3,
+    );
+    const box = () => occ.makeBox(r - 0.3, -0.25, -0.3, r + 0.3, 0.35, 0.3);
+    const cut = volume(occ.booleanOp([id, box()], "difference"));
+    const common = volume(occ.booleanOp([id, box()], "intersection"));
+    const union = volume(occ.booleanOp([id, box()], "union"));
+    near(cut + common, whole, "cut and common");
+    near(union, cut + volume(box()), "union");
+  };
+
+  it("is drawn as big as it is, and can be cut and joined", () => {
+    const body = occ.booleanOp(
+      [foot(), occ.makeCylinder(0.04, r, 0.15 - 0.04)],
+      "union",
+    );
+    const rim = { ax: r, ay: 0.05, az: 0, bx: -r, by: 0.05, bz: 0 };
+    sound(occ.chamferShape(body, pick([rim]), w, null));
+  });
+
+  it("is as sound made by joining the two cones", () => {
+    sound(
+      occ.booleanOp(
+        [
+          foot(),
+          occ.makeCone(0.05, r + w, r, w),
+          occ.makeCylinder(0.1, r, 0.05),
+        ],
+        "union",
+      ),
+    );
+  });
+});
+
+// A block skimmed in two passes, and a pocket cut along the line where they
+// met: one top, in two faces.  Any edge on such a line came back from OCC
+// broken, at any size, and was refused.
+describe("a bevel along the line between two faces of one plane", () => {
+  const cut = (body, ...box) =>
+    occ.booleanOp([body, occ.makeBox(...box)], "difference");
+  const skimmed = () => {
+    let body = occ.makeBox(0, 0, 0, 4, 3, 1.5);
+    body = cut(body, -1, -1, 1, 5, 2, 2);
+    body = cut(body, -1, 2, 1, 5, 4, 2);
+    return cut(body, 1, 1, 0.5, 3, 2, 2);
+  };
+  const along = pick([{ ax: 1, ay: 2, az: 1, bx: 3, by: 2, bz: 1 }]);
+  const r = 0.1;
+
+  it("rounds it", () => {
+    const body = skimmed();
+    const out = occ.filletShape(body, along, r);
+    near(volume(body) - volume(out), r * r * (1 - Math.PI / 4) * 2, "removed");
+  });
+
+  it("chamfers it", () => {
+    const body = skimmed();
+    const out = occ.chamferShape(body, along, r, null);
+    near(volume(body) - volume(out), r * r, "removed");
+  });
+});
+
+// Two rounds that meet in the middle of a tab's top, the tab a hair lower
+// than they are tall, so each just runs onto the wall it stands on.
+describe("both edges of a tab as thick as its two rounds", () => {
+  const r = 0.1;
+  const rounded = (h) => {
+    const body = occ.booleanOp(
+      [
+        occ.makeBox(-2, -0.2, -0.6, 2, 0, 2),
+        occ.makeBox(-2, -3, 1.6, 2, 0, 2),
+        occ.makeBox(-0.5, -0.01, -r, 0.5, h, r),
+      ],
+      "union",
+    );
+    const edges = [-r, r].map((z) => ({
+      ax: -0.5,
+      ay: h,
+      az: z,
+      bx: 0.5,
+      by: h,
+      bz: z,
+    }));
+    return volume(body) - volume(occ.filletShape(body, pick(edges), r));
+  };
+  const both = 2 * r * r * (1 - Math.PI / 4);
+
+  // The cut for the second round left its piece standing, and the tab came
+  // back with one edge sharp and nothing said.
+  it("rounds the second edge too when it is 0.1% short", () => {
+    expect(rounded(0.0999) / both).toBeCloseTo(1, 3);
+  });
+
+  // The joins' tolerance read as the round taking too much.
+  it("takes them when it is 1.5% short", () => {
+    expect(rounded(0.0985) / both).toBeCloseTo(1, 2);
   });
 });

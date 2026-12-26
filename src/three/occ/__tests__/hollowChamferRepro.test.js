@@ -99,5 +99,6 @@ describe("hollow cylinder rim chamfer", () => {
         0.2, // == wall thickness → geometrically impossible
       ),
     ).toThrow(/Chamfer failed/);
-  });
+    // 3 s alone, and past the default 5 s with the whole suite running.
+  }, 30000);
 });

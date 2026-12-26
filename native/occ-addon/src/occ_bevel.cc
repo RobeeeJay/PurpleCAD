@@ -1,8 +1,6 @@
-// Bevels: chamfer and fillet, and the check that a bevel didn't break the
-// body it was made on (the full round, occ_round.cc, uses it too).  Split out of occ_modify.cc, which
-// keeps the other ops that change an existing body.
+// Bevels: chamfer and fillet.  Whether one broke the body it was made on is
+// occ_bevel_check.cc's to say.
 #include "occ_core.h"
-#include <ShapeFix_Shape.hxx>
 #include <ShapeBuild_ReShape.hxx>
 #include <ShapeUpgrade_ShapeDivideAngle.hxx>
 #include <BRepTools_History.hxx>
@@ -17,85 +15,6 @@
 #include <Geom_TrimmedCurve.hxx>
 
 namespace occ {
-
-// A chamfer or fillet bigger than the material it runs into -- two bevels
-// meeting across a tooth tip narrower than twice the distance, say -- can come
-// back from MakeChamfer / MakeFillet as IsDone() with a solid whose faces
-// overlap and whose surface isn't closed.  Tessellated, that shows as
-// triangles spanning the air between features.  Treat it as the failure it is,
-// so the next attempt runs and, failing all, the user gets the "try a smaller
-// distance" error instead of a broken solid.
-//
-// InvalidBevel (occ_core.h) is its own type so the retries below are
-// skipped: they exist for sliver faces and hairline seams that make OCC
-// refuse, and cannot shrink a distance that is simply too big -- on a
-// many-edged rim each retry is another full bevel, and the refusal took 48 s
-// with them.
-
-// Did the bevel break the body?  Judged against the user's body as it was,
-// not against an ideal: an imported mesh can arrive already failing BRepCheck
-// or with a sliver gap in its surface (MultiSystem2's base has 3 open edges,
-// from degenerate triangles a Split left in its mesh), and holding the result
-// to a standard its source never met refused EVERY chamfer on it, at any size.
-// Nor against the merged copy a retry bevels: merging can itself open the
-// mesh (3 open edges to 7 on that base).  A bevel that makes the body worse --
-// the broken bevels this check exists for open hundreds of edges -- is still
-// refused.
-static bool BevelBrokeBody(const TopoDS_Shape& result,
-                           const TopoDS_Shape& source) {
-  const bool valid = BRepCheck_Analyzer(result).IsValid();
-  const long open = OpenEdgeCount(result, 0.01);
-  if (valid && open == 0) return false;
-  if (open < 0) return true;
-  if (!valid && BRepCheck_Analyzer(source).IsValid()) return true;
-  const long sourceOpen = OpenEdgeCount(source, 0.01);
-  return sourceOpen < 0 || open > sourceOpen;
-}
-// OCC's fillet can come back closed and geometrically sound yet failing
-// BRepCheck, its new face flagged unorientable: Base's +x -z corner in the Pi
-// 3 case, filleted with its +x +z corner in one build (as the tool appends
-// it), at every radius.  The fillet face is a quarter of a cylinder whose arc
-// starts exactly on the cylinder's 0 / 2 pi seam, and OCC gave the two arcs
-// parameter-space curves at u -2 pi .. -3 pi / 2 and the two straight edges
-// curves at u = pi / 2 and 0: the same places, a whole turn apart.  The wire
-// closes in 3D but not in (u, v), so BRepCheck calls it NotClosed and the
-// face unorientable.  Shifting those curves by the period alone makes the
-// solid valid (ShapeFix_Wire::FixShifted, measured); ShapeFix_Shape does that
-// among its fixes.  Only such a result is repaired: already closed, valid
-// after the repair, and the same volume -- the broken bevels this check
-// exists for open hundreds of mesh edges and stay refused.
-static TopoDS_Shape RepairedBevel(const TopoDS_Shape& result,
-                                  const TopoDS_Shape& source) {
-  if (OpenEdgeCount(result, 0.01) != 0) return TopoDS_Shape();
-  ShapeFix_Shape fix(result);
-  fix.Perform();
-  const TopoDS_Shape fixed = fix.Shape();
-  if (fixed.IsNull() || BevelBrokeBody(fixed, source)) return TopoDS_Shape();
-  GProp_GProps was, now;
-  BRepGProp::VolumeProperties(result, was);
-  BRepGProp::VolumeProperties(fixed, now);
-  const double v = std::abs(was.Mass());
-  if (!(v > 0) || std::abs(now.Mass() - was.Mass()) > 1e-6 * v)
-    return TopoDS_Shape();
-  return fixed;
-}
-
-// `repair` only where the caller uses the shape returned: the chamfer carries
-// face names through its builder's history, which a repaired copy loses.
-TopoDS_Shape RequireValidBevel(const TopoDS_Shape& result, const char* what,
-                               const TopoDS_Shape& source, bool repair) {
-  if (BevelBrokeBody(result, source))
-  {
-    const TopoDS_Shape repaired =
-        repair ? RepairedBevel(result, source) : TopoDS_Shape();
-    if (!repaired.IsNull()) return repaired;
-    const std::string size =
-        std::string(what) == "fillet" ? "radius" : "distance";
-    throw InvalidBevel("The " + std::string(what) + " doesn't fit here — try "
-                       "a smaller " + size + ".");
-  }
-  return result;
-}
 
 // A retry bevels a changed copy of the body (unified, or its faces split),
 // where a picked edge can fail to carry across or to re-match: split, an arc
@@ -139,19 +58,19 @@ static void RequireAllPicked(const std::vector<SelectedEdge>& selected,
 // their axis and the cylinder round it -- the wire guide chamfers the mouth of
 // a 1 mm groove round a 20 mm cylinder by 1 mm.  An arc's piece is the same
 // section turned about the axis through the arc, so its ends are square to
-// the arc, not shaped to the face's ends.  An arc takes an equal distance
-// only.  Null for anything else, and the caller reports the original refusal.
+// the arc, not shaped to the face's ends.  Null for anything else, and the caller reports the original refusal.
 // The piece BevelThroughFace adds or cuts along an arc: the corner's section
 // -- a triangle, or a square less a quarter disc -- at the arc's start, turned
 // about its axis through the arc.  One face must be flat and square to the
 // axis, the other the cylinder round it at the arc's radius, and the one the
-// bevel takes must lie within `d` of the arc (every vertex on its circle or
-// `d` from it).  Null otherwise.  `inside` is a point inside the piece, to
+// bevel takes must lie within its reach of the arc (every vertex on its circle or
+// its reach from it).  `reach` is how far the bevel goes across each face; a
+// round's two are equal.  Null otherwise.  `inside` is a point inside the piece, to
 // tell an inside corner from an outside one: a ring's centre of mass is on
 // its axis, outside the ring, and inside the body for a ring round a disc.
 static TopoDS_Shape ArcPiece(const BRepAdaptor_Curve& c,
-                             const std::vector<TopoDS_Face>& faces, double d,
-                             bool round, double tol, gp_Pnt& inside) {
+                             const std::vector<TopoDS_Face>& faces,
+                             const double (&reach)[2], bool round, double tol, gp_Pnt& inside) {
   const gp_Circ circ = c.Circle();
   const gp_Pnt o = circ.Location();
   const gp_Dir ax = circ.Axis().Direction();
@@ -185,7 +104,7 @@ static TopoDS_Shape ArcPiece(const BRepAdaptor_Curve& c,
     bool far = false, onlyNearOrFar = true;
     for (TopExp_Explorer v(faces[i], TopAbs_VERTEX); v.More(); v.Next()) {
       const double r = offArc(BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
-      if (std::abs(r - d) <= tol) far = true;
+      if (std::abs(r - reach[i]) <= tol) far = true;
       else if (r > tol) onlyNearOrFar = false;
     }
     if (far && onlyNearOrFar) taken = i;
@@ -208,14 +127,16 @@ static TopoDS_Shape ArcPiece(const BRepAdaptor_Curve& c,
       BRepClass_FaceClassifier fc(faces[i], mid.Translated(w * s), tol);
       return fc.State() != TopAbs_OUT;
     };
+    const double d = reach[i];
     const double sign = inFace(atMid, 0.01 * d) ? 1.0 : -1.0;
     // The face has to reach that far, or the piece would leave it.
     if (!inFace(atMid * sign, 0.01 * d) || !inFace(atMid * sign, d * (1 - 1e-3)))
       return {};
     across[i] = atStart * sign;
   }
-  const gp_Pnt onTaken = start.Translated(across[taken] * d);
-  const gp_Pnt onOther = start.Translated(across[1 - taken] * d);
+  const gp_Pnt onTaken = start.Translated(across[taken] * reach[taken]);
+  const gp_Pnt onOther =
+      start.Translated(across[1 - taken] * reach[1 - taken]);
   TopoDS_Face section;
   if (!round) {
     section = BRepBuilderAPI_MakeFace(
@@ -225,6 +146,7 @@ static TopoDS_Shape ArcPiece(const BRepAdaptor_Curve& c,
                   Standard_True)
                   .Face();
   } else {
+    const double d = reach[0];
     const gp_Pnt centre = onTaken.Translated(across[1 - taken] * d);
     const gp_Pnt arcMid =
         centre.Translated(gp_Vec(centre, start).Normalized() * d);
@@ -247,15 +169,17 @@ static TopoDS_Shape ArcPiece(const BRepAdaptor_Curve& c,
   return revol.Shape();
 }
 
-static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
-                                     const std::vector<SelectedEdge>& picked,
-                                     double d, bool round, double angle = 0,
-                                     double other = 0) {
+TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
+                              const std::vector<SelectedEdge>& picked,
+                              double d, bool round, double angle,
+                              double other) {
   if (picked.empty() || !(d > 0)) return TopoDS_Shape();
   TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
   TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
   const double tol = std::max(1e-6, d * 1e-4);
   TopTools_ListOfShape added, removed;
+  // A point inside each piece, and whether the body held it.
+  std::vector<std::pair<gp_Pnt, bool>> middles;
   for (const auto& se : picked) {
     BRepAdaptor_Curve c(se.edge);
     const bool isArc = c.GetType() == GeomAbs_Circle;
@@ -265,12 +189,20 @@ static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
     std::vector<TopoDS_Face> faces;
     for (const TopoDS_Shape& f : edgeFaces(k)) faces.push_back(TopoDS::Face(f));
     if (isArc) {
-      if (angle > 0 || other > 0) return TopoDS_Shape();
+      double reach[2] = {d, d};
+      if (angle > 0 || other > 0) {
+        // The corner is square (ArcPiece), so an angle's other leg is
+        // d tan(angle).
+        if (se.refFace.IsNull()) return TopoDS_Shape();
+        const int ref = faces[0].IsSame(se.refFace) ? 0 : 1;
+        reach[1 - ref] = other > 0 ? other : d * std::tan(angle);
+      }
       gp_Pnt inside;
-      TopoDS_Shape piece = ArcPiece(c, faces, d, round, tol, inside);
+      TopoDS_Shape piece = ArcPiece(c, faces, reach, round, tol, inside);
       if (piece.IsNull()) return piece;
       BRepClass3d_SolidClassifier inBody(body, inside, tol);
-      (inBody.State() == TopAbs_IN ? removed : added).Append(piece);
+      middles.push_back({inside, inBody.State() == TopAbs_IN});
+      (middles.back().second ? removed : added).Append(piece);
       continue;
     }
     const gp_Pnt a = c.Value(c.FirstParameter());
@@ -387,7 +319,8 @@ static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
     GProp_GProps g;
     BRepGProp::VolumeProperties(piece, g);
     BRepClass3d_SolidClassifier inBody(body, g.CentreOfMass(), tol);
-    (inBody.State() == TopAbs_IN ? removed : added).Append(piece);
+    middles.push_back({g.CentreOfMass(), inBody.State() == TopAbs_IN});
+    (middles.back().second ? removed : added).Append(piece);
   }
 
   auto boolean = [&](BRepAlgoAPI_BooleanOperation& op, const TopoDS_Shape& s,
@@ -412,6 +345,12 @@ static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
     result = boolean(fuse, result, added);
     if (result.IsNull()) return result;
   }
+  // A cut can leave a piece standing without a word: of a tab a tenth of a
+  // micron short of its rounds, one edge came out sharp.
+  for (const auto& [at, held] : middles)
+    if ((BRepClass3d_SolidClassifier(result, at, tol).State() == TopAbs_IN) ==
+        held)
+      return TopoDS_Shape();
   // The wedge's ends and its face on the other face are coplanar with the
   // body's; merged, the chamfer is one face, as MakeChamfer's would be.
   result = UnifyWithinATurn(result).shape;
@@ -421,6 +360,23 @@ static TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
 // ════════════════════════════════════════════════════════════════════════
 // Exported functions — chamfer / fillet
 // ════════════════════════════════════════════════════════════════════════
+
+// An edge on the line between two faces of one plane always comes out of
+// MakeFillet and MakeChamfer broken, whatever the size (a pocket cut along
+// the line where two cuts met); merged into one face, it bevels.  Merging
+// is only worth another try when there is something to merge: on a body
+// without such faces a too-big bevel would just fail twice.
+static int FaceCount(const TopoDS_Shape& s) {
+  TopTools_IndexedMapOfShape faces;
+  TopExp::MapShapes(s, TopAbs_FACE, faces);
+  return faces.Extent();
+}
+
+// The most picked edges a refused bevel is built over again for.  Each way past
+// a refusal costs about what the bevel did, and nearly always it is refused
+// because it is too big: on a cog's rim of 860 edges they made the user wait a
+// minute to be told so, where OCC's own refusal took 13 seconds.
+static const size_t kMostRebuilt = 100;
 
 // chamferShape(id, subGeo, amount, angleRad, fusionAngle, amount2)
 //   → newShapeId
@@ -455,33 +411,54 @@ Val ChamferShape(Js& js) {
     return js.makeNumber(StoreShape(shape));
   }
 
+  // The picked edges on the body or a merged copy of it, found once for each:
+  // on a densely embossed ring that takes five seconds, and a refusal goes
+  // through every way there is of making the chamfer.
+  std::vector<std::pair<TopoDS_Shape, std::vector<SelectedEdge>>> found;
+  auto pickedOn = [&](const TopoDS_Shape& s) {
+    for (const auto& f : found)
+      if (f.first.IsSame(s)) return f.second;
+    found.push_back({s, SelectSubGeoEdges(s, spec, &rec.faces, &rec.edges)});
+    return found.back().second;
+  };
+
+  auto addTo = [&](BRepFilletAPI_MakeChamfer& mk, const SelectedEdge& se,
+                   bool distances, double k) {
+    if (twoDistances && se.refFace.IsNull())
+      throw std::runtime_error("no face to measure the first distance on");
+    if (twoDistances)
+      mk.Add(k * amount, k * amount2, se.edge, se.refFace);
+    else if (useAngle && !se.refFace.IsNull() && distances)
+      mk.Add(k * amount, k * amount * std::tan(angleRad), se.edge,
+             se.refFace);
+    else if (useAngle && !se.refFace.IsNull())
+      mk.AddDA(k * amount, angleRad, se.edge, se.refFace);
+    else
+      mk.Add(k * amount, se.edge);
+  };
   // Build the chamfer on a given shape.  A null return means no edges
   // matched (sentinel); a throw means a genuine computation failure.
   std::map<std::string, TopoDS_Shape> resultFaces;
   double firstLength = -1;
-  auto attempt = [&](const TopoDS_Shape& s,
-                     bool distances = false) -> TopoDS_Shape {
+  auto attempt = [&](const TopoDS_Shape& s, bool distances = false,
+                     double k = 1) -> TopoDS_Shape {
     BRepFilletAPI_MakeChamfer mk(s);
-    auto selected = SelectSubGeoEdges(s, spec, &rec.faces, &rec.edges);
+    auto selected = pickedOn(s);
     if (selected.empty()) return TopoDS_Shape();
     RequireAllPicked(selected, firstLength);
-    for (const auto& se : selected) {
-      if (twoDistances && se.refFace.IsNull())
-        throw std::runtime_error("no face to measure the first distance on");
-      if (twoDistances)
-        mk.Add(amount, amount2, se.edge, se.refFace);
-      else if (useAngle && !se.refFace.IsNull() && distances)
-        mk.Add(amount, amount * std::tan(angleRad), se.edge, se.refFace);
-      else if (useAngle && !se.refFace.IsNull())
-        mk.AddDA(amount, angleRad, se.edge, se.refFace);
-      else
-        mk.Add(amount, se.edge);
-    }
+    for (const auto& se : selected) addTo(mk, se, distances, k);
     mk.Build(CancelRange());
     if (!mk.IsDone())
       throw std::runtime_error(
         "chamfer computation failed (geometry rejected the operation)");
-    RequireValidBevel(mk.Shape(), "chamfer", shape);
+    const TopoDS_Shape sound =
+        RequireValidBevel(mk.Shape(), "chamfer", shape, true);
+    // One that had to be repaired is another shape than the builder's, whose
+    // history the face names come from.
+    if (!sound.IsSame(mk.Shape())) {
+      resultFaces.clear();
+      return sound;
+    }
     // Carry names forward from the original faces — only valid on the primary
     // attempt (chamfering `shape` itself).  A unified-copy retry loses subshape
     // identity, so names don't propagate there and the result falls back to
@@ -504,7 +481,7 @@ Val ChamferShape(Js& js) {
     // It bevels the rim equally, so for an angle or two distances it would
     // hand back another chamfer than the one asked for.
     if (useAngle || twoDistances) return TopoDS_Shape();
-    auto selected = SelectSubGeoEdges(s, spec, &rec.faces, &rec.edges);
+    auto selected = pickedOn(s);
     if (selected.empty()) return TopoDS_Shape();
     RequireAllPicked(selected, firstLength);
     TopoDS_Face face = MostCommonAdjacentFace(s, selected);
@@ -539,13 +516,85 @@ Val ChamferShape(Js& js) {
                       : std::map<std::string, TopoDS_Shape>{};
     return mk.Shape();
   };
+  // The other leg: the second distance, or what the angle makes it at a
+  // square corner.
+  const double other =
+      twoDistances ? amount2 : useAngle ? amount * std::tan(angleRad) : 0;
+  auto plain = [&](const TopoDS_Shape& s,
+                   const std::vector<SelectedEdge>& edges) {
+    BRepFilletAPI_MakeChamfer mk(s);
+    for (const auto& se : edges) addTo(mk, se, false, 1);
+    mk.Build(CancelRange());
+    return mk.IsDone() ? mk.Shape() : TopoDS_Shape();
+  };
+  // The ways of making it, for picks that hang together: MakeChamfer's own,
+  // then those past its refusal.
+  const std::vector<BevelWay> ways = {
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        const TopoDS_Shape made = plain(s, es);
+        return made.IsNull() ? made
+                             : RequireValidBevel(made, "chamfer", s, true);
+      },
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        return BevelThroughFace(s, es, amount, false, useAngle ? angleRad : 0,
+                                amount2);
+      },
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        return BevelOnBlock(s, es, std::max(amount, other), "chamfer", plain);
+      }};
+  auto unnamed = [&](const TopoDS_Shape& s) {
+    return s.IsNull()
+               ? 0
+               : StoreNamedSolid(s, std::map<std::string, TopoDS_Shape>{});
+  };
+  auto onBlock = [&] {
+    return unnamed(FirstBevel({ways[2]}, shape, pickedOn(shape)));
+  };
+  // Not on a block: cutting one's piece from a body already bevelled took OCC
+  // over four minutes on a stand's splines, and `apart` cuts them from the
+  // body as it was.
+  auto inTurn = [&] {
+    return unnamed(BevelInTurn(shape, pickedOn(shape), std::max(amount, other),
+                               {ways[0], ways[1]}));
+  };
+  auto apart = [&] {
+    const auto picked = pickedOn(shape);
+    const double size = std::max(amount, other);
+    return unnamed(BevelApart(shape, picked, size, "chamfer", ways));
+  };
+  auto toFaceEnd = [&] {
+    const TopoDS_Shape s = BevelToFaceEnd(
+        shape, std::max(amount, other), "chamfer",
+        [&](double k) {
+          try {
+            return attempt(shape, false, k);
+          } catch (const InvalidBevel&) {
+            throw;
+          } catch (const std::exception&) {
+            return attempt(UnifyWithinATurn(shape).shape, false, k);
+          }
+        });
+    return s.IsNull()
+               ? 0
+               : StoreNamedSolid(s, std::map<std::string, TopoDS_Shape>{});
+  };
+  // The ways past a refusal, for all the picks together.
+  auto past = [&] {
+    if (pickedOn(shape).size() > kMostRebuilt) return 0;
+    if (const int made = onBlock()) return made;
+    if (const int made = inTurn()) return made;
+    if (const int made = toFaceEnd()) return made;
+    return apart();
+  };
 
   try {
     TopoDS_Shape result;
     try {
       result = attempt(shape);
     } catch (const InvalidBevel&) {
-      throw;
+      const TopoDS_Shape merged = UnifyWithinATurn(shape).shape;
+      if (FaceCount(merged) >= FaceCount(shape)) throw;
+      result = attempt(merged);
     } catch (const std::exception&) {
       // Retry on a same-domain-unified copy.  Booleans / shell / timeline
       // regeneration can leave sliver coplanar faces and hairline seams that
@@ -575,6 +624,7 @@ Val ChamferShape(Js& js) {
     if (result.IsNull()) return js.makeNumber(0);
     return js.makeNumber(StoreNamedSolid(result, resultFaces));
   } catch (const InvalidBevel& e) {
+    if (const int made = past()) return js.makeNumber(made);
     // The cause is known and already says what to do -- no wrapper.
     throw std::runtime_error(e.what());
   } catch (const std::exception& e) {
@@ -588,13 +638,13 @@ Val ChamferShape(Js& js) {
     fprintf(stderr, "[occ] chamfer failed: %s\n", e.what());
     TopoDS_Shape through;
     try {
-      through = BevelThroughFace(
-          shape, SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges),
-          amount, false, useAngle ? angleRad : 0, amount2);
+      through = BevelThroughFace(shape, pickedOn(shape), amount, false,
+                                 useAngle ? angleRad : 0, amount2);
     } catch (const std::exception&) { /* report the original refusal */ }
     if (!through.IsNull())
       return js.makeNumber(
           StoreNamedSolid(through, std::map<std::string, TopoDS_Shape>{}));
+    if (const int made = past()) return js.makeNumber(made);
     if (fusionAngle) {
       try {
         TopoDS_Shape result = attempt(shape, true);
@@ -637,12 +687,13 @@ Val FilletShape(Js& js) {
 
   double firstLength = -1;
   auto attempt = [&](const TopoDS_Shape& s,
-                     const std::vector<TopoDS_Edge>& edges) -> TopoDS_Shape {
+                     const std::vector<TopoDS_Edge>& edges,
+                     double k = 1) -> TopoDS_Shape {
     std::vector<SelectedEdge> selected;
     for (const auto& e : edges) selected.push_back({e, TopoDS_Face()});
     RequireAllPicked(selected, firstLength);
     BRepFilletAPI_MakeFillet mk(s, ChFi3d_Rational);
-    for (const auto& e : edges) mk.Add(radius, e);
+    for (const auto& e : edges) mk.Add(k * radius, e);
     mk.Build(CancelRange());
     if (!mk.IsDone())
       throw std::runtime_error(
@@ -663,26 +714,91 @@ Val FilletShape(Js& js) {
     return out;
   };
 
+  auto onUnified = [&](double k) {
+    const Unified u = UnifyWithinATurn(shape);
+    const Handle(BRepTools_History) h = u.history;
+    return attempt(u.shape, carried([&](const TopoDS_Edge& e) {
+      TopTools_ListOfShape r;
+      if (h->IsRemoved(e)) return r;
+      r = h->Modified(e);
+      if (r.IsEmpty()) r.Append(e);
+      return r;
+    }), k);
+  };
+  auto plain = [&](const TopoDS_Shape& s,
+                   const std::vector<SelectedEdge>& edges) {
+    BRepFilletAPI_MakeFillet mk(s, ChFi3d_Rational);
+    for (const auto& se : edges) mk.Add(radius, se.edge);
+    mk.Build(CancelRange());
+    return mk.IsDone() ? mk.Shape() : TopoDS_Shape();
+  };
+  const std::vector<BevelWay> ways = {
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        const TopoDS_Shape made = plain(s, es);
+        return made.IsNull() ? made
+                             : RequireValidBevel(made, "fillet", s, true);
+      },
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        return BevelThroughFace(s, es, radius, true);
+      },
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        return BevelOnBlock(s, es, radius, "fillet", plain);
+      },
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        std::vector<TopoDS_Edge> edges;
+        for (const auto& se : es) edges.push_back(se.edge);
+        const TopoDS_Shape over = FilletOverflow(s, edges, radius);
+        return over.IsNull() ? over : RequireValidBevel(over, "fillet", s, true);
+      }};
+  auto alone = [&](std::vector<BevelWay> way) {
+    const TopoDS_Shape s = FirstBevel(way, shape, picked);
+    return s.IsNull() ? 0 : StoreShape(s);
+  };
+  auto inTurn = [&] {
+    const TopoDS_Shape s =
+        BevelInTurn(shape, picked, radius, {ways[0], ways[1], ways[3]});
+    return s.IsNull() ? 0 : StoreShape(s);
+  };
+  auto apart = [&] {
+    const TopoDS_Shape s = BevelApart(shape, picked, radius, "fillet", ways);
+    return s.IsNull() ? 0 : StoreShape(s);
+  };
+  auto toFaceEnd = [&] {
+    const TopoDS_Shape s =
+        BevelToFaceEnd(shape, radius, "fillet", [&](double k) {
+          try {
+            return attempt(shape, pickedEdges, k);
+          } catch (const InvalidBevel&) {
+            throw;
+          } catch (const std::exception&) {
+            return onUnified(k);
+          }
+        });
+    return s.IsNull() ? 0 : StoreShape(s);
+  };
+  // The ways past a refusal, for all the picks together.
+  auto past = [&] {
+    if (picked.size() > kMostRebuilt) return alone({ways[1], ways[3]});
+    if (const int made = alone({ways[0], ways[1], ways[2]})) return made;
+    if (const int made = inTurn()) return made;
+    if (const int made = toFaceEnd()) return made;
+    if (const int made = apart()) return made;
+    return alone({ways[3]});
+  };
+
   try {
     TopoDS_Shape result;
     try {
       result = attempt(shape, pickedEdges);
     } catch (const InvalidBevel&) {
-      throw;
+      if (FaceCount(UnifyWithinATurn(shape).shape) >= FaceCount(shape)) throw;
+      result = onUnified(1);
     } catch (const std::exception&) {
       // Retry on a same-domain-unified copy — see ChamferShape.  Sliver
       // coplanar faces / hairline seams left by booleans, shell or timeline
       // regeneration make MakeFillet reject an otherwise-valid radius.
       try {
-        const Unified u = UnifyWithinATurn(shape);
-        const Handle(BRepTools_History) h = u.history;
-        result = attempt(u.shape, carried([&](const TopoDS_Edge& e) {
-          TopTools_ListOfShape r;
-          if (h->IsRemoved(e)) return r;
-          r = h->Modified(e);
-          if (r.IsEmpty()) r.Append(e);
-          return r;
-        }));
+        result = onUnified(1);
       } catch (const InvalidBevel&) {
         throw;
       } catch (const std::exception&) {
@@ -710,25 +826,14 @@ Val FilletShape(Js& js) {
     if (result.IsNull()) return js.makeNumber(0);
     return js.makeNumber(StoreShape(result));
   } catch (const InvalidBevel& e) {
+    if (const int made = past()) return js.makeNumber(made);
     throw std::runtime_error(e.what());
   } catch (const std::exception& e) {
     // Same two causes as chamfer (see ChamferShape): too-large radius for the
     // material, or a set of edges OCC can't roll together — a small radius
     // rules out neither.
     fprintf(stderr, "[occ] fillet failed: %s\n", e.what());
-    TopoDS_Shape through;
-    try {
-      through = BevelThroughFace(shape, picked, radius, true);
-    } catch (const std::exception&) { /* report the original refusal */ }
-    if (!through.IsNull()) return js.makeNumber(StoreShape(through));
-    TopoDS_Shape over;
-    try {
-      over = FilletOverflow(shape, pickedEdges, radius);
-      if (!over.IsNull()) over = RequireValidBevel(over, "fillet", shape, true);
-    } catch (const std::exception&) {
-      over.Nullify();
-    }
-    if (!over.IsNull()) return js.makeNumber(StoreShape(over));
+    if (const int made = past()) return js.makeNumber(made);
     throw std::runtime_error(
         "Fillet failed — try a smaller radius, fewer edges, or the whole "
         "face.");

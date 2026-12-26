@@ -30,7 +30,6 @@ import { maxItemId } from "../../store/internals.js";
 import { buildBrushTransform, withLivePolygons } from "../csgUtils.js";
 import { activePrecision } from "../resolution.js";
 import { waitForSettled } from "../../api/settle.js";
-import { worldBox } from "../cameraControls/extrudeBoolean.js";
 
 // World-frame points and normals into the frame the fillet searches: the
 // body's OCC frame, which buildBrushTransform places in the world.  (A click
@@ -243,8 +242,8 @@ export async function addBevel(step, itemId, whole = false) {
         `couldn't join their ${what} to the rest where they meet.`;
     }
     // Fusion fillets the faces it was given; when their width is twice the
-    // radius that rounds them off completely (the coaster holder's wall top),
-    // which OCC's fillet can't build.  The full round only accepts a radius
+    // radius that rounds them off completely, which our fillet builds on a
+    // flat top but not on one that dips (the coaster holder's).  The full round only accepts a radius
     // of half the faces' width, so it can't stand in for any other fillet.
     else if (chamfer || step.edges.length || !step.faces.length) throw err;
     else {
@@ -725,41 +724,4 @@ export async function addEmboss(step, itemId, profiles) {
     );
   }
   await waitForSettled();
-}
-
-// A bevel Fusion ran on several bodies at once, as one bevel per body: each
-// pick goes to the body whose bounds hold it.  A drum stick holder rounds a
-// face of the holder and the same face of its copy in one fillet, and on the
-// holder alone the copy's face was nowhere to be found.  When a pick is in no
-// body's bounds, or in several, the whole bevel goes to the first body, as
-// it always did.
-export function bevelParts(step, bodies) {
-  const first = bodies.get(step.bodyName);
-  const ids = [
-    ...new Set((step.bodyNames ?? []).map((n) => bodies.get(n))),
-  ].filter((id) => id != null);
-  if (ids.length < 2) return [[first, step]];
-  const items = useStore.getState().items;
-  const boxes = ids.map((id) =>
-    worldBox(items.find((i) => i.id === id))?.expandByScalar(1e-3),
-  );
-  const owner = (points) => {
-    const holds = ids.filter((_, k) =>
-      points.every((p) => boxes[k]?.containsPoint(new THREE.Vector3(...p))),
-    );
-    return holds.length === 1 ? holds[0] : null;
-  };
-  const edgeOwners = step.edges.map((e) => owner([e.a, e.b]));
-  const faceOwners = step.faces.map((f) => owner([f.point]));
-  if ([...edgeOwners, ...faceOwners].includes(null)) return [[first, step]];
-  return ids
-    .map((id) => [
-      id,
-      {
-        ...step,
-        edges: step.edges.filter((_, k) => edgeOwners[k] === id),
-        faces: step.faces.filter((_, k) => faceOwners[k] === id),
-      },
-    ])
-    .filter(([, part]) => part.edges.length || part.faces.length);
 }
