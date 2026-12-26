@@ -950,9 +950,20 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   refuses rather than guess: beside a cone or a slope that may be a chamfer
   and beside a fillet (Fusion carries all of them along), when a piece
   reaches a face that isn't beside the moving ones, when one face's end
-  position cuts through what another sweeps (a sliver stayed behind), and on
-  splines, which don't run on. Each refusal has a test in
-  `offsetPieces.test.js` that fails with that check off.
+  position cuts through what another sweeps (a sliver stayed behind), and
+  when the moving face is itself a spline (a thread's flank took half a
+  minute and never came out). Each refusal has a test in
+  `offsetPieces.test.js` that fails with that check off, the last one
+  excepted.
+  A NEIGHBOUR may be a spline: `RunOn` carries it on along its tangents. A
+  piece may reach another face by up to 1% of the moving faces' area, which
+  is clipping it at a corner; Fusion's volumes agree at 0.04% and 0.3%, and
+  at 17% (a harness box) Fusion took only what the face itself sweeps.
+  **Never check an amount moved as the difference of two whole volumes
+  alone.** On a speaker's back that difference read 0.3% short of pieces that
+  were right to 1e-5, and the answer was thrown away; `LostWithin` measures
+  again inside a box round the pieces. No synthetic body found so far needs
+  it (the errors mostly cancel); four captured Fusion offsets do.
 - **`MakeChamfer` / `MakeFillet` can say `IsDone()` and hand back a broken
   solid.** A bevel wider than the material it runs along -- 1 mm off both
   sides of a cog's 1.4 mm tooth tips, 0.6 mm off both rims of a 1.0 mm wall --

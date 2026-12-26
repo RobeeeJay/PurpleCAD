@@ -91,6 +91,69 @@ describe("Offset Faces put together from pieces", () => {
     const beyond = (h) => Math.acos(h) - h * Math.sqrt(1 - h * h);
     near(moved(notched(), FLAT, 0.05), beyond(0.8) - beyond(0.85));
   });
+
+  // Stretched, a box's flat faces are freeform ones to OCC, which end where
+  // they are drawn: the groove's ends have to be run on to meet its wall.
+  it("widens a groove between freeform ends", () => {
+    const ends = occ.scaleShapeXYZ(
+      occ.makeBox(-1, -0.25, -1, 1, 0.25, 1),
+      1,
+      2,
+      1.5,
+    );
+    const between = boolean(
+      "difference",
+      occ.makeBox(-1, -1, -1, 1, 1, 0),
+      boolean("intersection", occ.makeCylinder(-1, 0.1, 2), ends),
+    );
+    const half = (r) => (Math.PI / 2) * r * r;
+    const got = moved(between, [WALL], -0.02);
+    expect(got / (half(0.1) - half(0.12)), `moved ${got}`).toBeCloseTo(1, 5);
+  });
+
+  // The ball curves both ways, and the narrower groove's rims lie past where
+  // its faces ended.  The answer is the same ball with the smaller groove cut.
+  it("narrows a groove in the top of a stretched ball", () => {
+    const top = 1.4;
+    const ball = (r, length) =>
+      boolean(
+        "difference",
+        occ.scaleShapeXYZ(occ.makeSphere(2), 1.3, 1, 0.7),
+        occ.transformShape(occ.makeCylinder(-length / 2, r, length), 0, 0, top),
+      );
+    const wide = ball(0.14, 1);
+    const narrowed = offset(
+      wide,
+      [
+        face([0, 0, 1], [0, 0, top - 0.14]),
+        face([0, -1, 0], [0, 0.5, top - 0.1]),
+        face([0, 1, 0], [0, -0.5, top - 0.1]),
+      ],
+      0.02,
+    );
+    const want = ball(0.12, 0.96);
+    const apart = ["difference", "difference"].map((op, k) =>
+      volume(
+        boolean(op, ...(k ? [want, narrowed] : [narrowed, want])) ||
+          occ.makeBox(0, 0, 0, 1e-4, 1e-4, 1e-4),
+      ),
+    );
+    for (const v of apart)
+      expect(v, `differs by ${apart} cm3`).toBeLessThan(1e-6);
+  }, 60000);
+
+  it("widens a groove that clips the corner of a slot beside it", () => {
+    const slot = occ.makeBox(0.14, -0.005, -0.5, 0.3, 0.005, 0.5);
+    const half = (r, length) => (Math.PI / 2) * r * r * length;
+    const already =
+      (0.01 / 2) *
+      (0.15 ** 2 * Math.acos(0.14 / 0.15) -
+        0.14 * Math.sqrt(0.15 ** 2 - 0.14 ** 2));
+    near(
+      moved(boolean("difference", groove(), slot), [WALL, ...ENDS], -0.05),
+      half(0.1, 1) - half(0.15, 1.1) + already,
+    );
+  });
 });
 
 // Each of these has an answer the pieces could give, and it wouldn't be

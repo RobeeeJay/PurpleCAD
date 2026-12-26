@@ -18,8 +18,11 @@
 #include <BRepTopAdaptor_FClass2d.hxx>
 #include <Bnd_Box.hxx>
 #include <ElSLib.hxx>
+#include <GeomConvert.hxx>
+#include <GeomLib.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomAdaptor_Surface.hxx>
+#include <Geom_BSplineSurface.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 
 namespace occ {
@@ -32,6 +35,46 @@ Handle(Geom_Surface) Whole(Handle(Geom_Surface) s) {
         Handle(Geom_RectangularTrimmedSurface)::DownCast(s);
     if (t.IsNull()) return s;
     s = t->BasisSurface();
+  }
+}
+
+bool Elementary(const Handle(Geom_Surface)& s) {
+  switch (GeomAdaptor_Surface(s).GetType()) {
+    case GeomAbs_Plane:
+    case GeomAbs_Cylinder:
+    case GeomAbs_Cone:
+    case GeomAbs_Sphere:
+    case GeomAbs_Torus:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// The surface a face lies on, run on past its edges by `by`: an elementary
+// one does that by itself, and a freeform one is carried on along its
+// tangents, which is how BRepOffset extends it.
+Handle(Geom_Surface) RunOn(const TopoDS_Face& f, double by) {
+  const Handle(Geom_Surface) s = Whole(BRep_Tool::Surface(f));
+  if (Elementary(s)) return s;
+  double u0, u1, v0, v1, a0, a1, b0, b1;
+  BRepTools::UVBounds(f, u0, u1, v0, v1);
+  s->Bounds(a0, a1, b0, b1);
+  if (!s->IsUPeriodic()) u0 = std::max(u0, a0), u1 = std::min(u1, a1);
+  if (!s->IsVPeriodic()) v0 = std::max(v0, b0), v1 = std::min(v1, b1);
+  try {
+    const Handle(Geom_BSplineSurface) b = GeomConvert::SurfaceToBSplineSurface(
+        new Geom_RectangularTrimmedSurface(s, u0, u1, v0, v1));
+    if (b.IsNull()) return {};
+    const bool uClosed = b->IsUClosed(), vClosed = b->IsVClosed();
+    Handle(Geom_BoundedSurface) out = b;
+    for (const bool after : {false, true}) {
+      if (!vClosed) GeomLib::ExtendSurfByLength(out, by, 1, false, after);
+      if (!uClosed) GeomLib::ExtendSurfByLength(out, by, 1, true, after);
+    }
+    return out;
+  } catch (const Standard_Failure&) {
+    return {};
   }
 }
 
@@ -52,8 +95,7 @@ double Off(const Handle(Geom_Surface)& s, const gp_Pnt& p) {
   }
 }
 
-// `s` as a face right across the box, null for a surface that doesn't run on
-// by itself.
+// `s` as a face right across the box, or as far as it goes.
 TopoDS_Face Across(const Handle(Geom_Surface)& s, const Bnd_Box& box) {
   const gp_Pnt a = box.CornerMin(), b = box.CornerMax();
   const gp_Pnt mid((a.XYZ() + b.XYZ()) / 2);
@@ -82,9 +124,7 @@ TopoDS_Face Across(const Handle(Geom_Surface)& s, const Bnd_Box& box) {
     if (hi - lo < 1e-6) return {};
     return BRepBuilderAPI_MakeFace(s, 0, 2 * M_PI, lo, hi, 1e-7);
   }
-  if (g.GetType() == GeomAbs_Sphere || g.GetType() == GeomAbs_Torus)
-    return BRepBuilderAPI_MakeFace(s, 1e-7);
-  return {};
+  return BRepBuilderAPI_MakeFace(s, 1e-7);
 }
 
 // A point inside a face.
@@ -159,6 +199,7 @@ std::vector<TopoDS_Shape> OffsetCells(const TopoDS_Shape& body,
   TopTools_ListOfShape knives;
   auto add = [&](const Handle(Geom_Surface)& s,
                  std::vector<Handle(Geom_Surface)>& to) {
+    if (s.IsNull()) return false;
     const TopoDS_Face k = Across(s, box);
     if (k.IsNull()) return false;
     gp_Pnt p[3];
@@ -177,7 +218,9 @@ std::vector<TopoDS_Shape> OffsetCells(const TopoDS_Shape& body,
   };
   for (const auto& f : faces) {
     const Handle(Geom_Surface) s = Whole(BRep_Tool::Surface(f));
-    if (!add(s, own)) return {};
+    // Moving a freeform face this way took half a minute on a thread's flank
+    // and never came to anything.
+    if (!Elementary(s) || !add(s, own)) return {};
     BRepOffset_Status status;
     const Handle(Geom_Surface) moved = BRepOffset::Surface(
         s, f.Orientation() == TopAbs_REVERSED ? -distance : distance, status);
@@ -206,7 +249,7 @@ std::vector<TopoDS_Shape> OffsetCells(const TopoDS_Shape& body,
         // A face running smoothly on is a fillet, and Fusion rolls it along.
         if (turns == 0) return {};
         if (turns == (pull ? 1 : -1) &&
-            !add(Whole(BRep_Tool::Surface(face)), walls))
+            !add(RunOn(face, 12 * d), walls))
           return {};
       }
     }
@@ -257,6 +300,13 @@ std::vector<TopoDS_Shape> OffsetCells(const TopoDS_Shape& body,
       if (OnFace(f, at[k])) return skin[k] = 2;
     return skin[k] = 0;
   };
+  auto area = [](const TopoDS_Shape& f) {
+    GProp_GProps g;
+    BRepGProp::SurfaceProperties(f, g);
+    return g.Mass();
+  };
+  double ownArea = 0, reached = 0;
+  for (const auto& f : faces) ownArea += area(f);
   TopTools_IndexedMapOfShape taken;
   for (int k = 1; k <= faceCells.Extent(); k++)
     if (faceCells(k).Extent() == 1 && skinOf(k) == 1)
@@ -266,9 +316,7 @@ std::vector<TopoDS_Shape> OffsetCells(const TopoDS_Shape& body,
     for (TopExp_Explorer ex(cell, TopAbs_FACE); ex.More(); ex.Next()) {
       const int k = faceCells.FindIndex(ex.Current());
       if (faceCells(k).Extent() == 1) {
-        // Reaching anything but the faces beside, the offset changes more of
-        // the body than their edges, and what Fusion makes of that isn't known.
-        if (skinOf(k) == 0) return {};
+        if (skinOf(k) == 0) reached += area(ex.Current());
         continue;
       }
       gp_Pnt p;
@@ -277,6 +325,11 @@ std::vector<TopoDS_Shape> OffsetCells(const TopoDS_Shape& body,
         for (const TopoDS_Shape& c : faceCells(k)) taken.Add(c);
     }
   }
+  // Reaching a face that isn't beside them, the offset changes more of the
+  // body than their edges.  Clipping one at a corner is no more than Fusion
+  // does; on a harness box, where they came to a sixth of the moved face's
+  // area, Fusion took only what the face itself sweeps.
+  if (reached > 0.01 * ownArea) return {};
   // Where one face ends up can run on through what another one sweeps: a tool
   // holder's slot across a bore left a sliver of the bore's ring behind it.
   for (int i = 1; i <= taken.Extent(); i++)
@@ -296,6 +349,30 @@ std::vector<TopoDS_Shape> OffsetCells(const TopoDS_Shape& body,
   return out;
 }
 
+// How much material `after` has lost of `before` inside `room`, not a number
+// when that can't be cut out.  Taken over a whole body the difference drowns
+// in how well its volume can be worked out: a speaker's back lost what it
+// should to 1e-5 and measured 0.3% short.
+double LostWithin(const Bnd_Box& room, const TopoDS_Shape& before,
+                  const TopoDS_Shape& after, double want) {
+  const gp_Pnt a = room.CornerMin(), b = room.CornerMax();
+  const TopoDS_Shape box = BRepPrimAPI_MakeBox(a, b).Shape();
+  // Sure of `want` to 1e-4 of it.
+  const double eps = std::min(
+      1e-4, 1e-4 * want /
+                ((b.X() - a.X()) * (b.Y() - a.Y()) * (b.Z() - a.Z())));
+  double v[2];
+  for (const int k : {0, 1}) {
+    BRepAlgoAPI_Common in(BRepBuilderAPI_Copy(k ? after : before).Shape(), box,
+                          CancelRange());
+    v[k] = in.IsDone() && !in.Shape().IsNull()
+               ? std::abs(AdaptiveVolume(in.Shape(), eps))
+               : 0;
+    if (v[k] == 0) return std::nan("");
+  }
+  return v[0] - v[1];
+}
+
 }  // namespace
 
 // The faces offset by taking away, or adding, those pieces; null when they
@@ -306,10 +383,12 @@ TopoDS_Shape OffsetByCells(const TopoDS_Shape& body,
   const std::vector<TopoDS_Shape> cells = OffsetCells(body, faces, distance);
   if (cells.empty()) return {};
   double want = 0;
+  Bnd_Box room;
   TopTools_ListOfShape args, tools;
   args.Append(BRepBuilderAPI_Copy(body).Shape());
   for (const auto& c : cells) {
     want += std::abs(AdaptiveVolume(c, 1e-7));
+    BRepBndLib::AddOptimal(c, room, false, false);
     tools.Append(BRepBuilderAPI_Copy(c).Shape());
   }
   const double whole = std::abs(AdaptiveVolume(body, 1e-4));
@@ -325,7 +404,20 @@ TopoDS_Shape OffsetByCells(const TopoDS_Shape& body,
     if (!op.IsDone() || op.Shape().IsNull()) continue;
     const double moved = distance > 0 ? VolumeLost(op.Shape(), body, 1e-7)
                                       : VolumeLost(body, op.Shape(), 1e-7);
-    if (std::abs(moved - want) > 1e-3 * want + 2e-7 * whole) continue;
+    if (std::abs(moved - want) > 1e-3 * want + 2e-7 * whole) {
+      // Nothing much elsewhere, and just the pieces here.
+      if (std::abs(moved - want) > 0.05 * want + 1e-6 * whole) continue;
+      bool same = false;
+      for (const double more : {0.01137, 0.02371}) {
+        Bnd_Box wider = room;
+        wider.Enlarge(more);
+        const double lost = LostWithin(wider, body, op.Shape(), want) *
+                            (distance > 0 ? -1 : 1);
+        if (std::abs(lost - want) <= 1e-3 * want) same = true;
+        if (same) break;
+      }
+      if (!same) continue;
+    }
     TopoDS_Shape result = op.Shape();
     try {
       const TopoDS_Shape merged =
