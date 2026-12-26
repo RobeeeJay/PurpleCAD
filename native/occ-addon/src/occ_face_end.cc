@@ -24,21 +24,6 @@ std::vector<TopoDS_Face> NarrowFaces(const TopoDS_Shape& s, double width) {
   return out;
 }
 
-// Can the faces round these strips be run on until they meet?  Only flat and
-// round ones: OCC spent over ten minutes intersecting the splines of a light
-// box's fillet, and a minute on a surfboard's before giving up.
-bool ClosesQuickly(const TopoDS_Shape& s,
-                   const std::vector<TopoDS_Face>& strips) {
-  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
-  TopExp::MapShapesAndAncestors(s, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
-  for (const auto& strip : strips)
-    for (TopExp_Explorer e(strip, TopAbs_EDGE); e.More(); e.Next())
-      for (const TopoDS_Shape& f : edgeFaces.FindFromKey(e.Current()))
-        if (BRepAdaptor_Surface(TopoDS::Face(f)).GetType() > GeomAbs_Torus)
-          return false;
-  return true;
-}
-
 // The edge of `s` lying where `edge` does, or null.
 TopoDS_Edge SameEdgeIn(const TopoDS_Shape& s, const TopoDS_Edge& edge) {
   const BRepAdaptor_Curve c(edge);
@@ -61,6 +46,21 @@ TopoDS_Edge SameEdgeIn(const TopoDS_Shape& s, const TopoDS_Edge& edge) {
 }
 
 }  // namespace
+
+// Can the faces round these strips be run on until they meet?  Only flat and
+// round ones: OCC spent over ten minutes intersecting the splines of a light
+// box's fillet, and a minute on a surfboard's before giving up.
+bool ClosesQuickly(const TopoDS_Shape& s,
+                   const std::vector<TopoDS_Face>& strips) {
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(s, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  for (const auto& strip : strips)
+    for (TopExp_Explorer e(strip, TopAbs_EDGE); e.More(); e.Next())
+      for (const TopoDS_Shape& f : edgeFaces.FindFromKey(e.Current()))
+        if (BRepAdaptor_Surface(TopoDS::Face(f)).GetType() > GeomAbs_Torus)
+          return false;
+  return true;
+}
 
 std::vector<std::vector<SelectedEdge>> ChainsOf(
     const std::vector<SelectedEdge>& picked) {
@@ -89,7 +89,7 @@ std::vector<std::vector<SelectedEdge>> ChainsOf(
 }
 
 // The pick on a body that has changed elsewhere; a null edge when it's gone.
-static SelectedEdge SamePickIn(const TopoDS_Shape& body,
+SelectedEdge SamePickIn(const TopoDS_Shape& body,
                                const SelectedEdge& pick) {
   SelectedEdge out{SameEdgeIn(body, pick.edge), TopoDS_Face()};
   if (out.edge.IsNull() || pick.refFace.IsNull()) return out;

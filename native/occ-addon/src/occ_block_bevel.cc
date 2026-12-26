@@ -432,6 +432,11 @@ TopoDS_Shape CutAway(const TopoDS_Shape& body, const std::vector<Piece>& pieces,
   TopoDS_Shape raw = body;
   const bool round = IsRound(what);
   std::vector<Piece> gone;
+  auto meets = [](const Piece& p, const Piece& g) {
+    TopoDS_Vertex v;
+    return p.edges.size() == 1 && g.edges.size() == 1 &&
+           TopExp::CommonVertex(p.edges[0].edge, g.edges[0].edge, v);
+  };
   for (const Piece& p : pieces) {
     TopoDS_Shape piece = p.shape;
     // What two share, the first took: at a corner where they cross, or along
@@ -439,7 +444,8 @@ TopoDS_Shape CutAway(const TopoDS_Shape& body, const std::vector<Piece>& pieces,
     // middle aren't two rounds (RunTogether).
     for (const Piece& g : gone) {
       if (g.fills != p.fills) continue;
-      if (round && RunTogether(body, p.edges, g.edges, size)) return {};
+      if (round && !meets(p, g) && RunTogether(body, p.edges, g.edges, size))
+        return {};
       BRepAlgoAPI_Cut rest(piece, g.shape, CancelRange());
       if (!rest.IsDone() || rest.Shape().IsNull()) return {};
       piece = rest.Shape();
@@ -593,20 +599,114 @@ static TopoDS_Shape Around(const TopoDS_Shape& s,
       .Shape();
 }
 
+// Whether three of the picks meet at a point.  A round's corner there is a
+// piece of ball, which none of the three has by itself.
+static bool ThreeMeet(const std::vector<SelectedEdge>& picked) {
+  TopTools_IndexedDataMapOfShapeListOfShape at;
+  for (const auto& se : picked)
+    TopExp::MapShapesAndUniqueAncestors(se.edge, TopAbs_VERTEX, TopAbs_EDGE, at);
+  for (int i = 1; i <= at.Extent(); i++)
+    if (at(i).Extent() > 2) return true;
+  return false;
+}
+
+// Whether a round along the edge has one section all along: a straight edge,
+// each face beside it flat or a cylinder lying the same way.
+static bool RunsStraight(const TopoDS_Edge& edge,
+                         const TopTools_ListOfShape& faces) {
+  const BRepAdaptor_Curve c(edge);
+  if (c.GetType() != GeomAbs_Line) return false;
+  for (const TopoDS_Shape& f : faces) {
+    const BRepAdaptor_Surface s(TopoDS::Face(f));
+    if (s.GetType() != GeomAbs_Plane &&
+        !(s.GetType() == GeomAbs_Cylinder &&
+          s.Cylinder().Axis().Direction().IsParallel(c.Line().Direction(), 1e-9)))
+      return false;
+  }
+  return true;
+}
+
+// Two rounds each stop where they meet at an inside corner, and leave a nub of
+// the body between them; Fusion's run on until they meet.  `nub` stays null
+// when the corner has none.  False when it has one that can't be made.
+static bool NubBetween(const TopoDS_Shape& body, const Piece& a, const Piece& b,
+                       const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces,
+                       double r, TopoDS_Shape& nub) {
+  const TopoDS_Edge edges[2] = {a.edges[0].edge, b.edges[0].edge};
+  TopoDS_Vertex v;
+  if (!TopExp::CommonVertex(edges[0], edges[1], v)) return true;
+  if (AngleAt(edges[0], edges[1], v) > M_PI - 0.01) return true;
+  const gp_Pnt at = BRep_Tool::Pnt(v);
+  gp_Vec away[2], out(0, 0, 0);
+  for (int i = 0; i < 2; i++) {
+    const BRepAdaptor_Curve c(edges[i]);
+    TopoDS_Vertex v0, v1;
+    TopExp::Vertices(edges[i], v0, v1);
+    const bool first = v0.IsSame(v);
+    const double u = first ? c.FirstParameter() : c.LastParameter();
+    gp_Pnt p;
+    c.D1(u, p, away[i]);
+    if (!first) away[i].Reverse();
+    away[i].Normalize();
+    for (const TopoDS_Shape& f : edgeFaces.FindFromKey(edges[i]))
+      out += NormalAt(edges[i], TopoDS::Face(f), u);
+  }
+  // Only at an inside corner does the body lie on past both edges.
+  BRepClass3d_SolidClassifier solid(
+      body,
+      at.Translated((away[0] + away[1]).Normalized() * (-0.02 * r) -
+                    out * (0.002 * r)),
+      1e-7);
+  if (solid.State() != TopAbs_IN) return true;
+  // Each round slid along its edge until its middle is at the corner.
+  TopoDS_Shape on[2];
+  for (int i = 0; i < 2; i++) {
+    const double half = LengthOf((i ? b : a).edges) / 2;
+    if (!RunsStraight(edges[i], edgeFaces.FindFromKey(edges[i])) ||
+        half < 4 * r)
+      return false;
+    gp_Trsf slide;
+    slide.SetTranslation(away[i] * -half);
+    on[i] = BRepBuilderAPI_Transform((i ? b : a).shape, slide, true).Shape();
+  }
+  nub = BRepAlgoAPI_Common(
+            body, BRepAlgoAPI_Common(on[0], on[1], CancelRange()).Shape(),
+            CancelRange())
+            .Shape();
+  return !nub.IsNull() && AdaptiveVolume(nub, 1e-6) > 0;
+}
+
 TopoDS_Shape BevelApart(const TopoDS_Shape& body,
                         const std::vector<SelectedEdge>& picked, double size,
-                        const char* what, const std::vector<BevelWay>& ways) {
-  const std::vector<std::vector<SelectedEdge>> chains = ChainsOf(picked);
+                        const char* what, const std::vector<BevelWay>& ways,
+                        bool eachEdge) {
+  std::vector<std::vector<SelectedEdge>> chains;
+  if (!eachEdge)
+    chains = ChainsOf(picked);
+  else if (picked.size() <= 12 && !ThreeMeet(picked))
+    for (const auto& se : picked) chains.push_back({se});
   // A stand's 170 picked splines hadn't been cut after over four minutes.
   if (chains.size() < 2 || picked.size() > 100) return {};
+  // Two edges that meet are one round with a mitre, however short they are.
+  auto meet = [](const TopoDS_Edge& a, const TopoDS_Edge& b) {
+    TopoDS_Vertex v;
+    return TopExp::CommonVertex(a, b, v);
+  };
   for (size_t i = 1; IsRound(what) && i < chains.size(); i++)
     for (size_t j = 0; j < i; j++)
-      if (RunTogether(body, chains[i], chains[j], size)) return {};
+      if (!(eachEdge && meet(chains[i][0].edge, chains[j][0].edge)) &&
+          RunTogether(body, chains[i], chains[j], size)) return {};
   const double whole = AdaptiveVolume(body, 1e-3);
   std::vector<Piece> pieces;
+  // All of them before any is cut out, so one that can't be made ends it soon.
+  std::vector<TopoDS_Shape> alone;
   for (const auto& chain : chains) {
-    const TopoDS_Shape one = FirstBevel(ways, body, chain);
-    if (one.IsNull()) return {};
+    alone.push_back(FirstBevel(ways, body, chain));
+    if (alone.back().IsNull()) return {};
+  }
+  for (size_t i = 0; i < chains.size(); i++) {
+    const std::vector<SelectedEdge>& chain = chains[i];
+    const TopoDS_Shape& one = alone[i];
     Piece piece;
     piece.edges = chain;
     // Two bodies alike but for a sliver can come out of a cut as the first one
@@ -628,6 +728,17 @@ TopoDS_Shape BevelApart(const TopoDS_Shape& body,
     }
     if (piece.shape.IsNull()) return {};
     pieces.push_back(piece);
+  }
+  if (eachEdge) {
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    for (size_t i = 1; i < chains.size(); i++)
+      for (size_t j = 0; j < i; j++) {
+        Piece nub;
+        if (!NubBetween(body, pieces[i], pieces[j], edgeFaces, size, nub.shape))
+          return {};
+        if (!nub.shape.IsNull()) pieces.push_back(nub);
+      }
   }
   return CutAway(body, pieces, size, what);
 }

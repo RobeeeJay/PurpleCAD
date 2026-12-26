@@ -512,6 +512,7 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   `occ_bevel.cc` (chamfer/fillet), `occ_bevel_check.cc` (whether one left the
   body sound), `occ_face_end.cc` (a bevel exactly as
   wide as a face), `occ_block_bevel.cc` (a bevel that runs into something),
+  `occ_bevel_past.cc` (a bevel with a hollow in its way),
   `occ_corner_chamfer.cc` (a chamfer as wide as a rounded corner's radius), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
   `occ_pushpull.cc` (push/pull and Offset Faces), `occ_offset_prism.cc`
@@ -1230,6 +1231,40 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
     the solid classifier, then in the booleans. Walls whose outline shows them
     plain aren't asked about now (`PlainByOutline`), and over 100 picks
     `BevelApart` isn't tried.
+  - A chain OCC refuses can still build EDGE BY EDGE (`BevelApart`'s
+    `eachEdge`, fillets only): a slot whose walls come down where the body's
+    own rounded end begins. Each round stops square at an inside corner, so
+    the nub between two of them is made from the two rounds slid on past it
+    (`NubBetween`; checked against the corner's worked-out volume). Refused
+    where three picks meet, which takes a piece of ball, beside splines, and
+    over 12 picks: those only cost time.
+  - A captured body is not the import's body. A doorbell mount's fillet built
+    from a capture and is still refused in a real import: the capture only
+    worked because the quarter-turn split handed MakeFillet an INVALID copy
+    that happened to suit it. Neither its loose vertex tolerances (5 um) nor
+    its cylinders starting on their seam is the cause: both were taken away,
+    and it was still refused. Re-import before counting a step as fixed.
+- **A hole, slot or pocket within reach of an edge stops MakeFillet, and
+  Fusion's round runs on past it.** `BevelPastHollows` (occ_bevel_past.cc, the
+  last way tried) closes the hollow up (`BRepAlgoAPI_Defeaturing`), bevels the
+  body without it, and takes what that took from the body itself; at an inside
+  corner it adds instead. The test is exact: the block rounded without its
+  hollow, then the hollow cut out (`filletPastHollows.test.js`), and an
+  enclosure's magnet doors come out at Fusion's volume.
+  - What the round ends on has to be there. A lens case's underside is a
+    0.4 mm strip beside the edge; the face beyond it was closed as a hollow and
+    the round came out 7% bigger than Fusion's. `RestsOnBody` refuses that, and
+    a bevel that loses over 5% of itself to the hollow is refused too.
+  - A limit of half the body's faces, meant to keep refusals quick, threw out
+    both magnet doors, whose pocket has more faces than the door around it.
+    It's a limit on the count (60) now.
+- **A refused bevel's time goes on CHECKING, not bevelling.** In a 3 s sample
+  of a chess board's refusal MakeFillet was 1%; the rest was `BRepCheck` and
+  the open-edge mesh. `BevelBrokeBody` therefore keeps the source body's
+  counts between tries and doesn't mesh a result it already knows is invalid
+  (`occ_bevel_check.cc`; 90 captured bevels went from 175 to 160 s). That
+  board's ten-edge fillet still takes 44 s to refuse, 23 before the
+  edge-by-edge way existed.
 - **A round WIDER than the face beside its edge is tall runs over that face
   and is cut off by the face beyond.** Fusion does that (a tape dispenser
   rounds 0.375 mm reliefs by 0.4 mm; its STEP has the torus running past the
