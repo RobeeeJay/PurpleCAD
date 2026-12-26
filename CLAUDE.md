@@ -1083,6 +1083,13 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   `d` on its distance face and the corner triangle's third side on the
   other: a TV signal generator's surround takes its 1.5 mm underside whole at
   30 degrees.
+- **A way past a refused bevel costs the user its time whenever the bevel is
+  just too big**, which is nearly always. The ways past a refusal each build
+  the bevel again, and together they took a cog's too-big chamfer from 13 s to
+  53 s before anyone was told. Past `kMostRebuilt` (100) picked edges only the
+  cheap ones run, and a chamfer finds its picked edges once per body
+  (`pickedOn`): on a densely embossed ring that search alone takes 5 s. Time a
+  refusal as well as a success when adding another way (`cogBevel.test.js`).
 - **A bevel that runs into something -- a hole nearer its edge than the
   distance, a side shorter than it -- is made on a clean block**
   (`BevelOnBlock`, occ_block_bevel.cc): the picked loop of the flat face

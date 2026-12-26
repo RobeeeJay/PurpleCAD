@@ -372,6 +372,12 @@ static int FaceCount(const TopoDS_Shape& s) {
   return faces.Extent();
 }
 
+// The most picked edges a refused bevel is built over again for.  Each way past
+// a refusal costs about what the bevel did, and nearly always it is refused
+// because it is too big: on a cog's rim of 860 edges they made the user wait a
+// minute to be told so, where OCC's own refusal took 13 seconds.
+static const size_t kMostRebuilt = 100;
+
 // chamferShape(id, subGeo, amount, angleRad, fusionAngle, amount2)
 //   → newShapeId
 // subGeo: { edges?: [{ax,ay,az,bx,by,bz}], faces?: [{nx,ny,nz,cx?,cy?,cz?}] }
@@ -405,6 +411,17 @@ Val ChamferShape(Js& js) {
     return js.makeNumber(StoreShape(shape));
   }
 
+  // The picked edges on the body or a merged copy of it, found once for each:
+  // on a densely embossed ring that takes five seconds, and a refusal goes
+  // through every way there is of making the chamfer.
+  std::vector<std::pair<TopoDS_Shape, std::vector<SelectedEdge>>> found;
+  auto pickedOn = [&](const TopoDS_Shape& s) {
+    for (const auto& f : found)
+      if (f.first.IsSame(s)) return f.second;
+    found.push_back({s, SelectSubGeoEdges(s, spec, &rec.faces, &rec.edges)});
+    return found.back().second;
+  };
+
   auto addTo = [&](BRepFilletAPI_MakeChamfer& mk, const SelectedEdge& se,
                    bool distances, double k) {
     if (twoDistances && se.refFace.IsNull())
@@ -426,7 +443,7 @@ Val ChamferShape(Js& js) {
   auto attempt = [&](const TopoDS_Shape& s, bool distances = false,
                      double k = 1) -> TopoDS_Shape {
     BRepFilletAPI_MakeChamfer mk(s);
-    auto selected = SelectSubGeoEdges(s, spec, &rec.faces, &rec.edges);
+    auto selected = pickedOn(s);
     if (selected.empty()) return TopoDS_Shape();
     RequireAllPicked(selected, firstLength);
     for (const auto& se : selected) addTo(mk, se, distances, k);
@@ -464,7 +481,7 @@ Val ChamferShape(Js& js) {
     // It bevels the rim equally, so for an angle or two distances it would
     // hand back another chamfer than the one asked for.
     if (useAngle || twoDistances) return TopoDS_Shape();
-    auto selected = SelectSubGeoEdges(s, spec, &rec.faces, &rec.edges);
+    auto selected = pickedOn(s);
     if (selected.empty()) return TopoDS_Shape();
     RequireAllPicked(selected, firstLength);
     TopoDS_Face face = MostCommonAdjacentFace(s, selected);
@@ -531,20 +548,17 @@ Val ChamferShape(Js& js) {
                : StoreNamedSolid(s, std::map<std::string, TopoDS_Shape>{});
   };
   auto onBlock = [&] {
-    return unnamed(FirstBevel(
-        {ways[2]}, shape,
-        SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges)));
+    return unnamed(FirstBevel({ways[2]}, shape, pickedOn(shape)));
   };
   // Not on a block: cutting one's piece from a body already bevelled took OCC
   // over four minutes on a stand's splines, and `apart` cuts them from the
   // body as it was.
   auto inTurn = [&] {
-    return unnamed(BevelInTurn(
-        shape, SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges),
-        std::max(amount, other), {ways[0], ways[1]}));
+    return unnamed(BevelInTurn(shape, pickedOn(shape), std::max(amount, other),
+                               {ways[0], ways[1]}));
   };
   auto apart = [&] {
-    const auto picked = SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges);
+    const auto picked = pickedOn(shape);
     const double size = std::max(amount, other);
     return unnamed(BevelApart(shape, picked, size, "chamfer", ways));
   };
@@ -566,6 +580,7 @@ Val ChamferShape(Js& js) {
   };
   // The ways past a refusal, for all the picks together.
   auto past = [&] {
+    if (pickedOn(shape).size() > kMostRebuilt) return 0;
     if (const int made = onBlock()) return made;
     if (const int made = inTurn()) return made;
     if (const int made = toFaceEnd()) return made;
@@ -623,9 +638,8 @@ Val ChamferShape(Js& js) {
     fprintf(stderr, "[occ] chamfer failed: %s\n", e.what());
     TopoDS_Shape through;
     try {
-      through = BevelThroughFace(
-          shape, SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges),
-          amount, false, useAngle ? angleRad : 0, amount2);
+      through = BevelThroughFace(shape, pickedOn(shape), amount, false,
+                                 useAngle ? angleRad : 0, amount2);
     } catch (const std::exception&) { /* report the original refusal */ }
     if (!through.IsNull())
       return js.makeNumber(
@@ -764,6 +778,7 @@ Val FilletShape(Js& js) {
   };
   // The ways past a refusal, for all the picks together.
   auto past = [&] {
+    if (picked.size() > kMostRebuilt) return alone({ways[1], ways[3]});
     if (const int made = alone({ways[0], ways[1], ways[2]})) return made;
     if (const int made = inTurn()) return made;
     if (const int made = toFaceEnd()) return made;
