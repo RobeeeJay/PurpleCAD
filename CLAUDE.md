@@ -513,7 +513,8 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   `occ_corner_chamfer.cc` (a chamfer as wide as a rounded corner's radius), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
   `occ_pushpull.cc` (push/pull and Offset Faces), `occ_offset_prism.cc`
-  (where Offset Faces is the push/pull prism), `occ_io.cc` (STEP, mesh
+  (where Offset Faces is the push/pull prism), `occ_offset_cells.cc` (where
+  it is put together from pieces), `occ_io.cc` (STEP, mesh
   sewing, the op table), with
   `occ_core.h` declaring what they share. A new op is a function in the right
   topic file, a declaration in `occ_core.h` and a row in `Ops()` -- never an
@@ -909,6 +910,24 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   Fusion's bodies. It was first read as a sealed cavity's shell taken in
   place of the outer one; counting the shells and faces showed there is only
   the one, so there is nothing to put back together.
+  **It can lose just the face, too: asked to widen or narrow a half-round
+  groove, it filled the groove in** and returned a sound solid. So an offset
+  whose volume isn't within 5% of area times distance is worked out a second
+  way, and one more than five times out (or the wrong way) is refused if that
+  can't be done; the most a right one strayed over 182 captured Fusion
+  offsets was 3.6 times.
+  **The second way is `OffsetByCells` (occ_offset_cells.cc), also used when
+  BRepOffset refuses.** The space round the faces is cut up by the faces' own
+  surfaces, those surfaces moved, and the neighbours' surfaces run on; the
+  pieces reached from the faces without crossing the last two are what the
+  offset takes. Forced on every captured offset it could do, it agreed with
+  the usual way on 109 of 110, and on the other it was nearer Fusion. It
+  refuses rather than guess: beside a cone or a slope that may be a chamfer
+  and beside a fillet (Fusion carries all of them along), when a piece
+  reaches a face that isn't beside the moving ones, when one face's end
+  position cuts through what another sweeps (a sliver stayed behind), and on
+  splines, which don't run on. Each refusal has a test in
+  `offsetPieces.test.js` that fails with that check off.
 - **`MakeChamfer` / `MakeFillet` can say `IsDone()` and hand back a broken
   solid.** A bevel wider than the material it runs along -- 1 mm off both
   sides of a cog's 1.4 mm tooth tips, 0.6 mm off both rims of a 1.0 mm wall --

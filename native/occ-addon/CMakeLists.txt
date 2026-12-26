@@ -77,6 +77,7 @@ add_library(occ_core OBJECT
   src/occ_overflow.cc
   src/occ_corner_chamfer.cc
   src/occ_face_end.cc
+  src/occ_offset_cells.cc
   src/occ_bevel_check.cc
   src/occ_block_bevel.cc
   src/occ_round.cc
