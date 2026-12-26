@@ -542,7 +542,10 @@ export function planFromProbe(probe, { up } = {}) {
     else if (k === "CombineFeature")
       planned = combineSteps(entry, bodies, report);
     else if (k === "CopyPasteBody") planned = [copyStep(entry, bodies, report)];
-    else if (k === "CutPasteBody")
+    // The probe writes the pasted body where it came out of a component the
+    // design has since lost: nothing says where that component stood, and the
+    // body itself was still in its frame (taken below).
+    else if (k === "CutPasteBody" && !entry.solids?.files)
       planned = [pasteStep(entry, bodies, patterns, report)];
     else if (k === "OffsetFacesFeature")
       planned = [offsetFacesStep(entry, bodies, here, report)];
