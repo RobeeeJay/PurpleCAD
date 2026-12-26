@@ -11,6 +11,7 @@
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
+#include <sstream>
 #include <memory>
 
 namespace occ {
@@ -213,18 +214,19 @@ static TopoDS_Shape OffsetSolid(const TopoDS_Shape& shape,
   return moved;
 }
 
-// The id of an offset's result, refusing one that isn't a body any more.  A
+// An offset's result, refusing one that isn't a body any more.  A
 // face pushed out through the far side leaves an empty shape, and BRepOffset
 // turned a speaker's back of 1,437 faces into two faces, inside out (320 cm3
 // into -0.05) and called it done: both passed as the moved body.
-static int StoreMoved(const TopoDS_Shape& before, const TopoDS_Shape& after) {
+static TopoDS_Shape StillABody(const TopoDS_Shape& before,
+                               const TopoDS_Shape& after) {
   const double had = AdaptiveVolume(before, 1e-3);
   // Not merely above nothing: a latch BRepOffset had emptied measured 6e-22.
   if (after.IsNull() || AdaptiveVolume(after, 1e-3) / had < 1e-9)
     throw std::runtime_error(
         "Push/pull failed — try a smaller distance (nothing of the body would "
         "be left)");
-  return StoreShape(after);
+  return after;
 }
 
 // Adds the faces that are one flat or round face with those in `faces`,
@@ -266,38 +268,10 @@ static void AddSeamPieces(const TopoDS_Shape& shape,
   }
 }
 
-// pushPullFaces(id, subGeo, distance[, offset]) → newShapeId
-// Moves each selected planar face along its OUTWARD normal by `distance`
-// (signed: +pull grows the solid, -push shrinks it).  Each face is swept into
-// a feature prism that is fused (pull) or cut (push) from the solid; a final
-// ShapeUpgrade_UnifySameDomain welds the resulting coplanar side-wall seams so
-// the body stays a clean single solid — the same fuzzy-fuse + unify recipe the
-// union path uses to keep abutting geometry valid.
-//
-// subGeo: { faces?: [{nx,ny,nz,cx?,cy?,cz?}] }.  Edges are ignored — push/pull
-// operates on faces only.  `offset` (4th argument) offsets the faces however
-// they lie, as Offset Faces does: the faces around them are extended or
-// trimmed to meet them, where a prism would stand square off the face.
-Val PushPullFaces(Js& js) {
-  int id          = js.int32(js[0]);
-  Val sg = js[1];
-  double distance = js.num(js[2], 0.0);
-  const bool asOffset =
-      js.argc() > 3 && js.isBoolean(js[3]) && js.boolean(js[3]);
-
-  ShapeRecord rec = FetchRecord(id);
-  const TopoDS_Shape& shape = rec.shape;
-  EdgeFaceSpec spec  = ParseSubGeo(js, sg);
-  // No faces, or a zero move — nothing to do; hand back the input unchanged.
-  if (spec.faces.empty() || std::abs(distance) < 1e-9)
-    return js.makeNumber(StoreShape(shape));
-
-  auto faces = SelectSubGeoFaces(shape, spec, &rec.faces);
-  // 0 = sentinel "no faces matched" — the JS bridge turns this into a
-  // descriptive error (same convention as chamfer/fillet).
-  if (faces.empty()) return js.makeNumber(0);
-  if (asOffset) AddSeamPieces(shape, faces);
-
+// The body with the faces moved, or a throw saying why not.
+static TopoDS_Shape MovedFaces(const TopoDS_Shape& shape,
+                               const std::vector<TopoDS_Face>& faces,
+                               double distance, bool asOffset) {
   // Faces that don't all face one way -- a bore's wall, a curved region taken
   // whole by curve detection -- can't each be swept along their own normal:
   // pushed, neighbouring prisms diverge and leave wedges of uncut material
@@ -330,7 +304,7 @@ Val PushPullFaces(Js& js) {
   }
   const TopoDS_Shape ringCut =
       oneWay ? TopoDS_Shape() : RingMatchingOffset(shape, faces, distance);
-  auto offsetTogether = [&]() -> Val {
+  auto offsetTogether = [&]() -> TopoDS_Shape {
     TopoDS_Shape moved;
     try {
       // A body of several solids -- the lumps a cut left, which Fusion names
@@ -387,7 +361,7 @@ Val PushPullFaces(Js& js) {
             std::string("Push/pull failed — try a smaller distance (") +
             e.what() + ")");
     }
-    return js.makeNumber(StoreMoved(shape, moved));
+    return StillABody(shape, moved);
   };
   const std::vector<TopoDS_Shape> sweeps =
       !oneWay && ringCut.IsNull() && asOffset
@@ -517,7 +491,7 @@ Val PushPullFaces(Js& js) {
     } catch (const std::exception&) {
       // keep the un-unified result
     }
-    return js.makeNumber(StoreMoved(shape, result));
+    return StillABody(shape, result);
   }
   // An offset's prisms split the walls of revolution beside them -- a bore
   // in three, where a chamfer round it was filled, swept and cut again.
@@ -538,7 +512,7 @@ Val PushPullFaces(Js& js) {
     for (TopExp_Explorer ex(unifier.Shape(), TopAbs_FACE); ex.More(); ex.Next())
       if (WiderThanATurn(TopoDS::Face(ex.Current()))) withinATurn = false;
     if (withinATurn && BRepCheck_Analyzer(unifier.Shape()).IsValid())
-      return js.makeNumber(StoreMoved(shape, unifier.Shape()));
+      return StillABody(shape, unifier.Shape());
   } catch (const std::exception&) {
     // try again keeping the round seams
   }
@@ -563,11 +537,54 @@ Val PushPullFaces(Js& js) {
     unifier.KeepShapes(keep);
     unifier.Build();
     if (BRepCheck_Analyzer(unifier.Shape()).IsValid())
-      return js.makeNumber(StoreMoved(shape, unifier.Shape()));
+      return StillABody(shape, unifier.Shape());
   } catch (const std::exception&) {
     // keep the un-unified result
   }
-  return js.makeNumber(StoreMoved(shape, result));
+  return StillABody(shape, result);
+}
+
+// pushPullFaces(id, subGeo, distance[, offset]) → newShapeId
+// Moves each selected planar face along its OUTWARD normal by `distance`
+// (signed: +pull grows the solid, -push shrinks it).  Each face is swept into
+// a feature prism that is fused (pull) or cut (push) from the solid; a final
+// ShapeUpgrade_UnifySameDomain welds the resulting coplanar side-wall seams so
+// the body stays a clean single solid — the same fuzzy-fuse + unify recipe the
+// union path uses to keep abutting geometry valid.
+//
+// subGeo: { faces?: [{nx,ny,nz,cx?,cy?,cz?}] }.  Edges are ignored — push/pull
+// operates on faces only.  `offset` (4th argument) offsets the faces however
+// they lie, as Offset Faces does: the faces around them are extended or
+// trimmed to meet them, where a prism would stand square off the face.
+Val PushPullFaces(Js& js) {
+  int id          = js.int32(js[0]);
+  Val sg = js[1];
+  double distance = js.num(js[2], 0.0);
+  const bool asOffset =
+      js.argc() > 3 && js.isBoolean(js[3]) && js.boolean(js[3]);
+
+  ShapeRecord rec = FetchRecord(id);
+  const TopoDS_Shape& shape = rec.shape;
+  EdgeFaceSpec spec  = ParseSubGeo(js, sg);
+  // No faces, or a zero move — nothing to do; hand back the input unchanged.
+  if (spec.faces.empty() || std::abs(distance) < 1e-9)
+    return js.makeNumber(StoreShape(shape));
+
+  auto faces = SelectSubGeoFaces(shape, spec, &rec.faces);
+  // 0 = sentinel "no faces matched" — the JS bridge turns this into a
+  // descriptive error (same convention as chamfer/fillet).
+  if (faces.empty()) return js.makeNumber(0);
+  if (asOffset) AddSeamPieces(shape, faces);
+
+  // An offset built from pieces can take most of a minute, and each later
+  // step on the body rebuilds it from the recipe.
+  std::vector<TopoDS_Shape> in{shape};
+  in.insert(in.end(), faces.begin(), faces.end());
+  std::ostringstream op;
+  op << "pushpull " << asOffset << std::hexfloat << ' ' << distance;
+  return js.makeNumber(StoreShape(RememberedOr(
+      DigestOf(op.str(), in),
+      [&] { return MovedFaces(shape, faces, distance, asOffset); })));
 }
 
 }  // namespace occ

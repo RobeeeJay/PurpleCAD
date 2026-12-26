@@ -295,6 +295,9 @@ describe("OCC's other offsets come out the same every time", () => {
   const replay = (brep, op) => {
     const meshes = new Set();
     for (let k = 0; k < 8; k++) {
+      // On a slow machine the addon would keep the first result and hand it
+      // back, and this would compare it with itself.
+      occ.clearAll();
       const input = occ.shapeFromBrep(brep);
       const id = op(input);
       expect(id, "the op failed").toBeGreaterThan(0);

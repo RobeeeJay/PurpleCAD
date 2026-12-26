@@ -1,7 +1,7 @@
 // Every op rebuilds its body from its whole recipe, so a timeline ran its
 // first slow boolean again at every later step: importing one Fusion speaker
 // did the same 7 s cut nine times in two minutes.  The addon now keeps a slow
-// boolean's result, and a slow loft's, and hands a copy back when asked for
+// boolean's result, a slow loft's and a slow push/pull's, and hands a copy back when asked for
 // the same one again.
 import { describe, it, expect, beforeAll, beforeEach } from "vitest";
 import { createRequire } from "module";
@@ -115,5 +115,38 @@ describe("a slow loft asked for again", () => {
     const taller = loft(2.5);
     expect(occ.rememberedHits() - before).toBe(1);
     expect(volume(taller)).toBeGreaterThan(volume(first));
+  }, 60000);
+});
+
+// Offsetting three faces of a Fusion cupcake took 47 s, and five later steps
+// on it each offset them again.
+describe("a slow push/pull asked for again", () => {
+  // The top of the torus, its flat underside the face that moves.
+  const move = (by) => {
+    const body = cutTorus(-0.1);
+    const face = { nx: 0, ny: 0, nz: -1, cx: 2, cy: 0, cz: -0.1 };
+    return occ.pushPullFaces(body, { faces: [face] }, by);
+  };
+
+  it("comes back without being built again, and exactly the same", () => {
+    const first = move(0.2);
+    const mesh = meshOf(first);
+    // The cut under it is remembered too, so count from after one.
+    const cut = occ.rememberedHits();
+    cutTorus(-0.1);
+    expect(occ.rememberedHits() - cut).toBe(1);
+    const again = move(0.2);
+    expect(occ.rememberedHits() - cut).toBe(3);
+    expect(meshOf(again)).toEqual(mesh);
+    expect(volume(again)).toBeCloseTo(volume(first), 12);
+  }, 60000);
+
+  it("is built again when the distance is another", () => {
+    const first = move(0.2);
+    const before = occ.rememberedHits();
+    const further = move(0.2000001);
+    // Only the cut.
+    expect(occ.rememberedHits() - before).toBe(1);
+    expect(volume(further)).toBeGreaterThan(volume(first));
   }, 60000);
 });

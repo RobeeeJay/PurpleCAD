@@ -633,14 +633,15 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   repair turned a holder that came out right into one 1.3% too big with half
   its fillet missing, and made no other design better.
 
-- **A slow boolean's result is remembered under its inputs' exact shape**
+- **A slow boolean's, loft's or push/pull's result is remembered under its
+  inputs' exact shape**
   (`RememberedOr`, occ_kernel.cc).  Every op rebuilds its body from the whole
   recipe, so each later step ran the first slow boolean again: a Fusion
   speaker's import did one 7 s cut nine times in its first two minutes and
   hadn't finished after 18; it takes 124 s now.  The digest is of the shapes
   as written out (`BinTools`), never of ids or addresses, so an answer can't
   go stale, and a copy is kept and a copy handed back, because OCC widens
-  tolerances in place.  A test that replays a boolean of over 0.1 s to see
+  tolerances in place.  A test that replays one of these over 0.1 s to see
   whether it varies has to call `clearAll` between runs, or it compares a
   result with itself.
 
