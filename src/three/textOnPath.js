@@ -4,7 +4,7 @@
 // and turned to the path's direction there, so on a straight line the text
 // reads exactly as the ordinary Text tool's would, only turned to the line.
 // The text shape keeps its own text, height and font, plus
-// `path: { offset, align, flip, spacing, below }`; a `textPath` constraint
+// `path: { offset, align, flip, spacing, below, mirror }`; a `textPath` constraint
 // names the picked shape, so the glyphs follow the path whenever the sketch
 // changes (applyTextPathConstraints, run with the mirror and pattern copies),
 // joins included, and the constraint goes with that shape if it is deleted.
@@ -271,7 +271,8 @@ function polylineFrame(pts) {
 // (Fusion's measure, from a blind's suits at 40%); fit ignores it.  `below`
 // hangs the letters under the path, the top of a capital at it, reading the
 // same way.  `flip` runs the text the other way along the path, on its other
-// side.
+// side.  `mirror` turns every letter over the path, so the text is a mirror
+// image: how text on the far side of a Fusion sketch lies in it.
 // Null when the path can't carry text; [] when the font has no outlines yet.
 export function pathTextLoops(
   {
@@ -283,6 +284,7 @@ export function pathTextLoops(
     flip = false,
     spacing = 0,
     below = false,
+    mirror = false,
   },
   pathShape,
   tolerance = 0,
@@ -325,7 +327,7 @@ export function pathTextLoops(
     // The glyph's baseline middle goes onto the path, turned to its direction.
     const place = (p) => {
       const u = p.x - half;
-      const v = p.y + lift;
+      const v = mirror ? -p.y - lift : p.y + lift;
       return { x: x + u * tx - v * ty, y: y + u * ty + v * tx };
     };
     for (const loop of textToLoops(ch, height, font, tolerance))
@@ -358,12 +360,13 @@ export function makePathTextShape(
     flip = false,
     spacing = 0,
     below = false,
+    mirror = false,
   },
   pathShape,
   tolerance = 0,
 ) {
   const loops = pathTextLoops(
-    { text, height, font, offset, align, flip, spacing, below },
+    { text, height, font, offset, align, flip, spacing, below, mirror },
     pathShape,
     tolerance,
   );
@@ -391,7 +394,14 @@ export function makePathTextShape(
       })),
     ),
     contourTol: tolerance,
-    path: { offset, align, flip, spacing, below },
+    path: {
+      offset,
+      align,
+      flip,
+      spacing,
+      below,
+      ...(mirror && { mirror }),
+    },
   };
 }
 
@@ -443,6 +453,7 @@ export function draftTextShape(draft, shapes, tolerance = 0, constraints = []) {
         flip: !!draft.flip,
         spacing: draft.spacing || 0,
         below: !!draft.below,
+        mirror: !!draft.mirror,
       },
       pathChain(shapes, constraints, draft.pathIdx),
       tolerance,

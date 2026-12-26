@@ -13,6 +13,7 @@ vi.mock("../../store.js", () => ({
 
 import { createSketchSlice } from "../../store/sketchSlice.js";
 import {
+  applyTextPathConstraints,
   makePathTextShape,
   pathChain,
   pathFrame,
@@ -412,6 +413,30 @@ describe("text on a path in a sketch", () => {
       line(0, 10, 30, 10),
     );
     expect(moved.contours).toEqual(laid.contours);
+  });
+
+  it("turns mirrored letters over their path, and keeps them so when it moves", () => {
+    const path = line(0, 0, 30, 0);
+    const draft = { text: "FR", height: 3, font: FONT };
+    const plain = pathTextLoops(draft, path).flatMap((l) => l.pts);
+    const over = pathTextLoops({ ...draft, mirror: true }, path).flatMap(
+      (l) => l.pts,
+    );
+    expect(over).toHaveLength(plain.length);
+    over.forEach((p, i) => {
+      expect(p.x).toBeCloseTo(plain[i].x, 9);
+      expect(p.y).toBeCloseTo(-plain[i].y, 9);
+    });
+    const text = makePathTextShape({ ...draft, mirror: true }, path);
+    const [, after] = applyTextPathConstraints(
+      [line(0, 10, 30, 10), text],
+      [{ type: "textPath", shapeIdx: 1, pathIdx: 0 }],
+    );
+    expect(after.y - text.y).toBeCloseTo(10, 9);
+    expect(after.contours).toEqual(
+      makePathTextShape({ ...draft, mirror: true }, line(0, 10, 30, 10))
+        .contours,
+    );
   });
 
   // A line drawn on from the path's end, or joined to it with the coincident

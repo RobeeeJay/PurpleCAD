@@ -205,6 +205,7 @@ export function createSketchClickHandler(
                     flip: ts.path.flip,
                     spacing: ts.path.spacing ?? 0,
                     below: !!ts.path.below,
+                    mirror: !!ts.path.mirror,
                   }),
               });
           }

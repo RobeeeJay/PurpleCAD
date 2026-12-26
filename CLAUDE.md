@@ -2085,7 +2085,8 @@ sources are picked) that reuses the creation UI.
   An outline must have no zero-length segment: OCC's wire builder rejects the
   whole profile (the cog's first cut had a duplicated base-circle point).
   Text can also follow a path (`textOnPath.js`): the shape is still `text`,
-  with `path: { offset, align, flip, spacing, below }`, and a `textPath`
+  with `path: { offset, align, flip, spacing, below, mirror }` (`mirror` only
+  from a Fusion import, and carried through the dialog unseen), and a `textPath`
   constraint names the picked shape by `pathIdx`. The path runs on through
   every line, arc and bezier joined end to end with it by coincidents
   (`pathChain`), so hand `makePathTextShape` the chain, not
@@ -2098,6 +2099,12 @@ sources are picked) that reuses the creation UI.
   A text shape's `contours` are therefore NOT always straight text
   at its anchor: rebuild one through `makePathTextShape` when it has `path`,
   never `makeTextShape` (`ensureTextContours` does this).
+- **A volume check can't see mirrored lettering.** Three Fusion designs extrude
+  text against its sketch's normal; trying the other way and keeping it when
+  Fusion's volume matched "fixed" them, with the letters back to front. The
+  text's outline showed it: a text drawn on a sketch's far side is a mirror
+  image in it (`letterPose.js`). Before trusting a match by volume, ask what
+  else has that volume.
 - **opentype.js refuses a whole font for one character map it can't read.**
   Format 6 (Helvetica, Times, Courier, Silom...) left those fonts listed in the
   Text dialog and failing to load, silently. `withReadableCmap` rewrites it as

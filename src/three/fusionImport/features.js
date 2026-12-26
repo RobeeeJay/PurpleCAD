@@ -616,6 +616,14 @@ export function extrudeStep(
     texts: texts.map((t) => t.index),
     // A negative depth extrudes the other way in both programs.
     depth: span.formula,
+    // Text drawn on the far side of its sketch runs that way (letterPose.js).
+    // Where the dump has the faces it made, they give the way instead.
+    ...(op !== "new" &&
+      all.every((p) => kind(p.type) === "SketchText") &&
+      kind(f.startExtent?.type) === "ProfilePlaneStartDefinition" &&
+      kind(f.extentOne?.type) === "DistanceExtentDefinition" &&
+      !items(entry.made?.startFaces).length &&
+      !items(entry.made?.endFaces).length && { textWay: true }),
     startOffset: span.start,
     // Faces extruded with the profiles, each from its own plane (the
     // profiles' plane) along its outward normal: `sign` -1 runs against it.
