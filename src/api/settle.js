@@ -25,22 +25,28 @@ export async function waitForSettled({
 } = {}) {
   const start = Date.now();
   let quietSince = idle() ? start : null;
-  for (;;) {
-    await sleep(pollMs);
-    if (idle()) {
-      quietSince ??= Date.now();
-      if (Date.now() - quietSince >= quietMs) return;
-    } else quietSince = null;
-    if (Date.now() - start > timeoutMs) {
-      const s = useStore.getState();
-      throw new ApiError(
-        "TIMEOUT",
-        `The model did not settle within ${Math.round(timeoutMs / 1000)}s.`,
-        {
-          pendingOperations: s.pendingOperations,
-          regenProgress: s.regenProgress,
-        },
-      );
+  // Told of every change: work can begin and end between two looks.
+  const unsubscribe = useStore.subscribe(() => {
+    if (!idle()) quietSince = null;
+    else quietSince ??= Date.now();
+  });
+  try {
+    for (;;) {
+      await sleep(pollMs);
+      if (quietSince !== null && Date.now() - quietSince >= quietMs) return;
+      if (Date.now() - start > timeoutMs) {
+        const s = useStore.getState();
+        throw new ApiError(
+          "TIMEOUT",
+          `The model did not settle within ${Math.round(timeoutMs / 1000)}s.`,
+          {
+            pendingOperations: s.pendingOperations,
+            regenProgress: s.regenProgress,
+          },
+        );
+      }
     }
+  } finally {
+    unsubscribe();
   }
 }

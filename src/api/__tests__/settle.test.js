@@ -36,6 +36,19 @@ describe("waiting for the model to settle", () => {
     expect(Date.now() - t0).toBeGreaterThanOrEqual(160);
   });
 
+  it("counts work that begins and ends between two looks", async () => {
+    // As on a stalled machine, where timers due at different times run at once.
+    let ended;
+    setTimeout(() => {
+      busy({ pendingOperations: 1 });
+      busy({ pendingOperations: 0 });
+      ended = performance.now();
+    }, 60);
+    await waitForSettled({ quietMs: 100 });
+    // Timers and the clock round to a millisecond.
+    expect(performance.now() - ended).toBeGreaterThanOrEqual(98);
+  });
+
   it("gives up with the busy state when nothing settles", async () => {
     busy({ pendingOperations: 2 });
     await expect(
