@@ -4,6 +4,7 @@
 // settings persist to disk, and the precision/curve-detection values dirty
 // every timeline entry because they change how geometry tessellates.
 
+import * as db from "./db.js";
 import {
   getSystemTheme,
   saveSnapSettings,
@@ -186,6 +187,17 @@ export const createUiViewSettingsSlice = (set) => ({
     set({ welcomeDialogOpen: false });
   },
   setWelcomeDialogOpen: (open) => set({ welcomeDialogOpen: !!open }),
-  setProjectsDialogOpen: (open) => set({ projectsDialogOpen: !!open }),
+  // Refreshed before it shows, not after: the newest project comes first, and
+  // cards moving under the pointer would open the wrong one.
+  setProjectsDialogOpen: async (open) => {
+    if (open) {
+      try {
+        await db.refreshProjects();
+      } catch (err) {
+        console.error("Couldn't refresh the project list:", err);
+      }
+    }
+    set({ projectsDialogOpen: !!open, projects: db.listProjects() });
+  },
   setSceneInspectorOpen: (open) => set({ sceneInspectorOpen: !!open }),
 });

@@ -4,13 +4,25 @@ import { useStore } from "../store";
 import "../styles/ProjectsDialog.css";
 import SvgIcon from "./icons/SvgIcon.jsx";
 import FusionImportHelp from "./FusionImportHelp.jsx";
-import { fusionHelpWanted } from "../store/internals.js";
+import {
+  fusionHelpWanted,
+  projectsView,
+  saveProjectsView,
+} from "../store/internals.js";
 import { planFromProbe, fusionDesignName } from "../three/fusionImport/plan.js";
 import { executeFusionPlan } from "../three/fusionImport/execute.js";
 import { importSolidFile, SOLID_FILE_TYPES } from "../three/importSolidFile.js";
 
+const dateText = (ms) =>
+  ms
+    ? new Date(ms).toLocaleString(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      })
+    : "\u2014";
+
 // Projects manager: a grid of project cards (viewport thumbnail + name + active
-// badge).  Click a card to switch, "New project" to create, rename inline,
+// badge), or a list with their dates.  Click a project to switch, "New project" to create, rename inline,
 // delete (never the last one).  All backed by the per-project DB tables.
 // A Fusion design, or a STEP or STL file, can also be opened here as a new
 // project named after it; the toolbar's Load / Import brings STEP and STL
@@ -29,12 +41,27 @@ const ProjectsDialog = () => {
   const [renamingId, setRenamingId] = useState(null);
   const [draftName, setDraftName] = useState("");
   const [helpOpen, setHelpOpen] = useState(false);
+  const [view, setView] = useState(projectsView);
+  // null while the search field is closed.
+  const [query, setQuery] = useState(null);
   const fusionInputRef = useRef(null);
   const solidInputRef = useRef(null);
 
   if (!open) return null;
 
-  const close = () => setOpen(false);
+  const close = () => {
+    setQuery(null);
+    setOpen(false);
+  };
+
+  const wanted = (query ?? "").trim().toLowerCase();
+  const shown = projects.filter((p) => p.name.toLowerCase().includes(wanted));
+
+  const otherView = view === "list" ? "thumbnails" : "list";
+  const switchView = () => {
+    saveProjectsView(otherView);
+    setView(otherView);
+  };
 
   const pick = async (id) => {
     if (id !== activeProjectId) await switchProject(id);
@@ -46,6 +73,8 @@ const ProjectsDialog = () => {
   const create = async () => {
     await createProject("Untitled");
     const id = useStore.getState().activeProjectId;
+    // A search would hide the new project, and its rename field with it.
+    setQuery(null);
     setRenamingId(id);
     setDraftName("Untitled");
   };
@@ -116,6 +145,81 @@ const ProjectsDialog = () => {
     setRenamingId(null);
   };
 
+  const nameOf = (p) =>
+    renamingId === p.id ? (
+      <input
+        className="project-rename"
+        autoFocus
+        value={draftName}
+        onFocus={(e) => e.target.select()}
+        onClick={(e) => e.stopPropagation()}
+        onChange={(e) => setDraftName(e.target.value)}
+        onBlur={() => commitRename(p.id)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commitRename(p.id);
+          if (e.key === "Escape") setRenamingId(null);
+        }}
+      />
+    ) : (
+      <div
+        className="project-name"
+        data-tooltip="Double-click to rename"
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          setRenamingId(p.id);
+          setDraftName(p.name);
+        }}
+      >
+        {p.name}
+      </div>
+    );
+
+  const actionsFor = (p) => (
+    <div className="project-actions">
+      <button
+        className="project-icon-btn"
+        data-tooltip="Rename project"
+        aria-label="Rename project"
+        onClick={(e) => {
+          e.stopPropagation();
+          setRenamingId(p.id);
+          setDraftName(p.name);
+        }}
+      >
+        <SvgIcon name="rename" size={15} />
+      </button>
+      <button
+        className="project-icon-btn"
+        data-tooltip="Duplicate project"
+        aria-label="Duplicate project"
+        onClick={(e) => {
+          e.stopPropagation();
+          duplicateProject(p.id);
+        }}
+      >
+        <SvgIcon name="duplicate" size={15} />
+      </button>
+      {projects.length > 1 && (
+        <button
+          className="project-icon-btn project-danger"
+          data-tooltip="Delete project"
+          aria-label="Delete project"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (
+              window.confirm(
+                `Delete project "${p.name}"? This cannot be undone.`,
+              )
+            )
+              deleteProject(p.id);
+          }}
+        >
+          <SvgIcon name="delete" size={15} />
+        </button>
+      )}
+    </div>
+  );
+
   return createPortal(
     <div className="projects-backdrop" onPointerDown={close}>
       <div
@@ -125,6 +229,23 @@ const ProjectsDialog = () => {
         <div className="projects-header">
           <h2>Projects</h2>
           <div className="projects-header-actions">
+            <button
+              className="projects-tool-btn"
+              onClick={() => setQuery(query === null ? "" : null)}
+              data-tooltip="Search projects by name"
+              aria-label="Search projects by name"
+              aria-pressed={query !== null}
+            >
+              <SvgIcon name="search" size={18} />
+            </button>
+            <button
+              className="projects-tool-btn"
+              onClick={switchView}
+              data-tooltip={`Show as ${otherView === "list" ? "a list" : "thumbnails"}`}
+              aria-label={`Show as ${otherView === "list" ? "a list" : "thumbnails"}`}
+            >
+              <SvgIcon name={`view-${otherView}`} size={18} />
+            </button>
             <button
               className="projects-import-btn"
               onClick={importFusion}
@@ -184,98 +305,87 @@ const ProjectsDialog = () => {
             onClose={() => setHelpOpen(false)}
           />
         )}
-        <div className="projects-grid">
-          {projects.map((p) => (
-            <div
-              key={p.id}
-              className={`project-card${p.id === activeProjectId ? " active" : ""}`}
-              onClick={() => pick(p.id)}
-            >
-              <div className="project-thumb">
-                {p.thumbnail ? (
-                  <img src={p.thumbnail} alt="" />
-                ) : (
-                  <div className="project-thumb-empty" />
-                )}
-                {p.id === activeProjectId && (
-                  <span className="project-badge">Active</span>
-                )}
-              </div>
-              <div className="project-footer">
-                {renamingId === p.id ? (
-                  <input
-                    className="project-rename"
-                    autoFocus
-                    value={draftName}
-                    onFocus={(e) => e.target.select()}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => setDraftName(e.target.value)}
-                    onBlur={() => commitRename(p.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") commitRename(p.id);
-                      if (e.key === "Escape") setRenamingId(null);
-                    }}
-                  />
-                ) : (
-                  <div
-                    className="project-name"
-                    data-tooltip="Double-click to rename"
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      setRenamingId(p.id);
-                      setDraftName(p.name);
-                    }}
+        {query !== null && (
+          <div className="projects-search">
+            <input
+              type="search"
+              autoFocus
+              placeholder="Search projects by name"
+              aria-label="Search projects by name"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Escape") setQuery(null);
+              }}
+            />
+          </div>
+        )}
+        {shown.length === 0 && (
+          <div className="projects-none">
+            No project has &ldquo;{query.trim()}&rdquo; in its name.
+          </div>
+        )}
+        {view === "list" ? (
+          <div className="projects-list">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Created</th>
+                  <th>Modified</th>
+                  <th aria-label="Actions" />
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((p) => (
+                  <tr
+                    key={p.id}
+                    className={`project-row${p.id === activeProjectId ? " active" : ""}`}
+                    onClick={() => pick(p.id)}
                   >
-                    {p.name}
-                  </div>
-                )}
-                <div className="project-actions">
-                  <button
-                    className="project-icon-btn"
-                    data-tooltip="Rename project"
-                    aria-label="Rename project"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setRenamingId(p.id);
-                      setDraftName(p.name);
-                    }}
-                  >
-                    <SvgIcon name="rename" size={15} />
-                  </button>
-                  <button
-                    className="project-icon-btn"
-                    data-tooltip="Duplicate project"
-                    aria-label="Duplicate project"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      duplicateProject(p.id);
-                    }}
-                  >
-                    <SvgIcon name="duplicate" size={15} />
-                  </button>
-                  {projects.length > 1 && (
-                    <button
-                      className="project-icon-btn project-danger"
-                      data-tooltip="Delete project"
-                      aria-label="Delete project"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (
-                          window.confirm(
-                            `Delete project "${p.name}"? This cannot be undone.`,
-                          )
-                        )
-                          deleteProject(p.id);
-                      }}
-                    >
-                      <SvgIcon name="delete" size={15} />
-                    </button>
+                    <td>
+                      <div className="project-row-name">
+                        {nameOf(p)}
+                        {p.id === activeProjectId && (
+                          <span className="project-badge">Active</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="project-date">{dateText(p.createdAt)}</td>
+                    <td className="project-date">{dateText(p.updatedAt)}</td>
+                    <td>{actionsFor(p)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="projects-grid">
+            {shown.map((p) => (
+              <div
+                key={p.id}
+                className={`project-card${p.id === activeProjectId ? " active" : ""}`}
+                onClick={() => pick(p.id)}
+              >
+                <div className="project-thumb">
+                  {p.thumbnail ? (
+                    <img src={p.thumbnail} alt="" />
+                  ) : (
+                    <div className="project-thumb-empty" />
+                  )}
+                  {p.id === activeProjectId && (
+                    <span className="project-badge">Active</span>
                   )}
                 </div>
+                <div className="project-footer">
+                  {nameOf(p)}
+                  {actionsFor(p)}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>,
     document.body,

@@ -20,6 +20,8 @@
 }
 .projects-header {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   align-items: center;
   justify-content: space-between;
   padding: 14px 18px;
@@ -98,6 +100,104 @@
 }
 .projects-close:hover {
   color: #fff;
+}
+.projects-tool-btn {
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: #a7a4b0;
+  cursor: pointer;
+  display: flex;
+  padding: 4px;
+  margin-right: -6px;
+}
+.projects-tool-btn:hover,
+.projects-tool-btn[aria-pressed="true"] {
+  color: #fff;
+  border-color: var(--accent, #6c3fd4);
+}
+.projects-search {
+  padding: 12px 18px 0;
+}
+.projects-search input {
+  box-sizing: border-box;
+  width: 100%;
+  background: #14131a;
+  border: 1px solid #4a4756;
+  border-radius: 5px;
+  color: #e8e6df;
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 10px;
+}
+.projects-search input:focus {
+  border-color: var(--accent, #6c3fd4);
+  outline: none;
+}
+.projects-none {
+  padding: 18px 18px 0;
+  font-size: 13px;
+  color: #a7a4b0;
+  overflow-wrap: anywhere;
+}
+/* No padding on top: rows would show above the heading that sticks there. */
+.projects-list {
+  padding: 0 18px 18px;
+  overflow-y: auto;
+}
+.projects-list table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13px;
+}
+.projects-list th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #1c1b22;
+  color: #a7a4b0;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  padding: 12px 8px 8px;
+}
+.projects-list th:nth-child(2),
+.projects-list th:nth-child(3) {
+  width: 165px;
+}
+.projects-list th:last-child {
+  width: 70px;
+}
+.projects-list td {
+  border-top: 1px solid #35333f;
+  padding: 7px 8px;
+}
+.project-row {
+  cursor: pointer;
+}
+.project-row:hover,
+.project-row.active {
+  background: #26242e;
+}
+.project-row-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* The badge follows the name here rather than standing over a thumbnail. */
+.project-row-name .project-name {
+  flex: 0 1 auto;
+}
+.project-row-name .project-badge {
+  position: static;
+  flex: none;
+}
+.project-date {
+  color: #a7a4b0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .projects-grid {
   display: grid;
@@ -191,7 +291,8 @@
   opacity: 0;
   transition: opacity 0.1s;
 }
-.project-card:hover .project-actions {
+.project-card:hover .project-actions,
+.project-row:hover .project-actions {
   opacity: 1;
 }
 .project-icon-btn {
