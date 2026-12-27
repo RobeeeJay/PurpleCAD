@@ -103,15 +103,24 @@ def edge_at(body, p):
     """The one edge the point is on; more or fewer is a mistake in the case."""
     found = []
     for e in body.edges:
+        # A whole circle has no ends to be past, and worked out here it doesn't
+        # matter which way round Fusion runs it: a blind hole's floor runs the
+        # other way from a peg's rim, and its parameter came back off its own
+        # extents, so the pick was refused.
+        if e.startVertex == e.endVertex and hasattr(e.geometry, "radius"):
+            g = e.geometry
+            rel = [a - b for a, b in zip(p.asArray(), g.center.asArray())]
+            up = sum(a * b for a, b in zip(rel, g.normal.asArray()))
+            out = math.sqrt(max(0, sum(a * a for a in rel) - up * up))
+            if math.hypot(up, out - g.radius) < ON_EDGE:
+                found.append(e)
+            continue
         ok, t = e.evaluator.getParameterAtPoint(p)
         if not ok:
             continue
         ok, low, high = e.evaluator.getParameterExtents()
         if not ok:
             continue
-        # Round a circle the answer can come back a turn away from the extents.
-        if hasattr(e.geometry, "radius"):
-            t += 2 * math.pi * ((t < low - 1e-6) - (t > high + 1e-6))
         if t < low - 1e-6 or t > high + 1e-6:
             continue
         ok, q = e.evaluator.getPointAtParameter(t)

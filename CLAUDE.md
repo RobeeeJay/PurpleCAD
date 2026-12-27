@@ -1274,7 +1274,12 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   board's ten-edge fillet still takes 44 s to refuse, 23 before the
   edge-by-edge way existed.
 - **A round WIDER than the face beside its edge is tall runs over that face
-  and is cut off by the face beyond.** Fusion does that (a tape dispenser
+  and is cut off by the face beyond.** (**Wrong as Fusion's rule, measured
+  later on plain blocks:** Fusion rests the ball on the short face's FAR EDGE,
+  `src/three/fusionImport/README.md`, "Measuring a Rule No Design Shows".
+  `FilletOverflow` still builds the shape described here, 8% more off a
+  2 mm side at r 2.5 and 53% more at r 4. On the dispenser the two differ by
+  too little to have shown.) Fusion was thought to do that (a tape dispenser
   rounds 0.375 mm reliefs by 0.4 mm; its STEP has the torus running past the
   relief's foot, trimmed by the wall); OCC refuses it. `FilletOverflow`
   (occ_overflow.cc, after `BevelThroughFace`) finds the base -- a plane or

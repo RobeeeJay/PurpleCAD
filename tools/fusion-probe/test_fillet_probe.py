@@ -156,16 +156,19 @@ class Edge:
     """A straight edge along x, or a whole circle about the origin."""
     def __init__(self, a, b=None, radius=None):
         self.a, self.b, self.r = a, b, radius
+        self.startVertex, self.endVertex = (0, 0) if radius else (0, 1)
         self.geometry = types.SimpleNamespace(**(
-            {"radius": radius} if radius else {}))
+            {"radius": radius, "center": Vec(*a), "normal": Vec(0, 0, -1)}
+            if radius else {}))
         self.evaluator = self
 
     def getParameterExtents(self):
         return True, 0, 2 * math.pi if self.r else self.b[0] - self.a[0]
 
     def getParameterAtPoint(self, p):
-        # The circle answers between -pi and pi, a turn off its own extents.
-        return True, math.atan2(p.y, p.x) if self.r else p.x - self.a[0]
+        # A circle running the other way round answers off its own extents, as
+        # Fusion did for a blind hole's floor.
+        return True, 1e3 if self.r else p.x - self.a[0]
 
     def getPointAtParameter(self, t):
         if self.r:
@@ -182,9 +185,10 @@ class Picks(unittest.TestCase):
         got = fp.edge_at(self.body(near, far), Vec(1.6, 0, 1))
         self.assertIs(got, far)
 
-    def test_a_circle_is_found_on_the_far_side_of_its_start(self):
+    def test_a_circle_is_found_whichever_way_round_it_runs(self):
         rim = Edge((0, 0, 1), radius=0.5)
-        self.assertIs(fp.edge_at(self.body(rim), Vec(0.3, -0.4, 1)), rim)
+        other = Edge((0, 0, 0.4), radius=0.5)
+        self.assertIs(fp.edge_at(self.body(other, rim), Vec(0.3, -0.4, 1)), rim)
 
     def test_a_pick_on_no_edge_is_an_error_not_a_guess(self):
         with self.assertRaises(LookupError):

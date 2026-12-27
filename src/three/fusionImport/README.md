@@ -142,7 +142,9 @@ The other thing it can build is a set of fillets, because what Fusion does with 
 - `fillets-cases.json`: every face and edge of every body afterwards, or Fusion's own words where it refused. A refusal is an answer, so it doesn't count as a failure.
 - `fillets-before.step` and `fillets-after.step`: the same bodies before and after.
 
-The blocks themselves are in `fillet-cases.json` beside the script, and `filletCases.test.js` builds the same ones here. Some have a sum worked out by hand, and those are the ones to check first: if Fusion's plain round on a plain edge doesn't match it, the measuring is wrong. It has only been run against a stand-in for Fusion so far (`tools/fusion-probe/test_fillet_probe.py`).
+The blocks themselves are in `fillet-cases.json` beside the script, and `filletCases.test.js` builds the same ones here. Some have a sum worked out by hand, and those are the ones to check first: if Fusion's plain round on a plain edge doesn't match it, the measuring is wrong. Compare volumes from the STEP files, not the ones in the JSON: Fusion's own figure for a body with curved faces was up to 0.3 mm³ out on a 1448 mm³ bar.
+
+The first run, in Fusion 2707.1.23, gave one rule outright. When the face beside the edge is shorter than the radius, Fusion doesn't run the round on past it. The ball rests on that face's far edge instead, so the round meets the other face at `sqrt(r² - (r - h)²)` from the edge, where `h` is the short face's height. With `h` 2 and 20 mm of edge, that sum gives 24.6371 mm³ at radius 2.5 and 40.2945 at radius 4, and Fusion's bodies measured the same to four places, for a step, an overhang, a thin wall and an inside corner. Fusion building something doesn't make it sensible, though: two 1.1 mm rounds on a 2 mm wall "worked" and took 381 of the wall's 400 mm³.
 
 ## Step Two - Import It into PurpleCAD
 
