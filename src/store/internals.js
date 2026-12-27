@@ -705,6 +705,11 @@ export const setFusionHelpWanted = (wanted) =>
     ? db.settingRemove("fusionHelpHidden")
     : db.settingSet("fusionHelpHidden", "1");
 
+// How the Projects dialog shows the projects: "thumbnails" or "list".
+export const projectsView = () =>
+  db.settingGet("projectsView") === "list" ? "list" : "thumbnails";
+export const saveProjectsView = (view) => db.settingSet("projectsView", view);
+
 // The release the user chose "Skip this version" for; a later one still shows.
 export const skippedUpdateVersion = () => db.settingGet("skippedUpdate");
 export const skipUpdateVersion = (version) =>

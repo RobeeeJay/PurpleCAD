@@ -138,7 +138,12 @@ export function listProjects() {
   if (cache) return cache.projects.slice();
   return fallbackProjects();
 }
-const refreshProjects = async () => {
+// Also brings the modified dates up to date: the host stamps them as it saves,
+// so the list fetched at launch goes stale with the first edit.  The host
+// answers in order, so a pending save sent first is counted.
+export const refreshProjects = async () => {
+  if (!cache) return;
+  flushTimelineSave();
   cache.projects = (await api().dbCall("db:listProjects")) || [];
 };
 export async function createProject(name) {

@@ -147,6 +147,22 @@ describe("the Electron persistence cache", () => {
     ]);
   });
 
+  // The Projects dialog shows when each was modified.  The host stamps that as
+  // it saves, so an edit still waiting to be sent must go before the question.
+  it("refreshing the project list sends a pending save first, then reads the new dates", async () => {
+    const dbCall = host.electronAPI.dbCall;
+    let savedAt = 100;
+    host.electronAPI.dbCall = async (name, arg) => {
+      if (name === "db:saveTimeline") savedAt = 200;
+      if (name === "db:listProjects")
+        return [{ id: 1, name: "One", updatedAt: savedAt }];
+      return dbCall(name, arg);
+    };
+    db.saveTimeline({ history: [{ id: 0 }, { id: 1 }], activeHistoryId: null });
+    await db.refreshProjects();
+    expect(db.listProjects()).toEqual([{ id: 1, name: "One", updatedAt: 200 }]);
+  });
+
   it("creating a project waits for the host's id and its new list", async () => {
     const id = await db.createProject("Fresh");
     expect(id).toBe(3);

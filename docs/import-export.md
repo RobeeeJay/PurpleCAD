@@ -110,6 +110,12 @@ The **Projects** button (Document group) manages multiple documents and switches
 between them, and can **duplicate** a project — handy for trying a variation
 without touching the original.
 
+With more than a screenful of them, the magnifying glass at the top of the
+dialog finds projects by name. The button beside it switches between thumbnails
+and a list with each project's name, when it was created and when it was last
+modified, and the dialog remembers which one you chose. Either way, the project
+you changed most recently comes first.
+
 ---
 
 That's the full tour. Jump back to the **[Contents](README.md)**, or revisit
