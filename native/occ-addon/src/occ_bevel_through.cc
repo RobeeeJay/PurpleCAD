@@ -1,0 +1,459 @@
+// A chamfer or fillet that takes a whole face beside its edge, built as the
+// piece it cuts away or fills in.
+#include "occ_core.h"
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Lin.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Geom_TrimmedCurve.hxx>
+
+namespace occ {
+
+// Which of the two faces the bevel takes whole: every corner of it lies on the
+// edge or that face's `reach` from it, by `off`.  Neither is -1.
+// A round also takes a face narrower than its radius.  The ball then rests on
+// that face's far edge instead of on the face, and comes less far across the
+// other: h down and c across, c^2 = r^2 - (r - h)^2.  Measured in Fusion on
+// steps, lips, grooves and thin walls, to four decimals
+// (src/three/fusionImport/README.md); `reach` becomes h and c.
+static int TakenFace(const std::vector<TopoDS_Face>& faces, double (&reach)[2],
+                     bool round, double tol,
+                     const std::function<double(const gp_Pnt&)>& off) {
+  int taken = -1;
+  double width = 0;
+  for (int i = 0; i < 2; i++) {
+    double far = 0;
+    for (TopExp_Explorer v(faces[i], TopAbs_VERTEX); v.More(); v.Next())
+      far = std::max(far, off(BRep_Tool::Pnt(TopoDS::Vertex(v.Current()))));
+    if (far <= tol || far > reach[i] + tol || (!round && far < reach[i] - tol))
+      continue;
+    bool onlyNearOrFar = true;
+    for (TopExp_Explorer v(faces[i], TopAbs_VERTEX); v.More(); v.Next()) {
+      const double r = off(BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
+      onlyNearOrFar = onlyNearOrFar && (r <= tol || far - r <= tol);
+    }
+    // Of two that narrow the ball rests on the narrower's edge.
+    if (!onlyNearOrFar || (taken >= 0 && far >= width)) continue;
+    taken = i;
+    width = far;
+  }
+  if (taken >= 0 && round && width < reach[taken] - tol) {
+    const double r = reach[taken];
+    reach[taken] = width;
+    reach[1 - taken] = std::sqrt(r * r - (r - width) * (r - width));
+  }
+  return taken;
+}
+
+// The piece BevelThroughFace adds or cuts along an arc: the corner's section
+// -- a triangle, or a square less a quarter disc -- at the arc's start, turned
+// about its axis through the arc.  One face must be flat and square to the
+// axis, the other the cylinder round it at the arc's radius, and the one the
+// bevel takes must lie within its reach of the arc (every vertex on its circle or
+// its reach from it).  `reach` is how far the bevel goes across each face; a
+// round's two are its radius, and it can take a face narrower than that, when
+// `contact` is how far across the other face it comes.  Null otherwise.  `inside` is a point inside the piece, to
+// tell an inside corner from an outside one: a ring's centre of mass is on
+// its axis, outside the ring, and inside the body for a ring round a disc.
+static TopoDS_Shape ArcPiece(const BRepAdaptor_Curve& c,
+                             const std::vector<TopoDS_Face>& faces,
+                             const double (&asked)[2], bool round, double tol,
+                             gp_Pnt& inside, double& contact) {
+  double reach[2] = {asked[0], asked[1]};
+  const gp_Circ circ = c.Circle();
+  const gp_Pnt o = circ.Location();
+  const gp_Dir ax = circ.Axis().Direction();
+  const double radius = circ.Radius();
+  int flat = -1;
+  for (int i = 0; i < 2; i++) {
+    BRepAdaptor_Surface s(faces[i]);
+    if (s.GetType() == GeomAbs_Plane) {
+      if (!s.Plane().Axis().Direction().IsParallel(ax, 1e-9)) return {};
+      if (flat >= 0) return {};
+      flat = i;
+    } else if (s.GetType() == GeomAbs_Cylinder) {
+      const gp_Cylinder cyl = s.Cylinder();
+      if (!cyl.Axis().Direction().IsParallel(ax, 1e-9) ||
+          gp_Lin(cyl.Axis()).Distance(o) > tol ||
+          std::abs(cyl.Radius() - radius) > tol)
+        return {};
+    } else
+      return {};
+  }
+  if (flat < 0) return {};
+  // How far a point is from the arc's circle, in its half-plane.
+  auto offArc = [&](const gp_Pnt& p) {
+    const gp_Vec v(o, p);
+    const double z = v.Dot(gp_Vec(ax));
+    const double r = (v - gp_Vec(ax) * z).Magnitude();
+    return std::hypot(r - radius, z);
+  };
+  const int taken = TakenFace(faces, reach, round, tol, offArc);
+  if (taken < 0) return {};
+  contact = reach[1 - taken];
+  // Square to the arc, each face runs along the radius (the flat face) or the
+  // axis (the cylinder); which way is read off the face at the arc's middle.
+  const double u0 = c.FirstParameter(), u1 = c.LastParameter();
+  const gp_Pnt start = c.Value(u0), mid = c.Value(0.5 * (u0 + u1));
+  auto outward = [&](const gp_Pnt& p) {
+    gp_Vec v(o, p);
+    v -= gp_Vec(ax) * v.Dot(gp_Vec(ax));
+    return v.Normalized();
+  };
+  gp_Vec across[2];
+  for (int i = 0; i < 2; i++) {
+    const gp_Vec atMid = i == flat ? outward(mid) : gp_Vec(ax);
+    const gp_Vec atStart = i == flat ? outward(start) : gp_Vec(ax);
+    auto inFace = [&](const gp_Vec& w, double s) {
+      BRepClass_FaceClassifier fc(faces[i], mid.Translated(w * s), tol);
+      return fc.State() != TopAbs_OUT;
+    };
+    const double d = reach[i];
+    const double sign = inFace(atMid, 0.01 * d) ? 1.0 : -1.0;
+    // The face has to reach that far, or the piece would leave it.
+    if (!inFace(atMid * sign, 0.01 * d) || !inFace(atMid * sign, d * (1 - 1e-3)))
+      return {};
+    across[i] = atStart * sign;
+  }
+  const gp_Pnt onTaken = start.Translated(across[taken] * reach[taken]);
+  const gp_Pnt onOther =
+      start.Translated(across[1 - taken] * reach[1 - taken]);
+  TopoDS_Face section;
+  if (!round) {
+    section = BRepBuilderAPI_MakeFace(
+                  BRepBuilderAPI_MakePolygon(start, onTaken, onOther,
+                                             Standard_True)
+                      .Wire(),
+                  Standard_True)
+                  .Face();
+  } else {
+    const double d = asked[0];
+    const gp_Pnt centre = onOther.Translated(across[taken] * d);
+    const gp_Pnt arcMid =
+        centre.Translated(gp_Vec(centre, start).Normalized() * d);
+    Handle(Geom_TrimmedCurve) arc =
+        GC_MakeArcOfCircle(onOther, arcMid, onTaken).Value();
+    BRepBuilderAPI_MakeWire wire;
+    wire.Add(BRepBuilderAPI_MakeEdge(start, onOther).Edge());
+    wire.Add(BRepBuilderAPI_MakeEdge(arc).Edge());
+    wire.Add(BRepBuilderAPI_MakeEdge(onTaken, start).Edge());
+    if (!wire.IsDone()) return {};
+    BRepBuilderAPI_MakeFace f(wire.Wire(), Standard_True);
+    if (!f.IsDone()) return {};
+    section = f.Face();
+  }
+  BRepPrimAPI_MakeRevol revol(section, circ.Axis(), u1 - u0);
+  if (!revol.IsDone()) return {};
+  GProp_GProps g;
+  BRepGProp::SurfaceProperties(section, g);
+  inside = g.CentreOfMass().Rotated(circ.Axis(), 0.5 * (u1 - u0));
+  return revol.Shape();
+}
+
+// One end of a piece: where, which way is out of it along the edge, which way
+// the face it takes runs from the edge, and its section there (null for an
+// arc's piece, and for one that doesn't end square).
+struct PieceEnd {
+  gp_Pnt at;
+  gp_Vec out, down;
+  TopoDS_Face section;
+};
+
+// What two pieces miss between them where their edges meet.  Each stops at its
+// edge's end, so at an outline's inside corner they left a nub of the body
+// standing, and round a post's foot a gap; OCC's bevels, and Fusion's, run on
+// until they meet, which is where the two pieces run on cross.  `nub` stays
+// null where nothing is missed.  False when it is and can't be made.
+static bool Between(const TopoDS_Shape& body, const PieceEnd& a,
+                    const PieceEnd& b, bool removes, double size,
+                    TopoDS_Shape& nub) {
+  if (a.at.Distance(b.at) > 1e-7) return true;
+  const double turn = a.out.Angle(b.out);
+  if (turn > M_PI - 0.01) return true;  // one runs smoothly on into the other
+  // Past both ends there is still body to take off, or room to fill.
+  bool missed = false;
+  for (const auto* e : {&a, &b}) {
+    const gp_Pnt past =
+        a.at.Translated((a.out + b.out).Normalized() * (0.02 * size) +
+                        e->down * (0.002 * size));
+    const bool held = BRepClass3d_SolidClassifier(body, past, 1e-7).State() ==
+                      TopAbs_IN;
+    missed = missed || held == removes;
+  }
+  if (!missed) return true;
+  if (a.section.IsNull() || b.section.IsNull() || std::sin(turn) < 0.17)
+    return false;
+  const double on = 2.5 * size / std::sin(turn);
+  BRepAlgoAPI_Common both(BRepPrimAPI_MakePrism(a.section, a.out * on).Shape(),
+                          BRepPrimAPI_MakePrism(b.section, b.out * on).Shape(),
+                          CancelRange());
+  if (!both.IsDone() || both.Shape().IsNull()) return false;
+  nub = both.Shape();
+  return AdaptiveVolume(nub, 1e-6) > 0;
+}
+
+// A chamfer or fillet as wide as a flat face beside its edge takes the whole
+// of that face.  The Glow Worm holder's overhangs are 5 mm lips whose
+// undersides Fusion chamfers by 5 mm, from the wall to the lip's outer edge,
+// so they print without support, and its 4 mm base plate has a 4 mm fillet
+// round its top.  MakeChamfer and MakeFillet have to leave some of every face
+// and refuse.  Built here instead as the piece between the edge, the face's
+// far edge, and the line `d` across the other face -- a triangle for a
+// chamfer, a square less a quarter disc for a fillet -- fused on at an inside
+// corner and cut away at an outside one.  Each edge's piece runs its whole
+// length, so where two meet at a sharp corner the cuts leave the two rounds
+// mitred, as Fusion does.  A chamfer's ends are triangles through the edge's
+// end points, so they meet the body's end faces only where those contain the
+// direction across the other face (a prismatic part's do); a fillet's are
+// square to the edge, and it needs the face it takes to end square too.
+// A chamfer at an angle is `d` on its edge's reference face and, across the
+// other, the third side of the corner's triangle whose angle at d's end is
+// `angle` -- AddDA's chamfer; either face may be the one it takes.  One of
+// two distances is `d` on the reference face and `other` across the other.
+// Straight edges between flat faces, and arcs between a flat face square to
+// their axis and the cylinder round it -- the wire guide chamfers the mouth of
+// a 1 mm groove round a 20 mm cylinder by 1 mm.  An arc's piece is the same
+// section turned about the axis through the arc, so its ends are square to
+// the arc, not shaped to the face's ends.  Null for anything else, and the caller reports the original refusal.
+TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
+                              const std::vector<SelectedEdge>& picked,
+                              double d, bool round, double angle,
+                              double other) {
+  if (picked.empty() || !(d > 0)) return TopoDS_Shape();
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  const double tol = std::max(1e-6, d * 1e-4);
+  TopTools_ListOfShape added, removed;
+  // The pieces' ends, two to a piece, and whether each piece is taken off.
+  std::vector<std::pair<PieceEnd, bool>> ends;
+  // A point inside each piece, and whether the body held it.
+  std::vector<std::pair<gp_Pnt, bool>> middles;
+  // How far the bevel comes across the faces it leaves, at most.
+  double widest = 0;
+  for (const auto& se : picked) {
+    BRepAdaptor_Curve c(se.edge);
+    const bool isArc = c.GetType() == GeomAbs_Circle;
+    if (c.GetType() != GeomAbs_Line && !isArc) return TopoDS_Shape();
+    const int k = edgeFaces.FindIndex(se.edge);
+    if (k == 0 || edgeFaces(k).Extent() != 2) return TopoDS_Shape();
+    std::vector<TopoDS_Face> faces;
+    for (const TopoDS_Shape& f : edgeFaces(k)) faces.push_back(TopoDS::Face(f));
+    if (isArc) {
+      double reach[2] = {d, d};
+      if (angle > 0 || other > 0) {
+        // The corner is square (ArcPiece), so an angle's other leg is
+        // d tan(angle).
+        if (se.refFace.IsNull()) return TopoDS_Shape();
+        const int ref = faces[0].IsSame(se.refFace) ? 0 : 1;
+        reach[1 - ref] = other > 0 ? other : d * std::tan(angle);
+      }
+      gp_Pnt inside;
+      double contact = 0;
+      TopoDS_Shape piece =
+          ArcPiece(c, faces, reach, round, tol, inside, contact);
+      if (piece.IsNull()) return piece;
+      widest = std::max(widest, contact);
+      BRepClass3d_SolidClassifier inBody(body, inside, tol);
+      middles.push_back({inside, inBody.State() == TopAbs_IN});
+      (middles.back().second ? removed : added).Append(piece);
+      for (const bool last : {false, true}) {
+        PieceEnd end;
+        c.D1(last ? c.LastParameter() : c.FirstParameter(), end.at, end.out);
+        end.out.Normalize();
+        if (!last) end.out.Reverse();
+        end.down = gp_Vec(end.at, inside);
+        end.down.Normalize();
+        ends.push_back({end, middles.back().second});
+      }
+      continue;
+    }
+    const gp_Pnt a = c.Value(c.FirstParameter());
+    const gp_Pnt b = c.Value(c.LastParameter());
+    if (a.Distance(b) <= tol) return TopoDS_Shape();
+    const gp_Vec t(a, b);
+    const gp_Lin line(a, gp_Dir(t));
+    for (const auto& f : faces)
+      if (BRepAdaptor_Surface(f).GetType() != GeomAbs_Plane)
+        return TopoDS_Shape();
+
+    // How far the bevel reaches across each face.
+    double reach[2] = {d, d};
+    if (angle > 0 || other > 0) {
+      const int ref = faces[0].IsSame(se.refFace)   ? 0
+                      : faces[1].IsSame(se.refFace) ? 1
+                                                    : -1;
+      if (ref < 0) return TopoDS_Shape();
+      auto outward = [](const TopoDS_Face& f) {
+        gp_Dir n = BRepAdaptor_Surface(f).Plane().Axis().Direction();
+        return f.Orientation() == TopAbs_REVERSED ? n.Reversed() : n;
+      };
+      // The corner's angle between the faces, inside an outside corner and
+      // outside an inside one: the triangle's angle at the edge.
+      const double corner = M_PI - outward(faces[0]).Angle(outward(faces[1]));
+      const double third = M_PI - corner - angle;
+      if (other <= 0 && !(std::sin(third) > 1e-9)) return TopoDS_Shape();
+      reach[ref] = d;
+      reach[1 - ref] =
+          other > 0 ? other : d * std::sin(angle) / std::sin(third);
+    }
+
+    const int taken = TakenFace(faces, reach, round, tol, [&](const gp_Pnt& p) {
+      return line.Distance(p);
+    });
+    if (taken < 0) return TopoDS_Shape();
+    const TopoDS_Face& taker = faces[taken];
+    const TopoDS_Face& across = faces[1 - taken];
+    const double dTaken = reach[taken], dAcross = reach[1 - taken];
+    widest = std::max(widest, dAcross);
+
+    // The taken face's far corners, the one nearest each end of the edge.
+    auto farCorner = [&](const gp_Pnt& end) {
+      gp_Pnt best;
+      double bestAlong = RealLast();
+      for (TopExp_Explorer v(taker, TopAbs_VERTEX); v.More(); v.Next()) {
+        const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(v.Current()));
+        if (std::abs(line.Distance(p) - dTaken) > tol) continue;
+        const double along = std::abs(gp_Vec(end, p).Dot(gp_Vec(line.Direction())));
+        if (along < bestAlong) bestAlong = along, best = p;
+      }
+      return best;
+    };
+    const gp_Pnt farA = farCorner(a), farB = farCorner(b);
+    if (farA.Distance(farB) <= tol) return TopoDS_Shape();
+
+    // Across the other face: square to the edge, in its plane, into it.
+    const gp_Dir n = BRepAdaptor_Surface(across).Plane().Axis().Direction();
+    gp_Vec u = gp_Vec(n).Crossed(t);
+    if (u.Magnitude() <= 1e-12) return TopoDS_Shape();
+    u.Normalize();
+    const gp_Pnt mid = c.Value(0.5 * (c.FirstParameter() + c.LastParameter()));
+    auto onAcross = [&](double s) {
+      BRepClass_FaceClassifier fc(across, mid.Translated(u * s), tol);
+      return fc.State() != TopAbs_OUT;
+    };
+    if (!onAcross(0.01 * dAcross)) u.Reverse();
+    // The other face has to reach that far across, or the wedge would leave
+    // it.
+    if (!onAcross(0.01 * dAcross) || !onAcross(dAcross * (1 - 1e-3)))
+      return TopoDS_Shape();
+
+    TopoDS_Shape piece;
+    TopoDS_Face sections[2];
+    if (!round) {
+      BRepOffsetAPI_ThruSections loft(Standard_True, Standard_True);
+      for (const bool last : {false, true}) {
+        const gp_Pnt &end = last ? b : a, &far = last ? farB : farA;
+        const TopoDS_Wire outline =
+            BRepBuilderAPI_MakePolygon(end, far, end.Translated(u * dAcross),
+                                       Standard_True)
+                .Wire();
+        loft.AddWire(outline);
+        if (std::abs(gp_Vec(end, far).Dot(gp_Vec(line.Direction()))) <= tol)
+          sections[last] =
+              BRepBuilderAPI_MakeFace(outline, Standard_True).Face();
+      }
+      loft.Build();
+      if (!loft.IsDone()) return TopoDS_Shape();
+      piece = loft.Shape();
+    } else {
+      // The section is the same all along only when the face it takes ends
+      // square to the edge, and worked out for faces square to each other.
+      if (std::abs(a.Distance(farA) - dTaken) > tol ||
+          std::abs(b.Distance(farB) - dTaken) > tol ||
+          std::abs(gp_Vec(a, farA).Dot(u)) > tol)
+        return TopoDS_Shape();
+      const gp_Pnt onAcross = a.Translated(u * dAcross);
+      const gp_Pnt centre =
+          onAcross.Translated(gp_Vec(a, farA).Normalized() * d);
+      const gp_Pnt arcMid =
+          centre.Translated(gp_Vec(centre, a).Normalized() * d);
+      Handle(Geom_TrimmedCurve) arc =
+          GC_MakeArcOfCircle(onAcross, arcMid, farA).Value();
+      BRepBuilderAPI_MakeWire wire;
+      wire.Add(BRepBuilderAPI_MakeEdge(a, onAcross).Edge());
+      wire.Add(BRepBuilderAPI_MakeEdge(arc).Edge());
+      wire.Add(BRepBuilderAPI_MakeEdge(farA, a).Edge());
+      if (!wire.IsDone()) return TopoDS_Shape();
+      BRepBuilderAPI_MakeFace section(wire.Wire(), Standard_True);
+      if (!section.IsDone()) return TopoDS_Shape();
+      BRepPrimAPI_MakePrism along(section.Face(), t);
+      piece = along.Shape();
+      sections[0] = section.Face();
+      sections[1] = TopoDS::Face(along.LastShape());
+    }
+    GProp_GProps g;
+    BRepGProp::VolumeProperties(piece, g);
+    BRepClass3d_SolidClassifier inBody(body, g.CentreOfMass(), tol);
+    middles.push_back({g.CentreOfMass(), inBody.State() == TopAbs_IN});
+    (middles.back().second ? removed : added).Append(piece);
+    for (const bool last : {false, true}) {
+      gp_Vec down(last ? b : a, last ? farB : farA);
+      down.Normalize();
+      ends.push_back({{last ? b : a,
+                       gp_Vec(line.Direction()) * (last ? 1.0 : -1.0), down,
+                       sections[last]},
+                      middles.back().second});
+    }
+  }
+
+  // Two ends of one piece follow each other.
+  for (size_t i = 2; i < ends.size(); i++)
+    for (size_t j = 0; j < i - i % 2; j++) {
+      if (ends[i].second != ends[j].second) continue;
+      TopoDS_Shape nub;
+      if (!Between(body, ends[i].first, ends[j].first, ends[i].second, widest,
+                   nub))
+        return TopoDS_Shape();
+      if (!nub.IsNull()) (ends[i].second ? removed : added).Append(nub);
+    }
+
+  // Two rounds that run into each other on one face aren't two rounds: Fusion
+  // makes one of a thin wall's two edges, and wrecks the wall.
+  if (round)
+    for (size_t i = 1; i < picked.size(); i++)
+      for (size_t j = 0; j < i; j++) {
+        TopoDS_Vertex v;
+        if (!TopExp::CommonVertex(picked[i].edge, picked[j].edge, v) &&
+            RunTogether(body, {picked[i]}, {picked[j]}, widest))
+          return TopoDS_Shape();
+      }
+
+  auto boolean = [&](BRepAlgoAPI_BooleanOperation& op, const TopoDS_Shape& s,
+                     const TopTools_ListOfShape& tools) {
+    TopTools_ListOfShape args;
+    args.Append(s);
+    op.SetArguments(args);
+    op.SetTools(tools);
+    op.SetFuzzyValue(1.0e-5);
+    op.Build(CancelRange());
+    if (!op.IsDone() || op.Shape().IsNull()) return TopoDS_Shape();
+    return op.Shape();
+  };
+  TopoDS_Shape result = body;
+  if (!removed.IsEmpty()) {
+    BRepAlgoAPI_Cut cut;
+    result = boolean(cut, result, removed);
+    if (result.IsNull()) return result;
+  }
+  if (!added.IsEmpty()) {
+    BRepAlgoAPI_Fuse fuse;
+    result = boolean(fuse, result, added);
+    if (result.IsNull()) return result;
+  }
+  // A cut can leave a piece standing without a word: of a tab a tenth of a
+  // micron short of its rounds, one edge came out sharp.
+  for (const auto& [at, held] : middles)
+    if ((BRepClass3d_SolidClassifier(result, at, tol).State() == TopAbs_IN) ==
+        held)
+      return TopoDS_Shape();
+  // The wedge's ends and its face on the other face are coplanar with the
+  // body's; merged, the chamfer is one face, as MakeChamfer's would be.
+  result = UnifyWithinATurn(result).shape;
+  return RequireValidBevel(result, round ? "fillet" : "chamfer", body);
+}
+
+}  // namespace occ

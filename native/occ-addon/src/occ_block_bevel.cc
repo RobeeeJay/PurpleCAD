@@ -524,6 +524,9 @@ TopoDS_Shape BevelOnBlock(
     piece.shape =
         RimPiece(body, rim, size, edgeFaces, bevel, piece.inAir, piece.fills);
     if (piece.shape.IsNull() || (piece.fills && piece.inAir)) return {};
+    // A chamfer runs out of a side shorter than it.  A round doesn't: Fusion's
+    // rests on that side's far edge (BevelThroughFace).
+    if (IsRound(what) && piece.inAir) return {};
     piece.edges = rim.edges;
     pieces.push_back(piece);
   }

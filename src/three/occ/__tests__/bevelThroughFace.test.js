@@ -45,6 +45,25 @@ const lipped = () =>
 const underLip = { ax: 0, ay: 1, az: 2.5, bx: length, by: 1, bz: 2.5 };
 const pick = (edges) => ({ edges, faces: [] });
 
+// What a round of radius r takes where the face beside its edge is only h
+// wide: the ball rests on that face's far edge, its centre r below the top and
+// c in from the side, c^2 = r^2 - (r - h)^2.  Down at s, the round is w in from
+// the side, and `along` says how long it is there.  Stepped by the angle round
+// the ball, by Simpson's rule.
+const roundOnFarEdge = (r, h, along) => {
+  const c = Math.sqrt(r * r - (r - h) ** 2);
+  const end = Math.acos((r - h) / r);
+  const n = 2000;
+  let sum = 0;
+  for (let i = 0; i <= n; i++) {
+    const t = (end * i) / n;
+    const w = c - r * Math.sin(t);
+    const weight = i === 0 || i === n ? 1 : i % 2 ? 4 : 2;
+    sum += weight * w * along(w, r * (1 - Math.cos(t))) * r * Math.sin(t);
+  }
+  return (sum * end) / n / 3;
+};
+
 describe("a chamfer as wide as the face beside it", () => {
   it("cuts the wedge away at an outside edge", () => {
     const body = plate();
@@ -68,6 +87,72 @@ describe("a chamfer as wide as the face beside it", () => {
     // The triangle less its tip below the plate.
     const across = (c * c - (c - d) ** 2) / 2;
     near(volume(body) - volume(out), across * length, "removed");
+  });
+});
+
+// Where two pieces meet at an inside corner of an L-shaped plate, each used to
+// stop square at the corner and leave a nub of the plate standing between them.
+// Down at s the outline is w in from where it was, which takes its length by w
+// less a square of w for each corner that sticks out, more one for the corner
+// that goes in: 16 w - 4 w^2 here.
+describe("a bevel as wide as the plate, round an inside corner", () => {
+  const corners = [
+    [0, 0],
+    [4, 0],
+    [4, 2],
+    [2, 2],
+    [2, 4],
+    [0, 4],
+  ];
+  const ell = () =>
+    occ.booleanOp(
+      [occ.makeBox(0, 0, 0, 4, 2, d), occ.makeBox(0, 0, 0, 2, 4, d)],
+      "union",
+    );
+  const rim = corners.map(([x, y], i) => {
+    const [u, v] = corners[(i + 1) % corners.length];
+    return { ax: x, ay: y, az: d, bx: u, by: v, bz: d };
+  });
+
+  it("chamfers it", () => {
+    const body = ell();
+    const out = occ.chamferShape(body, pick(rim), d, null);
+    // w falls from d to nothing.
+    near(volume(body) - volume(out), 8 * d * d - (4 * d ** 3) / 3, "removed");
+  });
+
+  it("rounds it", () => {
+    const body = ell();
+    const out = occ.filletShape(body, pick(rim), d);
+    near(
+      volume(body) - volume(out),
+      roundOnFarEdge(d, d, (w) => 16 - 4 * w),
+      "removed",
+    );
+  });
+
+  // The same corner turned inside out: the foot of a square post, filled.
+  it("fills round the foot of a post as tall as the fillet", () => {
+    const body = occ.booleanOp(
+      [occ.makeBox(-4, -4, -1, 5, 5, 0), occ.makeBox(0, 0, 0, 1, 1, d)],
+      "union",
+    );
+    const foot = [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 1],
+    ];
+    const edges = foot.map(([x, y], i) => {
+      const [u, v] = foot[(i + 1) % 4];
+      return { ax: x, ay: y, az: 0, bx: u, by: v, bz: 0 };
+    });
+    const out = occ.filletShape(body, pick(edges), d);
+    near(
+      volume(out) - volume(body),
+      roundOnFarEdge(d, d, (w) => 4 + 4 * w),
+      "added",
+    );
   });
 });
 
@@ -101,15 +186,17 @@ describe("a fillet as wide as the face beside it", () => {
     near(volume(body) - volume(out), 4 * roundPiece - 4 * corner, "removed");
   });
 
-  it("runs a fillet wider than the face out of the far side", () => {
+  // This used to run on out of the far side, as a chamfer does.  Fusion's
+  // rests on the face's far edge (roundOnFarEdge, below).
+  it("rests a fillet wider than the face on the face's far edge", () => {
     const body = plate();
     const r = d * 1.2;
     const out = occ.filletShape(body, pick([plateEdge]), r);
-    // Down to depth d: the square less the disc's part of it.
-    const under = (t) =>
-      (t * Math.sqrt(r * r - t * t) + r * r * Math.asin(t / r)) / 2;
-    const across = r * d - (under(r) - under(r - d));
-    near(volume(body) - volume(out), across * length, "removed");
+    near(
+      volume(body) - volume(out),
+      roundOnFarEdge(r, d, () => length),
+      "removed",
+    );
   });
 });
 
@@ -415,30 +502,32 @@ describe("a bevel that runs into something", () => {
   });
 });
 
-// A round wider than the face beside its edge is tall: a tape dispenser
-// rounds the tops of its 0.375 mm embosses by 0.4 mm.  OCC refuses it.
-// Fusion runs the round on as if the side carried on below the base, and
-// cuts it off where it meets the base.  Across the edge, what it takes is
-// then the strip between the corner and the arc, from the top down to the
-// base: r h less the arc's part of it.
+// A round wider than the face beside its edge is tall.  These used to expect
+// the round to run on as if that face carried on below the base; that was
+// guessed from one part whose round overshoots by under a micron.  Fusion's
+// rests on the face's far edge (roundOnFarEdge), measured on blocks made for
+// it (src/three/fusionImport/README.md).
 describe("a round taller than the face beside it", () => {
-  const h = 0.375;
+  const h = 0.2;
   const r = 0.4;
-  // The arc's centre is r in from the side and r below the top, so h - r
-  // above the base; t runs from it.
-  const under = (t) =>
-    (t * Math.sqrt(r * r - t * t) + r * r * Math.asin(t / r)) / 2;
-  const across = r * h - (under(r) - under(r - h));
   // The piece taken, measured by itself: the difference of two bodies'
   // volumes carries each one's integration error, ~1e-5 here.
   const taken = (body, out) => volume(occ.booleanOp([body, out], "difference"));
-  const nearly = (got, want, what) =>
-    expect(
-      Math.abs(got - want) / want,
-      `${what} ${got}, worked out ${want}`,
-    ).toBeLessThan(1e-6);
+  const island = (...boxes) =>
+    occ.booleanOp(
+      [
+        occ.makeBox(-1, -1, -1, 5, 5, 0),
+        ...boxes.map(([a, b, c, e]) => occ.makeBox(a, b, 0, c, e, h)),
+      ],
+      "union",
+    );
+  const outline = (points) =>
+    points.map(([x, y], i) => {
+      const [u, v] = points[(i + 1) % points.length];
+      return { ax: x, ay: y, az: h, bx: u, by: v, bz: h };
+    });
 
-  it("runs over the side of a rib on a flat base", () => {
+  it("rests on the foot of a rib on a flat base", () => {
     const body = occ.booleanOp(
       [occ.makeBox(0, 0, 0, 10, 2, 6), occ.makeBox(0, 2, 2, 10, 2 + h, 4)],
       "union",
@@ -452,13 +541,65 @@ describe("a round taller than the face beside it", () => {
       bz: z,
     }));
     const out = occ.filletShape(body, pick(edges), r);
-    expect(out, "the round was refused").toBeGreaterThan(0);
-    nearly(taken(body, out), 2 * 10 * across, "removed");
+    near(taken(body, out), 2 * roundOnFarEdge(r, h, () => 10), "removed");
   });
 
-  // A band round a cylinder: the same strip, turned round the axis at its
-  // centroid's radius.
-  it("runs over the side of a band round a cylinder", () => {
+  it("fills the corner under a short step up to the step's edge", () => {
+    const body = occ.booleanOp(
+      [
+        occ.makeBox(0, 0, 0, length, 4, 1),
+        occ.makeBox(0, 0, 1, length, 1, 1 + h),
+      ],
+      "union",
+    );
+    const foot = { ax: 0, ay: 1, az: 1, bx: length, by: 1, bz: 1 };
+    const out = occ.filletShape(body, pick([foot]), r);
+    near(
+      volume(out) - volume(body),
+      roundOnFarEdge(r, h, () => length),
+      "added",
+    );
+  });
+
+  // Mitred at the corners: s down from the top, what is left is the island's
+  // outline moved in by w.
+  it("rounds a low island all the way round", () => {
+    const body = island([0, 0, 3, 2]);
+    const rim = outline([
+      [0, 0],
+      [3, 0],
+      [3, 2],
+      [0, 2],
+    ]);
+    const out = occ.filletShape(body, pick(rim), r);
+    near(
+      taken(body, out),
+      roundOnFarEdge(r, h, (w) => 10 - 4 * w),
+      "removed",
+    );
+  });
+
+  // At the inside corner the two rounds run on until they meet, so the outline
+  // there loses its corner's square instead of sharing it.
+  it("rounds a low L-shaped island all the way round", () => {
+    const body = island([0, 0, 4, 2], [0, 0, 2, 4]);
+    const rim = outline([
+      [0, 0],
+      [4, 0],
+      [4, 2],
+      [2, 2],
+      [2, 4],
+      [0, 4],
+    ]);
+    const out = occ.filletShape(body, pick(rim), r);
+    near(
+      taken(body, out),
+      roundOnFarEdge(r, h, (w) => 16 - 4 * w),
+      "removed",
+    );
+  });
+
+  it("rests on the foot of a band round a cylinder", () => {
     const R = 3;
     const body = occ.booleanOp(
       [occ.makeCylinder(-4, R, 8), occ.makeCylinder(-1, R + h, 2)],
@@ -473,19 +614,66 @@ describe("a round taller than the face beside it", () => {
       bz: R + h,
     }));
     const out = occ.filletShape(body, pick(edges), r);
-    expect(out, "the round was refused").toBeGreaterThan(0);
-    // The strip's first moment about the base, by Simpson's rule.
-    const n = 2000;
-    let moment = 0;
-    for (let i = 0; i <= n; i++) {
-      const y = (h * i) / n;
-      const t = y - h + r;
-      const w = i === 0 || i === n ? 1 : i % 2 ? 4 : 2;
-      moment += w * y * (r - Math.sqrt(r * r - t * t));
-    }
-    moment *= h / n / 3;
-    const want = 2 * 2 * Math.PI * (R * across + moment);
-    nearly(taken(body, out), want, "removed");
+    const round = roundOnFarEdge(r, h, (w, s) => 2 * Math.PI * (R + h - s));
+    near(taken(body, out), 2 * round, "removed");
+  });
+
+  // Fusion makes one round of the two and wrecks the wall: 382 of its 400 mm3
+  // went on a wall 2 mm thick.
+  it("refuses both edges of a wall thinner than the radius", () => {
+    const wall = occ.makeBox(0, 0, 0, length, h, 2);
+    const both = [0, h].map((y) => ({
+      ax: 0,
+      ay: y,
+      az: 2,
+      bx: length,
+      by: y,
+      bz: 2,
+    }));
+    expect(() => occ.filletShape(wall, pick(both), r)).toThrow(/Fillet failed/);
+  });
+
+  // The tape dispenser's reliefs have curved ends, which no exact piece is
+  // built for.  Run past the foot, the round misses it by
+  // r - sqrt(r^2 - (r - h)^2): right to a micron when they are nearly as tall
+  // as the round, and otherwise refused.
+  describe("round an oval, whose side is neither flat nor a cylinder", () => {
+    const [a, b] = [3, 2];
+    const oval = (tall) =>
+      occ.booleanOp(
+        [
+          occ.makeBox(-4, -4, -4, 4, 0, 4),
+          occ.makeEllipticCone(0, a, b, a, b, tall),
+        ],
+        "union",
+      );
+    const rim = (tall) => ({ ax: a, ay: tall, az: 0, bx: -a, by: tall, bz: 0 });
+
+    it("rounds it when the foot is within a micron", () => {
+      const tall = r - 0.008;
+      const body = oval(tall);
+      const out = occ.filletShape(body, pick([rim(tall)]), r);
+      expect(out, "the round was refused").toBeGreaterThan(0);
+      let around = 0;
+      const n = 2000;
+      for (let i = 0; i < n; i++) {
+        const t = (2 * Math.PI * i) / n;
+        around += Math.hypot(a * Math.sin(t), b * Math.cos(t));
+      }
+      around *= (2 * Math.PI) / n;
+      const want = roundOnFarEdge(r, tall, (w) => around - Math.PI * w);
+      const got = taken(body, out);
+      expect(
+        Math.abs(got - want) / want,
+        `removed ${got}, worked out ${want}`,
+      ).toBeLessThan(2e-3);
+    });
+
+    it("refuses it when the round would miss the foot", () => {
+      expect(() => occ.filletShape(oval(h), pick([rim(h)]), r)).toThrow(
+        /Fillet failed/,
+      );
+    });
   });
 });
 

@@ -1,7 +1,9 @@
-// A round wider than a face beside its edge is tall.  OCC refuses it; Fusion
-// lets it run over -- the round is built as if that face carried on past its
-// far edge, and cut off where it meets the face beyond (the base).  A tape
-// dispenser rounds the tops of its 0.375 mm embosses by 0.4 mm.
+// A round wider than a face beside its edge is tall, where that face isn't
+// one BevelThroughFace can build on: a tape dispenser rounds the tops of its
+// 0.375 mm embosses, their ends curved, by 0.4 mm.  OCC refuses it.  Built
+// here as if the face carried on past its far edge, and cut off where it meets
+// the face beyond (the base).  Fusion's round rests on that far edge instead,
+// so this is right only where the two are the same to a micron (kOffFusion).
 #include "occ_core.h"
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
@@ -23,6 +25,10 @@ struct Base {
   std::vector<TopoDS_Edge> edges;
   double reach = 0;
 };
+
+// How far, at most, a round run past a face's far edge may miss that edge, in
+// scene units: 1 um.  0.78 um on the dispenser's reliefs.
+constexpr double kOffFusion = 1e-4;
 
 bool Touch(const TopoDS_Edge& a, const TopoDS_Edge& b) {
   TopoDS_Vertex a0, a1, b0, b1;
@@ -147,6 +153,7 @@ bool Overflows(const TopoDS_Shape& shape, const std::vector<TopoDS_Edge>& edges,
     if (into < 0) {
       plain->push_back(e);
     } else {
+      if (r - std::sqrt(r * r - reach * reach) > kOffFusion) return false;
       (*bases)[into].edges.push_back(e);
       (*bases)[into].reach = std::max((*bases)[into].reach, reach);
     }
