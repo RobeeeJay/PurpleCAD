@@ -130,12 +130,19 @@ The same goes for the one-design probe if you work from the repo: add `tools/fus
 Some of what the import has to decide isn't in any design you'll have to hand. The two-distance chamfer was one: the dump says which distance is first but not which face it goes on, and none of the sample designs had one to measure. `tools/fusion-probe/PurpleCADRuleProbe/` makes the design instead. It opens a new design, builds one block per case with one chamfer each, then runs the probe beside it, so the dump, its STEP and a `-cases.json` saying what each body was asked for and what Fusion reports back (the chamfer's faces, corner by corner) go to `fusion-exports/rule-probes/` in the repo.
 
 1. In Fusion, open **Utilities > Scripts and Add-Ins**, click **+** and pick `tools/fusion-probe/PurpleCADRuleProbe` in the repo.
-2. Run **PurpleCADRuleProbe**. A message says where it wrote the files, and names any case that failed to build.
+2. Run **PurpleCADRuleProbe** and answer **No** when it asks about the fillet blocks (they're below). A message says where it wrote the files, and names any case that failed to build.
 3. Close the new design without saving. Nothing else is touched.
 
 Then import the dump and compare each body with the corners in the cases file. Put a case whose answer you already know beside the new ones: the script's first block is a distance-and-angle chamfer, whose rule was measured off real designs, and if that one comes out wrong the comparison is broken, not the rule. And check that the comparison can fail. Building the cases the wrong way round on purpose should miss, and here it missed by a millimetre.
 
 The cases are a list at the top of the script. To measure something else, change the list and the code that builds a case.
+
+The other thing it can build is a set of fillets, because what Fusion does with a round that doesn't fit can't be read off a real design either: there are always three awkward things happening at once. Answer **Yes** and it makes 148 small bodies with one awkward thing each (a side shorter than the radius, a hole in the way, a corner with inside and outside edges, an earlier round), each at radii just under, exactly at and over the size where it starts to matter. You get three files:
+
+- `fillets-cases.json`: every face and edge of every body afterwards, or Fusion's own words where it refused. A refusal is an answer, so it doesn't count as a failure.
+- `fillets-before.step` and `fillets-after.step`: the same bodies before and after.
+
+The blocks themselves are in `fillet-cases.json` beside the script, and `filletCases.test.js` builds the same ones here. Some have a sum worked out by hand, and those are the ones to check first: if Fusion's plain round on a plain edge doesn't match it, the measuring is wrong. It has only been run against a stand-in for Fusion so far (`tools/fusion-probe/test_fillet_probe.py`).
 
 ## Step Two - Import It into PurpleCAD
 
