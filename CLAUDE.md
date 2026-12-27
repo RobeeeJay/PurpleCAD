@@ -1258,6 +1258,14 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   - A limit of half the body's faces, meant to keep refusals quick, threw out
     both magnet doors, whose pocket has more faces than the door around it.
     It's a limit on the count (60) now.
+- **MakeFillet's own settings don't cure a refusal.** 66 refused fillets
+  captured from Fusion imports, replayed with each surface type (rational,
+  quasi-angular, polynomial), tighter and looser tolerances, finer and coarser
+  steps along the edge, and C0 and C2 continuity: none built under any of
+  them (plain MakeFillet and its two retries, our own ways switched off). The
+  settings do take effect: a fillet between two crossing cylinders comes out a
+  different surface under each, the same volume to 1e-5. Fillets between flat
+  and round faces come out the same under every one.
 - **A refused bevel's time goes on CHECKING, not bevelling.** In a 3 s sample
   of a chess board's refusal MakeFillet was 1%; the rest was `BRepCheck` and
   the open-edge mesh. `BevelBrokeBody` therefore keeps the source body's
