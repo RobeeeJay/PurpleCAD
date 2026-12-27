@@ -21,3 +21,6 @@ build-spike/
 # Fusion designs dumped by the PurpleCAD probe: the owner's own models.
 fusion-exports/
 __pycache__/
+
+# Published papers kept for reference: copyrighted, and this repo is public.
+publications/
