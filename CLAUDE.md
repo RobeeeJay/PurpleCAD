@@ -1315,7 +1315,8 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   because MakeFillet takes some of these and is wrong without a word (2% of
   the round short beside a hole, 18% beside a pocket). Look for the notch
   before the sloping end: a notch's own side can slope, and read as the wall's
-  end it stopped the round there. 113 of the 148 measured cases match now, and
+  end it stopped the round there. 118 of the 148 measured cases agree now (three
+  of them refused by both), and
   the keyboard case went from 9 bodies right and 2 wrong to all 12. Plain
   notches prove nothing in a test, since `BevelPastHollows` already built
   those: use one that stops under the round (`filletAlong.test.js`).
