@@ -513,6 +513,8 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   body sound), `occ_face_end.cc` (a bevel exactly as
   wide as a face), `occ_block_bevel.cc` (a bevel that runs into something),
   `occ_bevel_past.cc` (a bevel with a hollow in its way),
+  `occ_bevel_along.cc` (a round past a notch, hole or post),
+  `occ_bevel_through.cc` (one that takes a whole face beside its edge),
   `occ_corner_chamfer.cc` (a chamfer as wide as a rounded corner's radius), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
   `occ_pushpull.cc` (push/pull and Offset Faces), `occ_offset_prism.cc`
@@ -1123,7 +1125,7 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   leave some of every face. Fusion does it routinely: the Glow Worm holder
   chamfers its 5 mm overhang lips by 5 mm (wall to lip edge, so they print
   without support) and rounds its 4 mm base plate by 4 mm. When both refuse,
-  `BevelThroughFace` (occ_bevel.cc) builds the piece itself -- the triangle,
+  `BevelThroughFace` (occ_bevel_through.cc) builds the piece itself -- the triangle,
   or the square less a quarter disc, between the edge, the taken face's far
   edge and the line `d` across the other face -- and fuses it on at an inside
   corner or cuts it away at an outside one. Each edge's piece runs its whole
@@ -1258,6 +1260,14 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   - A limit of half the body's faces, meant to keep refusals quick, threw out
     both magnet doors, whose pocket has more faces than the door around it.
     It's a limit on the count (60) now.
+- **MakeFillet's own settings don't cure a refusal.** 66 refused fillets
+  captured from Fusion imports, replayed with each surface type (rational,
+  quasi-angular, polynomial), tighter and looser tolerances, finer and coarser
+  steps along the edge, and C0 and C2 continuity: none built under any of
+  them (plain MakeFillet and its two retries, our own ways switched off). The
+  settings do take effect: a fillet between two crossing cylinders comes out a
+  different surface under each, the same volume to 1e-5. Fillets between flat
+  and round faces come out the same under every one.
 - **A refused bevel's time goes on CHECKING, not bevelling.** In a 3 s sample
   of a chess board's refusal MakeFillet was 1%; the rest was `BRepCheck` and
   the open-edge mesh. `BevelBrokeBody` therefore keeps the source body's
@@ -1265,25 +1275,67 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   (`occ_bevel_check.cc`; 90 captured bevels went from 175 to 160 s). That
   board's ten-edge fillet still takes 44 s to refuse, 23 before the
   edge-by-edge way existed.
-- **A round WIDER than the face beside its edge is tall runs over that face
-  and is cut off by the face beyond.** Fusion does that (a tape dispenser
-  rounds 0.375 mm reliefs by 0.4 mm; its STEP has the torus running past the
-  relief's foot, trimmed by the wall); OCC refuses it. `FilletOverflow`
-  (occ_overflow.cc, after `BevelThroughFace`) finds the base -- a plane or
-  cylinder closer than r to an edge of a face beside the picked one --
-  cuts a slab of thickness reach + r off the base under the relief
-  (`MakeThickSolidBySimple` of the base faces), fillets what is left, and
-  fuses back the part of the body beyond the base. Two traps: the lowered
+- **A round WIDER than the face beside its edge rests on that face's far
+  edge.** With the face `h` wide, the ball meets the other face at
+  `sqrt(r^2 - (r - h)^2)` from the edge. Measured in Fusion on plain blocks to
+  four decimals (`src/three/fusionImport/README.md`, "Measuring a Rule No
+  Design Shows"). **This note used to say the round runs over the face and is
+  cut off by the face beyond, and `FilletOverflow` built that:** 8% too much
+  off a 2 mm side at r 2.5, 53% at r 4, with nothing said. The guess came from
+  one part, a tape dispenser's 0.375 mm reliefs at 0.4 mm, where the two shapes
+  are 0.78 um apart. `BevelThroughFace` (occ_bevel_through.cc) builds the right
+  one as a piece, for straight edges and arcs, and 107 of the 148 measured
+  cases now match Fusion where 97 did. `BevelOnBlock` refuses a round past a
+  short side, which it used to run out of the far side as a chamfer does.
+  Two rounds that would run into each other on one face are refused: Fusion
+  builds something there, but it took 382 mm3 of a 400 mm3 wall.
+  `FilletOverflow` (occ_overflow.cc) is left for sides no piece can be built
+  on, like the dispenser's curved ends, and only where running past misses the
+  far edge by under a micron (`kOffFusion`). Its two traps: the lowered
   body has to be UNIFIED (on a copy, kept only when valid) before the
   fillet -- left as the side and the wall below it, a band round a cylinder
   came back from MakeFillet with half the body gone and `IsDone()` true --
   so the picked edges are re-found by geometry, not carried by history; and
   the final unify of the result opened 70 edges on the dispenser's bottom
-  half, so it too is kept only when valid. A volume check refuses a result
-  that takes more than the plain round could (`bevelThroughFace.test.js`,
-  a rib on a plane and a band round a cylinder, against worked-out areas).
-  Measured on the dispenser against Fusion's STEP: the slot region matches
-  to 0.003 mm3 of 1.7 (the residual is not yet explained).
+  half, so it too is kept only when valid.
+  Imported before and after, 80 Fusion designs with fillets: a curtain rail
+  came out right to nine digits (0.003% light before), and two got worse,
+  neither for a wrong round. A keyboard case's wall has notches shallower than
+  its round, which left it with sharp edges until `FilletAlong` (next). And an
+  enclosure's
+  corner piece, its side about 15 um shorter than the round, takes the right round
+  now, on which a later Offset Faces is refused.
+- **A round past a notch, a hole, a pocket or a post runs the whole line as if
+  none of them were there**, in Fusion: the full quarter strip, less what is
+  already missing, with a post left standing. It crosses a notch to the edge
+  beyond, picked or not, for as long as the ball still touches one of the two
+  faces; carries on under a notch that runs out to the wall's end; and runs
+  out over an end that slopes away. `FilletAlong` (occ_bevel_along.cc) builds
+  it for straight edges between square flat faces, and runs BEFORE MakeFillet,
+  because MakeFillet takes some of these and is wrong without a word (2% of
+  the round short beside a hole, 18% beside a pocket). Look for the notch
+  before the sloping end: a notch's own side can slope, and read as the wall's
+  end it stopped the round there. 117 of the 148 measured cases agree now (three
+  of them refused by both), and
+  the keyboard case went from 9 bodies right and 2 wrong to all 12. Plain
+  notches prove nothing in a test, since `BevelPastHollows` already built
+  those: use one that stops under the round (`filletAlong.test.js`).
+  **It must refuse an edge that carries on smoothly** (`RunsOn`): the rounded
+  corner beyond curves away inside the round, read as something in its way, and
+  the first version rounded the picked side of a rim and left the rest sharp,
+  where MakeFillet had been going all the way round, 0.7% off Fusion. Counting
+  matches with Fusion didn't show it, since the case was a miss before and
+  after; compare each case with the build before as well.
+- **A fillet that fails can damage the body it was given.** On that wall, a
+  refused fillet left three vertices of its INPUT with a tolerance of 27 (270
+  mm). Take a body's BREP before an op, not after, when capturing it for a
+  replay: captured after, it read as an earlier step's defect.
+- **Pieces that end square leave a nub at an inside corner.** Two of
+  `BevelThroughFace`'s pieces meeting at the inside corner of an L-shaped plate
+  each stopped at the corner, 1.5% light, and round a post's foot the fill came
+  out 18% light; valid solids, no warning. OCC's own bevels and Fusion's run on
+  until they meet, so the pieces are run on too and what they share is taken
+  as well (`Between`). A test with only outside corners can't see it.
 - **`ComputeFaceNormal` (occ_select.cc) reads a CURVED face's normal at its
   SURFACE's middle, not the face's.** It uses an unrestricted
   `BRepAdaptor_Surface`, so every cylinder face gives the normal at u = pi

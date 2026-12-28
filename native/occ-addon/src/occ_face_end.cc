@@ -1,5 +1,5 @@
 // A bevel exactly as wide as a face beside its edge, which OCC refuses since it
-// has to leave some of every face.  BevelThroughFace (occ_bevel.cc) makes the
+// has to leave some of every face.  BevelThroughFace (occ_bevel_through.cc) makes the
 // commonest ones exactly; this takes the rest from what MakeChamfer and
 // MakeFillet can do, by building the bevel a hair smaller.
 #include "occ_core.h"

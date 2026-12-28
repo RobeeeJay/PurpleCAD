@@ -1,11 +1,15 @@
 """Build cases whose rule no sample design shows, and probe them.
 
-Made for the two-distance chamfer: no sample design had one, so which face
-Fusion puts the first distance on couldn't be measured.  This makes a new
-design with one block per case, each chamfered once, then runs PurpleCADProbe
-on it: the dump and its STEP go to fusion-exports/rule-probes in the repo,
-with a cases file saying what each body was asked for and what Fusion reports
-back.  The design is left open and unsaved; close it without saving.
+Asks which set to build, and makes a new design of small blocks, one per case:
+
+  fillets   rounds that run out of room, meet, or end awkwardly, at several
+            radii each (fillet_probe.py, from fillet-cases.json)
+  chamfers  two-distance chamfers: no sample design had one, so which face
+            Fusion puts the first distance on couldn't be measured
+
+What it finds goes to fusion-exports/rule-probes in the repo: a cases file
+saying what each body was asked for and what Fusion made, and STEP files.
+The design is left open and unsaved; close it without saving.
 
 Repo only.  Add it to Fusion from the repo's tools/fusion-probe folder.
 """
@@ -59,8 +63,10 @@ CASES = [
 ]
 
 
-def load_probe():
-    spec = importlib.util.spec_from_file_location("purplecad_probe_rules", PROBE)
+def load(name, path):
+    # Loaded afresh each run: Fusion keeps one Python going, so an import
+    # would go on using the file as it was the first time.
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     before = sys.dont_write_bytecode
     sys.dont_write_bytecode = True
@@ -188,7 +194,19 @@ def run(context):
     try:
         app = adsk.core.Application.get()
         ui = app.userInterface
-        probe = load_probe()
+        choice = ui.messageBox(
+            "Build the fillet blocks?\n\nYes: fillets\nNo: two-distance chamfers",
+            TITLE,
+            adsk.core.MessageBoxButtonTypes.YesNoCancelButtonType,
+        )
+        if choice == adsk.core.DialogResults.DialogCancel:
+            return
+        probe = load("purplecad_probe_rules", PROBE)
+        if choice == adsk.core.DialogResults.DialogYes:
+            fillets = load("purplecad_fillet_probe",
+                           os.path.join(HERE, "fillet_probe.py"))
+            ui.messageBox(fillets.run(app, probe, OUT), TITLE)
+            return
         doc = app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType)
         design = adsk.fusion.Design.cast(app.activeProduct)
         design.designType = adsk.fusion.DesignTypes.ParametricDesignType

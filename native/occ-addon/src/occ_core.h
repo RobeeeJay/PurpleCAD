@@ -395,8 +395,14 @@ TopoDS_Shape BevelApart(const TopoDS_Shape& body,
                         const char* what, const std::vector<BevelWay>& ways,
                         bool eachEdge = false);
 
+// A round along straight edges with a hole, a notch or a post in its way
+// (occ_bevel_along.cc); null when nothing is, or when it isn't one it can build.
+TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
+                         const std::vector<SelectedEdge>& picked, double r);
+
 // A round wider than a face beside its edge is tall, run over that face and
-// cut off where it meets the face beyond (occ_overflow.cc); null if not so.
+// cut off where it meets the face beyond (occ_overflow.cc); null if not so, or
+// if that differs from the round Fusion makes by more than a micron.
 TopoDS_Shape FilletOverflow(const TopoDS_Shape& body,
                             const std::vector<TopoDS_Edge>& edges, double r);
 
