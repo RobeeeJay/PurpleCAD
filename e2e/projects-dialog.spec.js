@@ -81,6 +81,32 @@ test("a project made during a search is shown, ready to be named", async () => {
   );
 });
 
+for (const view of ["thumbnails", "list"])
+  test(`the window keeps its size and place as a search narrows the ${view}`, async () => {
+    if (view === "list") await page.locator(tip("Show as a list")).click();
+    const dialog = page.locator(".projects-dialog");
+    const search = page.getByRole("searchbox", {
+      name: "Search projects by name",
+    });
+    const before = await dialog.boundingBox();
+    await page.locator(tip("Search projects by name")).click();
+    const all = await dialog.boundingBox();
+    for (const [text, left] of [
+      ["lamp", 2],
+      ["bottle", 1],
+      ["teapot", 0],
+      ["", 4],
+    ]) {
+      await search.fill(text);
+      await expect(page.locator(".project-name")).toHaveCount(left);
+      expect(await dialog.boundingBox(), `with "${text}" typed`).toEqual(all);
+    }
+    // Let go again with the search, not held for good.
+    await search.press("Escape");
+    expect(await dialog.boundingBox()).toEqual(before);
+    if (view === "list") await page.locator(tip("Show as thumbnails")).click();
+  });
+
 test("the list view shows each project's name, created and modified dates", async ({}, testInfo) => {
   await page.locator(tip("Show as a list")).click();
   await expect(page.locator(".project-card")).toHaveCount(0);

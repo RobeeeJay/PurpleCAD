@@ -50,8 +50,7 @@
 .projects-new-btn:hover {
   filter: brightness(1.1);
 }
-.projects-import-btn,
-.projects-help-btn {
+.projects-import-btn {
   background: none;
   border: 1px solid #4a4756;
   color: #e8e6df;
@@ -60,12 +59,7 @@
   border-radius: 5px;
   cursor: pointer;
 }
-.projects-help-btn {
-  padding: 6px 9px;
-  margin-left: -6px;
-}
-.projects-import-btn:hover,
-.projects-help-btn:hover {
+.projects-import-btn:hover {
   border-color: var(--accent, #6c3fd4);
 }
 .fusion-help-install {

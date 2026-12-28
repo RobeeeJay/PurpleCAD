@@ -10,6 +10,7 @@ import {
   saveSnapSettings,
   dirtyAllEntries,
   markWelcomeSeen,
+  setFusionHelpWanted,
   skipUpdateVersion,
   SNAP_DEFAULTS,
 } from "./internals.js";
@@ -123,10 +124,12 @@ export const createUiViewSettingsSlice = (set) => ({
       return { wheelDevice };
     }),
   // Restore every configurable setting to its default (the snap/precision group
-  // plus the session-only theme + orientation widget).
+  // plus the session-only theme + orientation widget), and show the Fusion
+  // add-in's install steps again: nothing else brings them back once hidden.
   resetSettings: () =>
     set(() => {
       saveSnapSettings(SNAP_DEFAULTS);
+      setFusionHelpWanted(true);
       return {
         ...SNAP_DEFAULTS,
         theme: getSystemTheme(),
