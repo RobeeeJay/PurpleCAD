@@ -513,6 +513,7 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   body sound), `occ_face_end.cc` (a bevel exactly as
   wide as a face), `occ_block_bevel.cc` (a bevel that runs into something),
   `occ_bevel_past.cc` (a bevel with a hollow in its way),
+  `occ_bevel_along.cc` (a round past a notch, hole or post),
   `occ_bevel_through.cc` (one that takes a whole face beside its edge),
   `occ_corner_chamfer.cc` (a chamfer as wide as a rounded corner's radius), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
@@ -1300,12 +1301,24 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   Imported before and after, 80 Fusion designs with fillets: a curtain rail
   came out right to nine digits (0.003% light before), and two got worse,
   neither for a wrong round. A keyboard case's wall has notches shallower than
-  its round; the round used to stop at the notch floors, leaving a ledge, and
-  those edges now stay sharp, which puts two bodies about 1% over. Fusion's
-  round runs the wall's whole length, across the notches, and nothing here
-  builds that yet when `BevelPastHollows` can't close them. And an enclosure's
+  its round, which left it with sharp edges until `FilletAlong` (next). And an
+  enclosure's
   corner piece, its side about 15 um shorter than the round, takes the right round
   now, on which a later Offset Faces is refused.
+- **A round past a notch, a hole, a pocket or a post runs the whole line as if
+  none of them were there**, in Fusion: the full quarter strip, less what is
+  already missing, with a post left standing. It crosses a notch to the edge
+  beyond, picked or not, for as long as the ball still touches one of the two
+  faces; carries on under a notch that runs out to the wall's end; and runs
+  out over an end that slopes away. `FilletAlong` (occ_bevel_along.cc) builds
+  it for straight edges between square flat faces, and runs BEFORE MakeFillet,
+  because MakeFillet takes some of these and is wrong without a word (2% of
+  the round short beside a hole, 18% beside a pocket). Look for the notch
+  before the sloping end: a notch's own side can slope, and read as the wall's
+  end it stopped the round there. 113 of the 148 measured cases match now, and
+  the keyboard case went from 9 bodies right and 2 wrong to all 12. Plain
+  notches prove nothing in a test, since `BevelPastHollows` already built
+  those: use one that stops under the round (`filletAlong.test.js`).
 - **A fillet that fails can damage the body it was given.** On that wall, a
   refused fillet left three vertices of its INPUT with a tolerance of 27 (270
   mm). Take a body's BREP before an op, not after, when capturing it for a

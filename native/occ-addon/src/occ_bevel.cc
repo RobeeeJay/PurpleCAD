@@ -553,6 +553,12 @@ Val FilletShape(Js& js) {
     }});
   };
 
+  // Before MakeFillet, which gets some of these wrong and says nothing.
+  if (const int made = alone({[&](const TopoDS_Shape& s,
+                                  const std::vector<SelectedEdge>& es) {
+        return FilletAlong(s, es, radius);
+      }}))
+    return js.makeNumber(made);
   try {
     const TopoDS_Shape result = built(pickedEdges);
     if (result.IsNull()) return js.makeNumber(0);
