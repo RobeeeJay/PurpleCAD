@@ -70,8 +70,8 @@ Fusion's own files can't be read, so a small add-in that runs inside Fusion
 writes out what it can see. The first time, the dialog shows how to install it,
 and its **Put the add-in in my Documents folder** button copies the add-in to
 `Documents/PurpleCAD/PurpleCADProbe` and opens that folder; tick **Don't show
-this again** to go straight to choosing the file next time (the **?** beside the
-button shows the steps again). The design opens as a new project, and an alert
+this again** to go straight to choosing the file next time (**Reset all
+settings**, in the Settings dialog, brings the steps back). The design opens as a new project, and an alert
 lists everything that wasn't carried over. What comes across, and what doesn't
 yet, is in the importer's notes beside its code
 (`src/three/fusionImport/README.md`).

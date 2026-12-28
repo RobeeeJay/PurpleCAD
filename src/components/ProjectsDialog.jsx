@@ -267,14 +267,6 @@ const ProjectsDialog = () => {
               Import Fusion design
             </button>
             <button
-              className="projects-help-btn"
-              onClick={() => setHelpOpen(true)}
-              data-tooltip="How to install the Fusion add-in"
-              aria-label="How to install the Fusion add-in"
-            >
-              ?
-            </button>
-            <button
               className="projects-import-btn"
               onClick={() => pickFile(solidInputRef)}
               data-tooltip="Open a STEP or STL file as a new project"

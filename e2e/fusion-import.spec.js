@@ -204,8 +204,8 @@ test.describe.serial("Fusion import", () => {
     // The fixture predates the recorded name, so the file name is used.
     expect(after.name).toBe("Block");
 
-    // Turned off, the next import goes straight to the picker; "?" still
-    // shows the instructions, and turning the box off there brings them back.
+    // Turned off, the next import goes straight to the picker, until the
+    // settings are reset.
     await page
       .locator(tip("Projects — manage and switch between projects"))
       .click();
@@ -213,14 +213,10 @@ test.describe.serial("Fusion import", () => {
     await page.getByRole("button", { name: "Import Fusion design" }).click();
     await second;
     await expect(help).toHaveCount(0);
-    await page
-      .getByRole("button", { name: "How to install the Fusion add-in" })
-      .click();
-    await expect(help.getByLabel("Don't show this again")).toBeChecked();
-    await help.getByLabel("Don't show this again").uncheck();
-    await help.getByRole("button", { name: "Cancel" }).click();
+    await page.evaluate(() => window.__store.getState().resetSettings());
     await page.getByRole("button", { name: "Import Fusion design" }).click();
     await expect(help).toBeVisible();
+    await expect(help.getByLabel("Don't show this again")).not.toBeChecked();
     await help.getByRole("button", { name: "Cancel" }).click();
     await page.locator(".projects-close").click();
   });

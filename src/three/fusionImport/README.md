@@ -8,7 +8,7 @@ So far it builds every step of four real designs: the box set stand, the medal (
 
 ## Step One - Dump the Design from Fusion
 
-The script is in `tools/fusion-probe/PurpleCADProbe/`. Fusion wants a script in a folder of the same name, which is why it's a folder with one `.py` and one `.manifest` in it. The app ships a copy, and the first time you choose **Import Fusion design** in the **Projects** dialog it shows these steps with a **Put the add-in in my Documents folder** button. That copies the folder to `Documents/PurpleCAD/PurpleCADProbe` and opens it, because on macOS Fusion's folder picker can't open the app bundle to reach the copy inside it. Run it again after updating PurpleCAD and the copy is replaced with the new one. **Don't show this again** skips the steps from then on, and the **?** beside the button shows them anyway.
+The script is in `tools/fusion-probe/PurpleCADProbe/`. Fusion wants a script in a folder of the same name, which is why it's a folder with one `.py` and one `.manifest` in it. The app ships a copy, and the first time you choose **Import Fusion design** in the **Projects** dialog it shows these steps with a **Put the add-in in my Documents folder** button. That copies the folder to `Documents/PurpleCAD/PurpleCADProbe` and opens it, because on macOS Fusion's folder picker can't open the app bundle to reach the copy inside it. Run it again after updating PurpleCAD and the copy is replaced with the new one. **Don't show this again** skips the steps from then on, and **Reset all settings** in the Settings dialog brings them back.
 
 1. In Fusion, open **Utilities > Scripts and Add-Ins**.
 2. Click **+** and pick the `PurpleCADProbe` folder.
