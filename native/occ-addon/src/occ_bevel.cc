@@ -532,6 +532,11 @@ Val FilletShape(Js& js) {
   auto past = [&] {
     if (picked.size() > kMostRebuilt) return alone({ways[1], ways[3]});
     if (const int made = alone({ways[0], ways[1], ways[2]})) return made;
+    if (const int made = alone({[&](const TopoDS_Shape& s,
+                                    const std::vector<SelectedEdge>& es) {
+          return FilletOnLedge(s, es, radius);
+        }}))
+      return made;
     if (const int made = inTurn()) return made;
     if (const int made = toFaceEnd()) return made;
     if (const int made = apart()) return made;

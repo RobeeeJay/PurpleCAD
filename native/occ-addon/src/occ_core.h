@@ -400,6 +400,11 @@ TopoDS_Shape BevelApart(const TopoDS_Shape& body,
 TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
                          const std::vector<SelectedEdge>& picked, double r);
 
+// A round in the corner over a flat ledge narrower than it, of any outline
+// (occ_bevel_ledge.cc); null when the picks aren't all such corners.
+TopoDS_Shape FilletOnLedge(const TopoDS_Shape& body,
+                           const std::vector<SelectedEdge>& picked, double r);
+
 // A round wider than a face beside its edge is tall, run over that face and
 // cut off where it meets the face beyond (occ_overflow.cc); null if not so, or
 // if that differs from the round Fusion makes by more than a micron.

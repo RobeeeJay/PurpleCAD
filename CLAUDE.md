@@ -514,6 +514,7 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   wide as a face), `occ_block_bevel.cc` (a bevel that runs into something),
   `occ_bevel_past.cc` (a bevel with a hollow in its way),
   `occ_bevel_along.cc` (a round past a notch, hole or post),
+  `occ_bevel_ledge.cc` (a round over a ledge narrower than it, of any outline),
   `occ_bevel_through.cc` (one that takes a whole face beside its edge),
   `occ_corner_chamfer.cc` (a chamfer as wide as a rounded corner's radius), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
@@ -1326,6 +1327,20 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   where MakeFillet had been going all the way round, 0.7% off Fusion. Counting
   matches with Fusion didn't show it, since the case was a miss before and
   after; compare each case with the build before as well.
+- **The far edge a wide round rests on needn't be straight, and then the round
+  hangs lower where the ledge narrows.** A cabinet key's shaft stands on six
+  lobes, each leaving a crescent 1.3 mm wide under a 3 mm round; OCC refused
+  them, and `BevelThroughFace` only knows ledges of one width. `FilletOnLedge`
+  (occ_bevel_ledge.cc) rolls the ball along the wall (flat or a cylinder),
+  lofts what is left behind it and finishes each end with the ball itself.
+  Fusion's surface keeps to that ball within 5 um but for 0.06 mm at the
+  crescents' tips: 26.70 mm3 against 26.60 for the six. It refuses a ledge wide
+  enough to hold the ball anywhere, one with a hole or with a side that isn't
+  square to it, and a wall that stops short of the round. Two traps: a plain
+  `BRepAlgoAPI_Cut` of the piece by the body handed the piece back uncut for
+  five of the six, which made a right union look 12% short (`BalancedBoolean`
+  measures it now); and the ledge's ends need the last ball, not the last
+  section, or the crescent's tips stay sharp (`filletOnLedge.test.js`).
 - **A fillet that fails can damage the body it was given.** On that wall, a
   refused fillet left three vertices of its INPUT with a tolerance of 27 (270
   mm). Take a body's BREP before an op, not after, when capturing it for a
