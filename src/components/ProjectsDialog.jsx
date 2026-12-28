@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "../store";
 import "../styles/ProjectsDialog.css";
@@ -46,6 +46,17 @@ const ProjectsDialog = () => {
   const [query, setQuery] = useState(null);
   const fusionInputRef = useRef(null);
   const solidInputRef = useRef(null);
+  const dialogRef = useRef(null);
+  const [heldHeight, setHeldHeight] = useState(null);
+
+  // Held from the moment the search opens, while every project still shows, or
+  // the window would shrink and jump with each letter typed.
+  const searching = query !== null;
+  useLayoutEffect(() => {
+    setHeldHeight(
+      searching ? getComputedStyle(dialogRef.current).height : null,
+    );
+  }, [searching]);
 
   if (!open) return null;
 
@@ -223,7 +234,9 @@ const ProjectsDialog = () => {
   return createPortal(
     <div className="projects-backdrop" onPointerDown={close}>
       <div
+        ref={dialogRef}
         className="projects-dialog"
+        style={{ height: heldHeight ?? undefined }}
         onPointerDown={(e) => e.stopPropagation()}
       >
         <div className="projects-header">
