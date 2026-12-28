@@ -1315,11 +1315,17 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   because MakeFillet takes some of these and is wrong without a word (2% of
   the round short beside a hole, 18% beside a pocket). Look for the notch
   before the sloping end: a notch's own side can slope, and read as the wall's
-  end it stopped the round there. 118 of the 148 measured cases agree now (three
+  end it stopped the round there. 117 of the 148 measured cases agree now (three
   of them refused by both), and
   the keyboard case went from 9 bodies right and 2 wrong to all 12. Plain
   notches prove nothing in a test, since `BevelPastHollows` already built
   those: use one that stops under the round (`filletAlong.test.js`).
+  **It must refuse an edge that carries on smoothly** (`RunsOn`): the rounded
+  corner beyond curves away inside the round, read as something in its way, and
+  the first version rounded the picked side of a rim and left the rest sharp,
+  where MakeFillet had been going all the way round, 0.7% off Fusion. Counting
+  matches with Fusion didn't show it, since the case was a miss before and
+  after; compare each case with the build before as well.
 - **A fillet that fails can damage the body it was given.** On that wall, a
   refused fillet left three vertices of its INPUT with a tolerance of 27 (270
   mm). Take a body's BREP before an op, not after, when capturing it for a

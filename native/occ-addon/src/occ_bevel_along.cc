@@ -205,6 +205,30 @@ bool InTheWay(const TopoDS_Shape& body, const std::vector<Corner>& picked,
   return false;
 }
 
+// Whether another edge carries smoothly on from either end of the run.  The
+// round goes on round it, which is MakeFillet's to build.
+bool RunsOn(const Run& run,
+            const TopTools_IndexedDataMapOfShapeListOfShape& edges) {
+  for (int i = 1; i <= edges.Extent(); i++) {
+    const TopoDS_Edge e = TopoDS::Edge(edges.FindKey(i));
+    if (BRep_Tool::Degenerated(e) ||
+        std::any_of(run.edges.begin(), run.edges.end(),
+                    [&](const TopoDS_Edge& o) { return o.IsSame(e); }))
+      continue;
+    const BRepAdaptor_Curve c(e);
+    for (const double u : {c.FirstParameter(), c.LastParameter()}) {
+      gp_Pnt p;
+      gp_Vec d;
+      c.D1(u, p, d);
+      for (const double t : {run.from, run.to})
+        if (p.Distance(run.at.Translated(gp_Vec(run.along) * t)) < 1e-6 &&
+            d.Magnitude() > 1e-9 && d.IsParallel(gp_Vec(run.along), 0.01))
+          return true;
+    }
+  }
+  return false;
+}
+
 // Whether the body ends at `t`, where the round stops: nothing of it beyond,
 // over the round's section.  Past a step rising there the round's end isn't
 // this builder's to shape.
@@ -339,6 +363,7 @@ TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
         run.from = std::min(run.from, line[i].from);
         run.to = std::max(run.to, line[i].to);
       }
+    if (RunsOn(run, edges)) return {};
     // On under a notch that runs out to the end of the wall, then over the
     // wall's end where that slopes.  The notch comes first: its own side can
     // slope too.

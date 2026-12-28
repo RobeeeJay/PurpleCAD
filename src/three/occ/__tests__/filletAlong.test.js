@@ -151,6 +151,31 @@ describe("where the round comes to an end", () => {
     matchesStrip(block, 0.5, [edge(0, L)], "plain edge");
   });
 
+  it("leaves an edge that carries on round a corner to go all the way round", () => {
+    // The corners curve away inside the round, which reads as something in its
+    // way.  Built along the picked edge alone, the round stopped at both ends
+    // of it and left the rest of the rim sharp, a third of what it should be.
+    const upright = (x, y) => ({ ax: x, ay: y, az: -2, bx: x, by: y, bz: 0 });
+    const body = () =>
+      round(
+        block(),
+        0.2,
+        upright(0, 0),
+        upright(L, 0),
+        upright(L, 2),
+        upright(0, 2),
+      );
+    const r = 0.3;
+    const rim = 2 * (L + 2) - 8 * 0.2;
+    const straights = r * r * (1 - Math.PI / 4) * rim;
+    const took = volume(body()) - volume(round(body(), r, edge(0.2, L - 0.2)));
+    expect(
+      took,
+      `took ${took}, the four sides alone ${straights}`,
+    ).toBeGreaterThan(straights);
+    expect(took).toBeLessThan(straights * 1.2);
+  });
+
   it("mitres two rounds that meet at a corner past a hole", () => {
     const make = () => cut(block(), hole());
     const side = { ax: 0, ay: 0, az: 0, bx: 0, by: 2, bz: 0 };
