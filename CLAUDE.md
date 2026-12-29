@@ -1446,6 +1446,16 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   (`FaceUnderPick`, occ_select.cc: within 1 um, the pick's normal to a
   degree, else the whole selection is refused), as it already did push/pull's.
   A new caller with picks that lie ON their faces should mark them too.
+- **The mesher can leave a hole in a face and say nothing**, status flags
+  included. Where a face is narrower than its outline's chords are accurate,
+  its two sides cross as drawn. It comes and goes with the deviation asked for,
+  and isn't cured by a finer one in general: one strip had gaps at 0.1, 0.07,
+  0.05 and 0.03 mm and none at 0.3 or 0.2. `MeshWithoutGaps` (occ_kernel.cc)
+  finds faces whose triangles don't reach all of their outline and meshes those
+  first with chords 8, 32, then 128 times finer. The bevel check reads the same
+  mesh, so an octopus stand's sound 0.49 mm round was refused as open for as
+  long as the drawing had holes. The oversize cog bevels stay open at every
+  step and stay refused.
 - **A chamfer step's flag has to reach the addon on every path that builds
   it.** `fusionAngle` (Fusion's distance-and-angle rule: the angle where it
   fits, d and d tan(a) where it doesn't, `fusionImport/README.md`) is read in
