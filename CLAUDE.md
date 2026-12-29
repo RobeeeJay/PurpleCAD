@@ -522,6 +522,8 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   `occ_bevel_along.cc` (a round past a notch, hole or post),
   `occ_bevel_ledge.cc` (a round over a ledge narrower than it, of any outline),
   `occ_bevel_sets.cc` (one fillet of several radii),
+  `occ_bevel_strip.cc` and `occ_bevel_thin.cc` (rounds either side of a face
+  too narrow for both),
   `occ_bevel_through.cc` (one that takes a whole face beside its edge),
   `occ_corner_chamfer.cc` (a chamfer as wide as a rounded corner's radius), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
@@ -1105,7 +1107,9 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   and passed every check.
 - **One Fusion fillet can bevel several bodies, and their bounds can
   overlap** (`bevelSets.js#bevelParts`): a pick inside several goes to the
-  body whose surface it touches.  Given to the first body instead, a keyboard
+  body whose surface it touches.  A pick inside none goes to the first body on its
+  own: it used to send all the others there with it, and a chess piece stayed
+  sharp without a word.  Given to the first body instead, a keyboard
   case's left half stayed sharp and nothing said so, because the volume check
   after each step skips a body that still carries names Fusion didn't measure
   there; `check.js` now learns when those lumps have been joined in.
@@ -1222,13 +1226,12 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   two rounds of half a wall's thickness exactly; then, as the last resort,
   each on the body as it was, and what each takes cut from it (`BevelApart`,
   occ_block_bevel.cc), where the first bevel changes an edge the next needs.
-  - Two ROUNDS nearer than two radii on one face are refused (`RunTogether`).
-    A Pi case rounds both edges of a 2 mm tab by 1.03 mm: Fusion's STEP has
-    ONE lopsided cylinder there and a tab 0.3 mm shorter. Two rounds come out
-    valid, and 0.06% of the body off, under the import's 0.1% check. No
-    volume check can find it either (the overlap is 0.0001 mm3): it is the
-    distance between the edges that says it. Two CHAMFERS that near are
-    right: a union of cuts, as Fusion makes them.
+  - Two ROUNDS nearer than two radii on one face are refused HERE
+    (`RunTogether`); occ_bevel_strip.cc makes them, below.  **This note used to
+    say a Pi case's two overlapping rounds are one lopsided one in Fusion, and
+    took that for the rule.**  It is what a wall with one side shorter than the
+    radius gets, no other.  Two CHAMFERS that near are right as they are: a
+    union of cuts, as Fusion makes them.
   - A cut can say it is done with a corner held by a 0.11 mm vertex tolerance
     (an air filter's); anything looser than 10 um, or than twice what the
     body came with, is refused.
@@ -1254,6 +1257,36 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
     that happened to suit it. Neither its loose vertex tolerances (5 um) nor
     its cylinders starting on their seam is the cause: both were taken away,
     and it was still refused. Re-import before counting a step as fixed.
+- **Two rounds either side of a face too narrow for both: Fusion's shape
+  depends on what lies beyond it** (`occ_bevel_strip.cc`; read off the surfaces
+  of Fusion's STEP files, volumes matching to 1e-9 cm3). OCC refuses all of
+  them, or gets one 0.02% wrong without a word.
+  - The faces beyond lean together (the two turns add up to under 180 degrees):
+    the narrow face goes, and ONE round joins the two (`FilletOverStrip`).
+  - They are parallel and exactly two radii apart: two rounds that touch, each
+    side made on its own and combined (`FilletBySides`).
+  - Parallel and nearer: one after the other, the second ball resting on the
+    edge the first left, in either order (`FilletThinWall`, occ_bevel_thin.cc). Where one side is
+    shorter than the radius it is one round instead, touching the tall side and
+    resting on the far edge of the short one. On a free-standing test wall
+    Fusion throws away 95% of the wall; that is taken for a fault of its own,
+    since three real parts have the sensible shape.
+  - An outside and an inside edge, a step's riser: the outside round first, on
+    the riser itself, and the inside one rests on that. The other order builds
+    too, 0.7% of the round off. Refused where the two also meet at a corner.
+  - An inside corner at a wall's foot is rounded before the rims, which then run
+    along it (`WithFeet`). The first version left a dimple of 4e-4 r^3 beside
+    the block, which passed every check but a worked-out volume.
+  - Rounding an inside corner can make a rim smooth with an edge nobody picked,
+    and MakeFillet runs on along it. A button's flare had four more edges
+    rounded that way, a sound solid, and Fusion's next radius set then added
+    material. Refused now: a chain counts as smooth on the body as it was.
+  - The order must not decide the shape. Rounding one edge after another as OCC
+    would take them left one of a glasses case's four corners sharp, valid and
+    0.001% off, so `RoundRuns` tries both orders and refuses if they differ.
+  - A trial MakeFillet that faults takes the whole op with it unless the trial
+    has its own `OCC_CATCH_SIGNALS` (`RoundPlain`): the jump goes to the nearest
+    handler, and the op table's is the last.
 - **A hole, slot or pocket within reach of an edge stops MakeFillet, and
   Fusion's round runs on past it.** `BevelPastHollows` (occ_bevel_past.cc, the
   last way tried) closes the hollow up (`BRepAlgoAPI_Defeaturing`), bevels the

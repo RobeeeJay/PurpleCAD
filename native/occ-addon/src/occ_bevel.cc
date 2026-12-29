@@ -553,10 +553,21 @@ static int FilletOne(const ShapeRecord& rec, const EdgeFaceSpec& spec,
   // The ways past a refusal, for all the picks together.
   auto past = [&] {
     if (picked.size() > kMostRebuilt) return alone({ways[1], ways[3]});
+    if (const int made = alone({[&](const TopoDS_Shape& s,
+                                    const std::vector<SelectedEdge>& es) {
+          const TopoDS_Shape over = FilletOverStrip(s, es, radius, ways);
+          return over.IsNull() ? FilletThinWall(s, es, radius, ways) : over;
+        }}))
+      return made;
     if (const int made = alone({ways[0], ways[1], ways[2]})) return made;
     if (const int made = alone({[&](const TopoDS_Shape& s,
                                     const std::vector<SelectedEdge>& es) {
           return FilletOnLedge(s, es, radius);
+        }}))
+      return made;
+    if (const int made = alone({[&](const TopoDS_Shape& s,
+                                    const std::vector<SelectedEdge>& es) {
+          return FilletBySides(s, es, radius);
         }}))
       return made;
     if (const int made = inTurn()) return made;

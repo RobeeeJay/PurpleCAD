@@ -524,8 +524,8 @@ TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
       if (!nub.IsNull()) (ends[i].second ? removed : added).Append(nub);
     }
 
-  // Two rounds that run into each other on one face aren't two rounds: Fusion
-  // makes one of a thin wall's two edges, and wrecks the wall.
+  // Two rounds that run into each other on one face can't both be made on the
+  // body as it is: one rests on what the other left (FilletThinWall).
   if (round)
     for (size_t i = 1; i < picked.size(); i++)
       for (size_t j = 0; j < i; j++) {

@@ -110,6 +110,8 @@ double AngleAt(const TopoDS_Edge& a, const TopoDS_Edge& b,
   return away[0].Angle(away[1]);
 }
 
+}  // namespace
+
 // The picks and every edge that runs smoothly on from one round a flat face.
 // MakeChamfer takes those along by itself, and one pick on a rounded plate's
 // rim is all of the rim.
@@ -144,6 +146,8 @@ std::vector<SelectedEdge> WithSmoothNeighbours(
   }
   return picked;
 }
+
+namespace {
 
 enum class Wall { kOther, kShort, kPlain };
 

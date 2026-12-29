@@ -393,16 +393,30 @@ describe("a bevel with one face beside it just as wide", () => {
     near(volume(wall) - volume(out), 2 * ((d * 0.3) / 2) * length, "removed");
   });
 
-  // Rounds that overlap aren't two rounds: Fusion makes one lopsided one, and
-  // the same solid can't be told from its volume.
-  it("refuses to round both edges of a wall thinner than two radii", () => {
+  // This used to expect a refusal: a Pi case's two overlapping rounds are one
+  // lopsided one in Fusion.  That is because one side of its tab is shorter than
+  // the radius; on a wall as tall as this one Fusion makes the rounds in turn,
+  // the second ball resting on the edge the first left (filletThinWall.test.js).
+  it("rounds both edges of a wall thinner than two radii, one after the other", () => {
     const wall = occ.makeBox(0, 0, 0, length, 1, 2);
     const both = [
       { ax: 0, ay: 0, az: 2, bx: length, by: 0, bz: 2 },
       { ax: 0, ay: 1, az: 2, bx: length, by: 1, bz: 2 },
     ];
-    expect(() => occ.filletShape(wall, pick(both), 0.515)).toThrow(
-      /Fillet failed/,
+    const r = 0.515;
+    const left = 1 - r;
+    const depth = Math.sqrt(r * r - (r - left) ** 2);
+    // Under the arc of the second round, from the wall's side to that edge.
+    const s = r - left;
+    const arc =
+      (r * r * (Math.PI / 2 - Math.asin(s / r)) -
+        s * Math.sqrt(r * r - s * s)) /
+      2;
+    const out = occ.filletShape(wall, pick(both), r);
+    near(
+      volume(wall) - volume(out),
+      (r * r * (1 - Math.PI / 4) + left * depth - arc) * length,
+      "removed",
     );
   });
 });
