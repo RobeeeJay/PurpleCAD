@@ -519,6 +519,7 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   body sound), `occ_face_end.cc` (a bevel exactly as
   wide as a face), `occ_block_bevel.cc` (a bevel that runs into something),
   `occ_bevel_past.cc` (a bevel with a hollow in its way),
+  `occ_bevel_rounds.cc` (a round that ends where earlier ones meet),
   `occ_bevel_along.cc` (a round past a notch, hole or post),
   `occ_bevel_ledge.cc` (a round over a ledge narrower than it, of any outline),
   `occ_bevel_sets.cc` (one fillet of several radii),
@@ -1388,6 +1389,23 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   enclosure's
   corner piece, its side about 15 um shorter than the round, takes the right round
   now, on which a later Offset Faces is refused.
+- **A round that ends where earlier ones meet is all of them made at once, the
+  widest first** (`FilletWithRounds`, occ_bevel_rounds.cc). MakeFillet refuses
+  such a corner at any radius: round two edges of a box, then the third as wide.
+  The earlier rounds are taken off near the picks (`BRepAlgoAPI_Defeaturing`),
+  every edge there rounded again, and the difference that makes done to the
+  body. It goes BEFORE MakeFillet, which does build the corner where a wall
+  curves, of patches up to 3.5% of the radius off; over 66 Fusion designs, the 35
+  fillets both could make came out the same to 1e-13. Fusion's picks carry on
+  along the crease between two such rounds and across one as wide as the pick.
+  Neither edge is there once the rounds are off, so those picks are left out.
+  Traps: take the difference on a copy, since the two bodies share every face no
+  round touched and OCC put a fifth of one corner in neither; and measure how
+  near an edge is to a solid's SHELL, because asked about the solid
+  `BRepExtrema_DistShapeShape` first looks whether the edge is inside it, and
+  read 0 for one 0.6 away. Refused where the ball meets an inside round smaller
+  than itself: Fusion makes a patch there whose shape isn't known
+  (`filletEarlierRounds.test.js`).
 - **A round past a notch, a hole, a pocket or a post runs the whole line as if
   none of them were there**, in Fusion: the full quarter strip, less what is
   already missing, with a post left standing. It crosses a notch to the edge

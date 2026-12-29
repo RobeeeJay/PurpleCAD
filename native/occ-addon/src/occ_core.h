@@ -444,6 +444,12 @@ TopoDS_Shape FilletThinWall(const TopoDS_Shape& body,
                             const std::vector<SelectedEdge>& picked, double r,
                             const std::vector<BevelWay>& ways);
 
+// Rounds that end where earlier ones meet, made together with those
+// (occ_bevel_rounds.cc); null when there are none there.
+TopoDS_Shape FilletWithRounds(const TopoDS_Shape& body,
+                              const std::vector<SelectedEdge>& picked,
+                              double r);
+
 // A round in the corner over a flat ledge narrower than it, of any outline
 // (occ_bevel_ledge.cc); null when the picks aren't all such corners.
 TopoDS_Shape FilletOnLedge(const TopoDS_Shape& body,

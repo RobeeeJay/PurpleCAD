@@ -405,6 +405,10 @@ static int FilletPicked(const TopoDS_Shape& shape,
                           });
     } catch (const std::exception&) { /* the usual ways */ }
     if (!s.IsNull()) return StoreShape(s);
+    // Before it here too: where a wall curves it does build such a corner, of
+    // three patches up to 3.5% of the radius off.
+    s = FilletWithRounds(shape, picked, radius);
+    if (!s.IsNull()) return StoreShape(s);
   }
 
   std::vector<TopoDS_Edge> pickedEdges;
@@ -545,6 +549,9 @@ static int FilletPicked(const TopoDS_Shape& shape,
         for (const auto& se : es) edges.push_back(se.edge);
         const TopoDS_Shape over = FilletOverflow(s, edges, radius);
         return over.IsNull() ? over : RequireValidBevel(over, "fillet", s, true);
+      },
+      [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
+        return FilletWithRounds(s, es, radius);
       }};
   auto alone = [&](std::vector<BevelWay> way) {
     const TopoDS_Shape s = FirstBevel(way, shape, picked);
@@ -552,7 +559,7 @@ static int FilletPicked(const TopoDS_Shape& shape,
   };
   auto inTurn = [&] {
     const TopoDS_Shape s =
-        BevelInTurn(shape, picked, radius, {ways[0], ways[1], ways[3]});
+        BevelInTurn(shape, picked, radius, {ways[0], ways[4], ways[1], ways[3]});
     return s.IsNull() ? 0 : StoreShape(s);
   };
   auto apart = [&] {
