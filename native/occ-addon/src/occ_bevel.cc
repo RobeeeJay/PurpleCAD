@@ -609,6 +609,29 @@ static int FilletOne(const ShapeRecord& rec, const EdgeFaceSpec& spec,
         return FilletAlong(s, es, radius);
       }}))
     return made;
+  // The same along a rim that curves, where MakeFillet's round went wrong
+  // beside a hole or a post.  No further out than the round goes: on a thin
+  // body that is its other side.
+  {
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    const auto rim = WithSmoothNeighbours(picked, edgeFaces);
+    const bool curves = std::any_of(
+        rim.begin(), rim.end(), [](const SelectedEdge& se) {
+          return !BRep_Tool::Degenerated(se.edge) &&
+                 BRepAdaptor_Curve(se.edge).GetType() != GeomAbs_Line;
+        });
+    if (curves && rim.size() <= kMostRebuilt &&
+        InTheWayOf(shape, rim, radius) && TouchesBoth(shape, rim, radius)) {
+      const TopoDS_Shape s = FirstBevel(
+          {[&](const TopoDS_Shape& on, const std::vector<SelectedEdge>& es) {
+             return BevelPastHollows(on, es, radius, "fillet", ways, 1);
+           },
+           ways[2]},
+          shape, rim);
+      if (!s.IsNull()) return StoreShape(s);
+    }
+  }
   try {
     const TopoDS_Shape result = built(pickedEdges);
     if (result.IsNull()) return 0;

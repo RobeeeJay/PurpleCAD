@@ -1301,6 +1301,28 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   - A limit of half the body's faces, meant to keep refusals quick, threw out
     both magnet doors, whose pocket has more faces than the door around it.
     It's a limit on the count (60) now.
+- **Along a rim that curves, MakeFillet doesn't refuse a hole in its way: it
+  hands back a sound solid with the round short, by anything up to half.** A
+  0.3 round on a disc, 0.05 from a hole, took 58% of what it should and said
+  nothing; a post on the face went wrong the same way, 15% too big. `FilletAlong` leaves such rims alone (`RunsOn`), so `FilletOne`
+  now asks first whether anything comes nearer the whole smooth run than the
+  radius (`InTheWayOf`), and if so builds it past the hollow, or on a clean
+  block (`BevelOnBlock`, the one that leaves posts standing), before MakeFillet
+  is tried. In that order: the block only takes what lies under the face, so a
+  pocket shallower than the round kept a lip under its floor. And the hollow is
+  looked for no further out than the radius, not 1.5 of it: on a thin body that
+  is the underside, which then counted as part of the hollow and couldn't be
+  closed. Fusion does the same on curves, going by one part: the round beside
+  a light box's four holes, on a spline rim, lies 0.0007 mm from its STEP's,
+  the same as away from them. Posts on a curved rim weren't measured there;
+  they follow the straight rule. Chamfers still have a milder form of this
+  (`filletPastHollows.test.js`).
+  **A step all the way round is not a post.** It leaves a face too narrow for
+  the round, which rests on that face's far edge (`BevelThroughFace`). Built as
+  if the step weren't there it took 52% too much, and the first check of it
+  passed, because the expected volume was worked out by the same wrong rule.
+  `TouchesBoth` leaves a rim alone unless the ball touches both faces along most
+  of it, as `FilletAlong` does.
 - **MakeFillet's own settings don't cure a refusal.** 66 refused fillets
   captured from Fusion imports, replayed with each surface type (rational,
   quasi-angular, polynomial), tighter and looser tolerances, finer and coarser
