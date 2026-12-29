@@ -193,6 +193,12 @@ test:e2e:podman` runs whatever `purple-cad-e2e` currently is -- it does NOT
   scripts, and terminal commands must use `docker compose up -d --build` (never
   bare `up -d`) so code changes are actually rebuilt into the image. Verify a UI
   change is visible in the running container before calling it done.
+- **Keep a long-lived worktree out of `/tmp`, or commit every day.** macOS
+  deletes files there that nothing has read for about three days: one midnight
+  it took a worktree's `.git` file and 981 tracked files, and left the ones in
+  use. The commits were safe in the main repository. To mend it, write
+  `gitdir: <repo>/.git/worktrees/<name>` back into `.git` and check out only
+  the files `git ls-files -d` lists, so changed ones are kept.
 
 ## Stale IDE diagnostics
 
