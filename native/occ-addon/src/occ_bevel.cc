@@ -383,7 +383,7 @@ static int FilletOne(const ShapeRecord& rec, const EdgeFaceSpec& spec,
   // the split's reshape record).  Matched afresh on a copy, they could miss:
   // split, an arc no longer passes through both of its stored points, and the
   // retry filleted the rest without it (RequireAllPicked).
-  const auto picked = SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges);
+  auto picked = SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges);
   if (picked.empty()) return 0;
   std::vector<TopoDS_Edge> pickedEdges;
   for (const auto& se : picked) pickedEdges.push_back(se.edge);
@@ -553,6 +553,18 @@ static int FilletOne(const ShapeRecord& rec, const EdgeFaceSpec& spec,
   // The ways past a refusal, for all the picks together.
   auto past = [&] {
     if (picked.size() > kMostRebuilt) return alone({ways[1], ways[3]});
+    // MakeFillet takes the whole smooth run of each pick by itself; these ways
+    // round only what they are given, and one piece of a spline's run stops
+    // where its neighbours carry on.
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    auto whole = WithSmoothNeighbours(picked, edgeFaces);
+    if (whole.size() > picked.size() && whole.size() <= kMostRebuilt) {
+      picked = std::move(whole);
+      pickedEdges.clear();
+      for (const auto& se : picked) pickedEdges.push_back(se.edge);
+      firstLength = -1;
+    }
     if (const int made = alone({[&](const TopoDS_Shape& s,
                                     const std::vector<SelectedEdge>& es) {
           const TopoDS_Shape over = FilletOverStrip(s, es, radius, ways);

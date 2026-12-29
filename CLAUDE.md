@@ -1446,6 +1446,20 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   (`FaceUnderPick`, occ_select.cc: within 1 um, the pick's normal to a
   degree, else the whole selection is refused), as it already did push/pull's.
   A new caller with picks that lie ON their faces should mark them too.
+- **A Fusion pick can lie across several pieces of one edge**
+  (`PiecesOfOneRun`, occ_select.cc). A Fusion spline is one edge there and
+  dozens of beziers here, picked by its start and middle, so no edge held both
+  points. The picker then took every edge whose middle was within 0.05 of the
+  straight line between them: a few pieces of a UV light box's wavy rim, some
+  edges of the screw holes inside it, or, on a thin plate, the upright edges
+  below the pick, bevelled without a word. Now the pieces of the smooth run
+  both points lie on are taken, or for a straight pick what lies between its
+  ends. Name every piece: MakeChamfer and MakeFillet mostly carry on from one,
+  but the pieces we build don't, and a holder's chamfer lost two thirds that
+  way in the first version (caught by comparing captures, not by a test).
+  For the same reason a refused fillet's other ways are given the whole smooth
+  run (`WithSmoothNeighbours`), as MakeFillet takes it: a hole near a rounded
+  rim used to refuse every one of them.
 - **The mesher can leave a hole in a face and say nothing**, status flags
   included. Where a face is narrower than its outline's chords are accurate,
   its two sides cross as drawn. It comes and goes with the deviation asked for,
