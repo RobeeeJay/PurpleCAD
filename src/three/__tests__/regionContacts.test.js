@@ -227,6 +227,30 @@ describe("curves that end on or cross other curves", () => {
     expectRegion(shapes, archArea - lens);
   });
 
+  // Straight beziers, so the numbers are plain: one along the x axis, the
+  // other a line crossing it at 8 degrees and joined 1e-4 past the crossing,
+  // 1.4e-5 above the axis.  Counted as both, the crossing and the joint left
+  // an edge 1e-4 long in the regions either side.
+  it("a crossing just short of a bezier's end is one contact, at the end", () => {
+    const seg = (x0, y0, x1, y1) => ({
+      type: "bezier",
+      p0: { x: x0, y: y0 },
+      p1: { x: x0 + (x1 - x0) / 3, y: y0 + (y1 - y0) / 3 },
+      p2: { x: x0 + (2 * (x1 - x0)) / 3, y: y0 + (2 * (y1 - y0)) / 3 },
+      p3: { x: x1, y: y1 },
+    });
+    const slope = Math.tan((8 * Math.PI) / 180);
+    const axis = seg(-1, 0, 1, 0);
+    const crossing = (past) => seg(-1, -slope, past, past * slope);
+    const near = bezierBezierContacts(axis, crossing(1e-4), 1e-4);
+    expect(near.a.map((c) => c.x)).toEqual([1e-4]);
+    expect(near.b).toEqual([]);
+    // 0.01 past, the end is 1.4e-3 off the axis: a crossing and nothing else.
+    const far = bezierBezierContacts(axis, crossing(0.01), 1e-4);
+    expect(far.a.map((c) => +c.x.toFixed(9) + 0)).toEqual([0]);
+    expect(far.b.length).toBe(1);
+  });
+
   it("a line ending partway along a bezier divides the bezier", () => {
     // A post from the base up to the arch's top halves the arch.
     const shapes = [

@@ -2458,7 +2458,10 @@ sources are picked) that reuses the creation UI.
   each other (a spline drawn twice) divide only where one ends on the other:
   halving them took every piece's end for a crossing, each copy came out as
   288 pieces, and a Fusion bookmark went past the 2500-segment limit
-  (`searchLoops`) and lost every region. And a loop inside
+  (`searchLoops`) and lost every region. Two that cross at a slight angle just
+  short of where one of them ENDS on the other meet once, at that end
+  (`runTogether`): taken as two meetings, a lamp shade's blades each had an
+  edge 1.1 um long, which no fillet would run along. And a loop inside
   another is its HOLE only when strictly inside, or when it meets the outline
   at ONE place and shares no edge with it (a disc sitting on an arc leaves
   the rest one piece, pinched there, which is Fusion's profile): the parts

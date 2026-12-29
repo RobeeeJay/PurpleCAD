@@ -478,6 +478,16 @@ function alongEachOther(a, b, eps) {
   return on(a, b) >= 3 || on(b, a) >= 3;
 }
 
+// Whether `a` stays within `eps` of `b` between two of its parameters.  Two
+// curves crossing at a slight angle are that near for a good way either side,
+// and one ending there as well then met the other twice: a lamp shade's blades
+// cross at 8.6 degrees 1.1 um from where one of them is joined, and both had a
+// 1.1 um edge that no fillet would run along.
+const runTogether = (a, t0, t1, b, eps) =>
+  [0.25, 0.5, 0.75].every(
+    (f) => nearestOnBezier(b, bezierAt(a, t0 + f * (t1 - t0))).d <= eps,
+  );
+
 // Where two beziers divide each other: crossings, found by halving the
 // curves where their control boxes overlap until both pieces are flat, then
 // refined by Newton on the whole curves; and where one ends partway along the
@@ -532,6 +542,8 @@ export function bezierBezierContacts(a, b, eps) {
   // all.  Along each other they divide only where one ends on the other.
   if ((found.length > 2 || budget < 0) && alongEachOther(a, b, eps))
     found.length = 0;
+  const onA = endsOnBezier(a, [b.p0, b.p3], eps);
+  const onB = endsOnBezier(b, [a.p0, a.p3], eps);
   for (let [ta, tb] of found) {
     for (let k = 0; k < 8; k++) {
       const pa = bezierAt(a, ta),
@@ -545,12 +557,17 @@ export function bezierBezierContacts(a, b, eps) {
       ta = Math.min(1, Math.max(0, ta - (-db.y * fx + db.x * fy) / det));
       tb = Math.min(1, Math.max(0, tb - (-da.y * fx + da.x * fy) / det));
     }
+    if (
+      onA.some((e) => runTogether(a, ta, e.t, b, eps)) ||
+      onB.some((e) => runTogether(b, tb, e.t, a, eps))
+    )
+      continue;
     const p = bezierAt(a, ta);
     out.a.push({ t: ta, x: p.x, y: p.y });
     out.b.push({ t: tb, x: p.x, y: p.y });
   }
-  out.a.push(...endsOnBezier(a, [b.p0, b.p3], eps));
-  out.b.push(...endsOnBezier(b, [a.p0, a.p3], eps));
+  out.a.push(...onA);
+  out.b.push(...onB);
   return out;
 }
 
