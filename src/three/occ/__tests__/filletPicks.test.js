@@ -9,7 +9,8 @@ import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
 
 const occ = createRequire(import.meta.url)(
-  "../../../../native/occ-addon/build/Release/occ_addon.node",
+  process.env.OCC_ADDON ??
+    "../../../../native/occ-addon/build/Release/occ_addon.node",
 );
 beforeAll(async () => {
   await ensureOcc();
@@ -366,5 +367,75 @@ describe("an edge picked by its start and middle", () => {
       Math.abs(cut - want),
       `removed ${cut}, the top edge alone ${want}`,
     ).toBeLessThan(1e-9);
+  });
+});
+
+// Fusion has one edge where a body here can have several, and names it by two
+// points that then lie on different pieces.  The picker used to take every
+// edge whose middle was within 0.05 of the straight line between them.
+describe("a pick across several pieces of an edge", () => {
+  const pick = (a, b) => ({
+    edges: [{ ax: a[0], ay: a[1], az: a[2], bx: b[0], by: b[1], bz: b[2] }],
+    faces: [],
+  });
+
+  // The front of a plate 0.08 thick is three faces, so its top edge is three
+  // pieces.  The two upright edges between them have their middles 0.04 below
+  // the pick, and were bevelled as well: 7% too much, and nothing said.
+  it("takes the pieces of a straight edge and nothing beside them", () => {
+    const front = [0, 0, 0.5, 0, 1.4, 0, 2, 0, 2, 1, 0, 1];
+    const plate = occ.makeExtrude(new Float64Array(front), [], 0, 0, 0.08);
+    const top = pick([0, 0, 0.08], [2, 0, 0.08]);
+    const chamfer = removed(plate, occ.chamferShape(plate, top, 0.01));
+    expect(chamfer, "chamfer").toBeCloseTo((2 * 0.01 * 0.01) / 2, 9);
+    const fillet = removed(plate, occ.filletShape(plate, top, 0.01));
+    expect(fillet, "fillet").toBeCloseTo(2 * perLength(0.01), 9);
+  });
+
+  // As deep as the front is high, a chamfer is made piece by piece, only on
+  // the pieces named: with one of the three named, the rest stayed sharp.
+  it("takes every piece, not only the one an end lies on", () => {
+    const front = [0, 0, 0.5, 0, 1.4, 0, 2, 0, 2, 1, 0, 1];
+    const plate = occ.makeExtrude(new Float64Array(front), [], 0, 0, 0.1);
+    const whole = pick([0, 0, 0.1], [2, 0, 0.1]);
+    const last = pick([1.4, 0, 0.1], [2, 0, 0.1]);
+    const taken = (p) => removed(plate, occ.chamferShape(plate, p, 0.1));
+    expect(taken(last), "its last piece alone").toBeCloseTo(0.003, 6);
+    expect(taken(whole), "the whole edge").toBeCloseTo(0.01, 6);
+  });
+
+  // A slot-shaped block, 3 x 1 x 0.4, whose rim is two half circles and two
+  // straight lines running smoothly into each other.
+  const at = (id, x, z) => occ.transformShape(id, x, 0, z, 0, 0, 0);
+  const slot = () =>
+    occ.booleanOp(
+      [
+        occ.makeBox(-1, 0, -0.5, 1, 0.4, 0.5),
+        at(occ.makeCylinder(0, 0.5, 0.4), -1, 0),
+        at(occ.makeCylinder(0, 0.5, 0.4), 1, 0),
+      ],
+      "union",
+    );
+  const hole = (x, z, r) => at(occ.makeCylinder(-1, r, 3), x, z);
+
+  // MakeFillet runs round the whole rim from any piece of it, but refuses when
+  // a hole is in its way; the ways past that refusal were given the one piece
+  // picked, and stopped at the next.
+  it("rounds the whole smooth rim past a hole, from any one piece", () => {
+    const line = pick([-1, 0.4, 0.5], [1, 0.4, 0.5]);
+    const r = 0.25;
+    const whole = () => occ.filletShape(slot(), line, r);
+    for (const [x, z, size] of [
+      [1.35, 0, 0.14],
+      [0, 0.3, 0.15],
+      [0.9, 0.3, 0.15],
+    ]) {
+      const cut = (body) =>
+        occ.booleanOp([body, hole(x, z, size)], "difference");
+      const holed = cut(slot());
+      const got = removed(holed, occ.filletShape(holed, line, r));
+      const want = removed(holed, cut(whole()));
+      expect(got, `hole of ${size} at ${x}, ${z}`).toBeCloseTo(want, 6);
+    }
   });
 });

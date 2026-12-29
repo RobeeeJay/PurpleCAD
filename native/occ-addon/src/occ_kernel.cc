@@ -300,6 +300,66 @@ static bool SewnTrianglesMeetFlat(const TopoDS_Face& a, const TopoDS_Face& b) {
   return na.Angle(nb) < 20.0 * M_PI / 180.0;
 }
 
+// The faces whose triangles don't reach all of their outline.  Two sides of a
+// narrow strip, each drawn as chords, can cross, and the mesher then leaves
+// out what it can't fill and reports nothing, not even in its status flags: a
+// 0.49 mm round along a wavy lid left such a strip of the top.  Flat-edged
+// faces are passed over, since finer chords can't change those.
+static std::vector<TopoDS_Face> FacesWithGaps(const TopoDS_Shape& shape) {
+  std::vector<TopoDS_Face> out;
+  for (TopExp_Explorer f(shape, TopAbs_FACE); f.More(); f.Next()) {
+    const TopoDS_Face face = TopoDS::Face(f.Current());
+    TopLoc_Location loc;
+    const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+    std::set<std::pair<int, int>> sides;
+    bool curved = false, gap = tri.IsNull();
+    for (int i = 1; !gap && i <= tri->NbTriangles(); i++) {
+      int n[3];
+      tri->Triangle(i).Get(n[0], n[1], n[2]);
+      for (int j = 0; j < 3; j++) sides.insert(std::minmax(n[j], n[(j + 1) % 3]));
+    }
+    for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+      const TopoDS_Edge& edge = TopoDS::Edge(e.Current());
+      if (BRep_Tool::Degenerated(edge)) continue;
+      curved = curved || BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line;
+      if (gap) continue;
+      const Handle(Poly_PolygonOnTriangulation) poly =
+          BRep_Tool::PolygonOnTriangulation(edge, tri, loc);
+      if (poly.IsNull()) continue;
+      const TColStd_Array1OfInteger& nodes = poly->Nodes();
+      for (int k = nodes.Lower(); !gap && k < nodes.Upper(); k++)
+        gap = nodes(k) != nodes(k + 1) &&
+              !sides.count(std::minmax(nodes(k), nodes(k + 1))) &&
+              tri->Node(nodes(k)).Distance(tri->Node(nodes(k + 1))) > 1e-7;
+    }
+    if (gap && curved) out.push_back(face);
+  }
+  return out;
+}
+
+// Meshes a shape, and any face left with a gap again with finer chords first;
+// its neighbours then follow the outline it has.  The gaps come and go with
+// the size asked for, so each step is a big one.
+static void MeshWithoutGaps(const TopoDS_Shape& shape,
+                            IMeshTools_Parameters params) {
+  auto mesh = [&](const TopoDS_Shape& s, double deflection) {
+    params.Deflection = deflection;
+    BRepMesh_IncrementalMesh(s, params, CancelRange());
+  };
+  const double asked = params.Deflection;
+  mesh(shape, asked);
+  const std::vector<TopoDS_Face> gaps = FacesWithGaps(shape);
+  if (gaps.empty()) return;
+  for (const double finer : {8.0, 32.0, 128.0}) {
+    BRepTools::Clean(shape);
+    for (const TopoDS_Face& f : gaps) mesh(f, asked / finer);
+    mesh(shape, asked);
+    if (FacesWithGaps(shape).empty()) return;
+  }
+  BRepTools::Clean(shape);
+  mesh(shape, asked);
+}
+
 // With `edges`, also the shape's real edges as index pairs into `positions`
 // (see below).
 void TessellateInto(const TopoDS_Shape& shape, double linearDeflection,
@@ -316,7 +376,7 @@ void TessellateInto(const TopoDS_Shape& shape, double linearDeflection,
   meshParams.Angle = 0.3;
   meshParams.Relative = Standard_False;
   meshParams.InParallel = Standard_False;
-  BRepMesh_IncrementalMesh mesher(shape, meshParams, CancelRange());
+  MeshWithoutGaps(shape, meshParams);
 
   // Where each face's mesh nodes start in `positions`, for the edges below.
   std::vector<std::pair<TopoDS_Face, uint32_t>> faceBase;

@@ -4,9 +4,12 @@
 #include "occ_core.h"
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
+#include <BRepBndLib.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <TopTools_MapOfShape.hxx>
 
 namespace occ {
@@ -56,17 +59,13 @@ static bool RestsOnBody(const TopoDS_Shape& body, const TopoDS_Shape& whole,
   return true;
 }
 
-// The hollows in the bevel's way are closed up, the bevel is made on the body
-// without them, and what it took off is taken off the body itself.
-TopoDS_Shape BevelPastHollows(const TopoDS_Shape& body,
-                              const std::vector<SelectedEdge>& picked,
-                              double size, const char* what,
-                              const std::vector<BevelWay>& ways) {
-  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces, cornerFaces;
-  TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
-  TopExp::MapShapesAndAncestors(body, TopAbs_VERTEX, TopAbs_FACE, cornerFaces);
-  // The faces the bevel is between, and those it ends against.
-  TopTools_MapOfShape beside;
+// The faces nearer the picks than `reach`, other than those `beside` them: the
+// ones the bevel is between, and those it ends against.
+static TopTools_IndexedMapOfShape WithinReach(
+    const TopoDS_Shape& body, const std::vector<SelectedEdge>& picked,
+    const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces,
+    const TopTools_IndexedDataMapOfShapeListOfShape& cornerFaces, double reach,
+    TopTools_MapOfShape& beside) {
   BRep_Builder bb;
   TopoDS_Compound edges;
   bb.MakeCompound(edges);
@@ -77,13 +76,107 @@ TopoDS_Shape BevelPastHollows(const TopoDS_Shape& body,
       for (const TopoDS_Shape& f : cornerFaces.FindFromKey(v.Current()))
         beside.Add(f);
   }
+  Bnd_Box around;
+  BRepBndLib::Add(edges, around);
+  around.Enlarge(reach);
   TopTools_IndexedMapOfShape all, near;
   TopExp::MapShapes(body, TopAbs_FACE, all);
   for (int i = 1; i <= all.Extent(); i++) {
-    if (beside.Contains(all(i))) continue;
+    Bnd_Box box;
+    BRepBndLib::Add(all(i), box);
+    if (beside.Contains(all(i)) || around.IsOut(box)) continue;
     BRepExtrema_DistShapeShape gap(edges, all(i));
-    if (gap.IsDone() && gap.Value() < 1.5 * size) near.Add(all(i));
+    if (gap.IsDone() && gap.Value() < reach) near.Add(all(i));
   }
+  return near;
+}
+
+bool InTheWayOf(const TopoDS_Shape& body,
+                const std::vector<SelectedEdge>& picked, double size) {
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces, cornerFaces;
+  TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  TopExp::MapShapesAndAncestors(body, TopAbs_VERTEX, TopAbs_FACE, cornerFaces);
+  TopTools_MapOfShape beside;
+  return !WithinReach(body, picked, edgeFaces, cornerFaces, size * (1 - 1e-6),
+                      beside)
+              .IsEmpty();
+}
+
+bool TouchesBoth(const TopoDS_Shape& body,
+                 const std::vector<SelectedEdge>& picked, double r) {
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  BRepClass3d_SolidClassifier in(body);
+  auto holds = [&](const gp_Pnt& p) {
+    in.Perform(p, 1e-7);
+    return in.State() == TopAbs_IN;
+  };
+  double length = 0, touched[2] = {0, 0};
+  for (const auto& se : picked) {
+    if (!edgeFaces.Contains(se.edge)) return false;
+    const TopTools_ListOfShape& two = edgeFaces.FindFromKey(se.edge);
+    if (two.Extent() != 2) return false;
+    const TopoDS_Face face[2] = {TopoDS::Face(two.First()),
+                                 TopoDS::Face(two.Last())};
+    const BRepAdaptor_Curve c(se.edge);
+    const double u0 = c.FirstParameter(), u1 = c.LastParameter();
+    const int n = 12;
+    for (int k = 0; k < n; k++) {
+      gp_Pnt p;
+      gp_Vec along;
+      c.D1(u0 + (u1 - u0) * (k + 0.5) / n, p, along);
+      const double here = along.Magnitude() * (u1 - u0) / n;
+      gp_Vec out[2];
+      for (int i = 0; i < 2; i++) {
+        double a, b;
+        const Handle(Geom2d_Curve) on =
+            BRep_Tool::CurveOnSurface(se.edge, face[i], a, b);
+        if (on.IsNull()) return false;
+        const gp_Pnt2d uv = on->Value(a + (b - a) * (k + 0.5) / n);
+        const BRepAdaptor_Surface s(face[i]);
+        gp_Pnt q;
+        gp_Vec du, dv;
+        s.D1(uv.X(), uv.Y(), q, du, dv);
+        out[i] = du.Crossed(dv);
+        if (out[i].Magnitude() < 1e-12) return false;
+        out[i].Normalize();
+        if (face[i].Orientation() == TopAbs_REVERSED) out[i].Reverse();
+      }
+      const double turn = out[0].Angle(out[1]);
+      if (turn < 1e-3 || turn > M_PI - 1e-3) return false;
+      length += here;
+      for (int i = 0; i < 2; i++) {
+        // Across the face, away from the other one, to where the ball rests.
+        gp_Vec in = out[i] * out[i].Dot(out[1 - i]) - out[1 - i];
+        in.Normalize();
+        const gp_Pnt rest = p.Translated(in * (r * std::tan(turn / 2)));
+        GeomAPI_ProjectPointOnSurf foot(rest, BRep_Tool::Surface(face[i]));
+        if (foot.NbPoints() == 0) continue;
+        // Body just under it and none just over: a wall can carry straight on
+        // in the next face.
+        const gp_Vec over = out[i] * (0.01 * r);
+        if (holds(foot.NearestPoint().Translated(-over)) &&
+            !holds(foot.NearestPoint().Translated(over)))
+          touched[i] += here;
+      }
+    }
+  }
+  return std::min(touched[0], touched[1]) > length / 2;
+}
+
+// The hollows in the bevel's way are closed up, the bevel is made on the body
+// without them, and what it took off is taken off the body itself.
+TopoDS_Shape BevelPastHollows(const TopoDS_Shape& body,
+                              const std::vector<SelectedEdge>& picked,
+                              double size, const char* what,
+                              const std::vector<BevelWay>& ways,
+                              double reach) {
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces, cornerFaces;
+  TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  TopExp::MapShapesAndAncestors(body, TopAbs_VERTEX, TopAbs_FACE, cornerFaces);
+  TopTools_MapOfShape beside;
+  const TopTools_IndexedMapOfShape near =
+      WithinReach(body, picked, edgeFaces, cornerFaces, reach * size, beside);
   if (near.IsEmpty()) return {};
   // All of the hollow: the faces reached from there without crossing those.
   TopTools_IndexedMapOfShape hollow = near;

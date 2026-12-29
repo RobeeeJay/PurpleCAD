@@ -1301,6 +1301,28 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   - A limit of half the body's faces, meant to keep refusals quick, threw out
     both magnet doors, whose pocket has more faces than the door around it.
     It's a limit on the count (60) now.
+- **Along a rim that curves, MakeFillet doesn't refuse a hole in its way: it
+  hands back a sound solid with the round short, by anything up to half.** A
+  0.3 round on a disc, 0.05 from a hole, took 58% of what it should and said
+  nothing; a post on the face went wrong the same way, 15% too big. `FilletAlong` leaves such rims alone (`RunsOn`), so `FilletOne`
+  now asks first whether anything comes nearer the whole smooth run than the
+  radius (`InTheWayOf`), and if so builds it past the hollow, or on a clean
+  block (`BevelOnBlock`, the one that leaves posts standing), before MakeFillet
+  is tried. In that order: the block only takes what lies under the face, so a
+  pocket shallower than the round kept a lip under its floor. And the hollow is
+  looked for no further out than the radius, not 1.5 of it: on a thin body that
+  is the underside, which then counted as part of the hollow and couldn't be
+  closed. Fusion does the same on curves, going by one part: the round beside
+  a light box's four holes, on a spline rim, lies 0.0007 mm from its STEP's,
+  the same as away from them. Posts on a curved rim weren't measured there;
+  they follow the straight rule. Chamfers still have a milder form of this
+  (`filletPastHollows.test.js`).
+  **A step all the way round is not a post.** It leaves a face too narrow for
+  the round, which rests on that face's far edge (`BevelThroughFace`). Built as
+  if the step weren't there it took 52% too much, and the first check of it
+  passed, because the expected volume was worked out by the same wrong rule.
+  `TouchesBoth` leaves a rim alone unless the ball touches both faces along most
+  of it, as `FilletAlong` does.
 - **MakeFillet's own settings don't cure a refusal.** 66 refused fillets
   captured from Fusion imports, replayed with each surface type (rational,
   quasi-angular, polynomial), tighter and looser tolerances, finer and coarser
@@ -1446,6 +1468,30 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   (`FaceUnderPick`, occ_select.cc: within 1 um, the pick's normal to a
   degree, else the whole selection is refused), as it already did push/pull's.
   A new caller with picks that lie ON their faces should mark them too.
+- **A Fusion pick can lie across several pieces of one edge**
+  (`PiecesOfOneRun`, occ_select.cc). A Fusion spline is one edge there and
+  dozens of beziers here, picked by its start and middle, so no edge held both
+  points. The picker then took every edge whose middle was within 0.05 of the
+  straight line between them: a few pieces of a UV light box's wavy rim, some
+  edges of the screw holes inside it, or, on a thin plate, the upright edges
+  below the pick, bevelled without a word. Now the pieces of the smooth run
+  both points lie on are taken, or for a straight pick what lies between its
+  ends. Name every piece: MakeChamfer and MakeFillet mostly carry on from one,
+  but the pieces we build don't, and a holder's chamfer lost two thirds that
+  way in the first version (caught by comparing captures, not by a test).
+  For the same reason a refused fillet's other ways are given the whole smooth
+  run (`WithSmoothNeighbours`), as MakeFillet takes it: a hole near a rounded
+  rim used to refuse every one of them.
+- **The mesher can leave a hole in a face and say nothing**, status flags
+  included. Where a face is narrower than its outline's chords are accurate,
+  its two sides cross as drawn. It comes and goes with the deviation asked for,
+  and isn't cured by a finer one in general: one strip had gaps at 0.1, 0.07,
+  0.05 and 0.03 mm and none at 0.3 or 0.2. `MeshWithoutGaps` (occ_kernel.cc)
+  finds faces whose triangles don't reach all of their outline and meshes those
+  first with chords 8, 32, then 128 times finer. The bevel check reads the same
+  mesh, so an octopus stand's sound 0.49 mm round was refused as open for as
+  long as the drawing had holes. The oversize cog bevels stay open at every
+  step and stay refused.
 - **A chamfer step's flag has to reach the addon on every path that builds
   it.** `fusionAngle` (Fusion's distance-and-angle rule: the angle where it
   fits, d and d tan(a) where it doesn't, `fusionImport/README.md`) is read in

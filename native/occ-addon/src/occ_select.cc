@@ -2,6 +2,7 @@
 // face/edge names that make the match survive a rebuild are in occ_names.cc.
 
 #include "occ_core.h"
+#include <functional>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 
 #include <GeomLProp_SLProps.hxx>
@@ -78,17 +79,52 @@ static bool EdgeEndsAt(const TopoDS_Edge& edge, const Vec3d& posA,
           (close(pts[0], posB) && close(pts[1], posA)));
 }
 
+static double PointGap(const TopoDS_Edge& edge, const Vec3d& p) {
+  BRepBuilderAPI_MakeVertex vMk(gp_Pnt(p.x, p.y, p.z));
+  BRepExtrema_DistShapeShape dist(vMk.Vertex(), edge, Extrema_ExtFlag_MIN,
+                                  Extrema_ExtAlgo_Grad);
+  dist.Perform();
+  return dist.IsDone() && dist.NbSolution() >= 1 ? dist.Value() : 1e300;
+}
+
 // How far the farther of two points lies from an edge's curve.
 static double CurveGap(const TopoDS_Edge& edge, const Vec3d& posA,
                        const Vec3d& posB) {
-  auto gap = [&](const Vec3d& p) {
-    BRepBuilderAPI_MakeVertex vMk(gp_Pnt(p.x, p.y, p.z));
-    BRepExtrema_DistShapeShape dist(vMk.Vertex(), edge,
-                                    Extrema_ExtFlag_MIN, Extrema_ExtAlgo_Grad);
-    dist.Perform();
-    return dist.IsDone() && dist.NbSolution() >= 1 ? dist.Value() : 1e300;
-  };
-  return std::max(gap(posA), gap(posB));
+  return std::max(PointGap(edge, posA), PointGap(edge, posB));
+}
+
+// The pieces of a picked edge this body has in several: those of a smooth run
+// that both points lie on.  A Fusion spline is one edge there and dozens of
+// beziers here, picked by its start and middle, so the whole run is taken; a
+// straight edge is picked by its ends, and only what lies between them.  Every
+// piece is named, since OCC doesn't always carry a bevel on from one: past a
+// notch it stops, and two thirds of a holder's chamfer were left out.
+static std::vector<SelectedEdge> PiecesOfOneRun(
+    const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces, const Vec3d& a,
+    const Vec3d& b,
+    const std::function<TopoDS_Face(const TopoDS_Edge&)>& refFaceOf) {
+  for (int k = 1; k <= edgeFaces.Extent(); k++) {
+    const TopoDS_Edge edge = TopoDS::Edge(edgeFaces.FindKey(k));
+    if (BRep_Tool::Degenerated(edge) || PointGap(edge, b) > 1e-3) continue;
+    const auto run = WithSmoothNeighbours({{edge, refFaceOf(edge)}}, edgeFaces);
+    bool reaches = false;
+    for (const auto& on : run)
+      reaches = reaches || (!on.edge.IsSame(edge) && PointGap(on.edge, a) < 1e-3);
+    if (!reaches) continue;
+    std::vector<SelectedEdge> between;
+    double length = 0;
+    for (const auto& on : run) {
+      const BRepAdaptor_Curve c(on.edge);
+      if (c.GetType() != GeomAbs_Line ||
+          !EdgeMidpointOnSegment(on.edge, a, b, 1e-3))
+        continue;
+      between.push_back(on);
+      length += c.Value(c.FirstParameter()).Distance(c.Value(c.LastParameter()));
+    }
+    const double apart = gp_Pnt(a.x, a.y, a.z).Distance(gp_Pnt(b.x, b.y, b.z));
+    return std::abs(length - apart) < 1e-3 ? between : run;
+  }
+  return {};
 }
 
 bool EdgeMatchesEndpoints(const TopoDS_Edge& edge,
@@ -508,6 +544,14 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
         if (!close || gap < 1e-3) addEdgeFor(edge);
       matched = !onCurve.empty();
     }
+    if (!matched)
+      for (const auto& on :
+           PiecesOfOneRun(edgeFaceMap, pa, pb, [&](const TopoDS_Edge& e) {
+             return ep.hasDir ? faceRunningAlong(e, ep) : faceTouchingEdge(e);
+           })) {
+        addEdge(on.edge, on.refFace);
+        matched = true;
+      }
     // Pass 2: tessellation-robust proximity.  If the exact endpoints didn't
     // match (the body was rebuilt at a different resolution — toggling print
     // mode — so every vertex moved), select the OCC edges whose midpoint sits

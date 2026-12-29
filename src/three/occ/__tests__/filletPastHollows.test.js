@@ -9,7 +9,8 @@ import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
 
 const occ = createRequire(import.meta.url)(
-  "../../../../native/occ-addon/build/Release/occ_addon.node",
+  process.env.OCC_ADDON ??
+    "../../../../native/occ-addon/build/Release/occ_addon.node",
 );
 beforeAll(async () => {
   await ensureOcc();
@@ -135,4 +136,45 @@ describe("a fillet round a slot that OCC only makes an edge at a time", () => {
     ).toBeLessThan(1e-5);
     // OCC takes six seconds to refuse the three together.
   }, 60000);
+});
+
+// Round a curved rim MakeFillet doesn't refuse: it handed back a sound solid
+// with the round up to half its size, and said nothing.
+describe("a round along a curved rim with something in its way", () => {
+  const disc = () => occ.makeCylinder(0, 1, 0.5);
+  const at = (id, x) => occ.transformShape(id, x, 0, 0, 0, 0, 0);
+  const rim = [edge([1, 0.5, 0], [-1, 0.5, 0])];
+  const check = (name, r, change) => {
+    const body = change(disc());
+    const got = volume(fillet(body, rim, r)) - volume(body);
+    const want = volume(change(fillet(disc(), rim, r))) - volume(body);
+    expect(got, `${name}, radius ${r}`).toBeCloseTo(want, 6);
+  };
+
+  it("is whole beside a hole, a pocket or a cross hole", () => {
+    const hollows = {
+      "hole through": () => at(occ.makeCylinder(-1, 0.1, 3), 0.85),
+      "two holes": () =>
+        join(
+          at(occ.makeCylinder(-1, 0.1, 3), 0.85),
+          at(occ.makeCylinder(-1, 0.1, 3), -0.85),
+        ),
+      pocket: () => at(occ.makeCylinder(0.3, 0.1, 3), 0.8),
+      // Its floor lies above the round, which cuts away part of it.
+      "pocket shallower than the round": () =>
+        at(occ.makeCylinder(0.45, 0.1, 3), 0.8),
+      "cross hole": () => hole(0.4, 0.36, 0.1),
+    };
+    for (const r of [0.2, 0.3])
+      for (const [name, tool] of Object.entries(hollows))
+        check(name, r, (body) => cut(body, tool()));
+  });
+
+  // As Fusion does along a straight edge; not measured there on a curved one.
+  // A step all the way round is another matter: the face left is too narrow for
+  // the round, which rests on its far edge (bevelThroughFace.test.js, the band).
+  it("leaves a post on the face standing", () => {
+    const post = () => at(occ.makeCylinder(0.2, 0.1, 0.8), 0.8);
+    for (const r of [0.2, 0.3]) check("post", r, (body) => join(body, post()));
+  });
 });
