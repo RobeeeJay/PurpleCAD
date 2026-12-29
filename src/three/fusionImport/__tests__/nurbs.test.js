@@ -82,6 +82,42 @@ describe("nurbsToCubics", () => {
     expect(worst, `worst radial error ${worst}`).toBeLessThanOrEqual(tol);
   });
 
+  // Two beziers in one curve, the first a thousandth of the length: cut from
+  // one bezier at 0.001, so they run smoothly on.  An edge that short stops
+  // any fillet along it.
+  const cutEarly = (corner) => {
+    const mix = (p, q, t) => p.map((v, i) => v + (q[i] - v) * t);
+    const [p0, p1, p2, p3] = bezierAsNurbs.controlPoints;
+    const t = 1e-3;
+    const [a, b, c] = [mix(p0, p1, t), mix(p1, p2, t), mix(p2, p3, t)];
+    const [d, e] = [mix(a, b, t), mix(b, c, t)];
+    const at = mix(d, e, t);
+    if (corner) e[1] += 1;
+    return {
+      ...bezierAsNurbs,
+      controlPoints: [p0, a, d, at, e, c, p3],
+      knots: [0, 0, 0, 0, t, t, t, 1, 1, 1, 1],
+    };
+  };
+  it("joins a sliver of a spline to the piece it runs smoothly into", () => {
+    const { cubics, maxDeviation } = nurbsToCubics(cutEarly(false), 1e-4);
+    expect(cubics.length).toBe(1);
+    expect(maxDeviation).toBeLessThanOrEqual(1e-4);
+    const whole = bezierAsNurbs.controlPoints;
+    expect(cubics[0][0]).toEqual(whole[0]);
+    expect(cubics[0][3]).toEqual(whole[3]);
+    for (let t = 0; t <= 1; t += 1 / 64) {
+      const [x, y] = bezier(cubics[0], t);
+      const [bx, by] = bezier(whole, t);
+      expect(Math.hypot(x - bx, y - by), `at ${t}`).toBeLessThan(1e-4);
+    }
+  });
+  it("keeps a sliver that turns a corner", () => {
+    expect(nurbsToCubics(cutEarly(true), 1e-4).cubics.length).toBeGreaterThan(
+      1,
+    );
+  });
+
   it("joins neighbouring cubics at the same point object", () => {
     const { cubics } = nurbsToCubics(quarterCircle, 1e-7);
     expect(cubics.length).toBeGreaterThan(1);
