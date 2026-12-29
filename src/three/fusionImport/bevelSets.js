@@ -175,9 +175,9 @@ function furthest({ positions, indices }, points) {
 // bodies interlock, and there the pick goes to the body it touches: a
 // keyboard case split along a stepped line lost the rounds of its whole left
 // half, because three of its edges were in both halves' bounds and everything
-// then went to the right one.  Null when a pick is still in no body, or in
-// several.
-export async function pickParts(step, bodies) {
+// then went to the right one.  Null when a pick is still in several, or in no
+// body; with `strays`, one in no body goes to the first.
+export async function pickParts(step, bodies, strays = false) {
   const ids = [
     ...new Set((step.bodyNames ?? []).map((n) => bodies.get(n))),
   ].filter((id) => id != null);
@@ -188,7 +188,8 @@ export async function pickParts(step, bodies) {
     const holds = ids.filter((_, k) =>
       points.every((p) => boxes[k]?.containsPoint(new THREE.Vector3(...p))),
     );
-    return holds.length > 1 ? touched(holds, pick) : (holds[0] ?? null);
+    if (!holds.length) return strays ? ids[0] : null;
+    return holds.length > 1 ? touched(holds, pick) : holds[0];
   };
   const edgeOwners = [];
   for (const e of step.edges ?? [])
@@ -209,6 +210,8 @@ export async function pickParts(step, bodies) {
     .filter(([, part]) => part.edges.length || part.faces.length);
 }
 
-// A bevel whose picks can't be shared out goes to its first body whole.
+// A bevel whose picks can't be shared out goes to its first body whole.  One
+// pick on a body the import never made mustn't bring that about: a fillet
+// under three chess pieces left the second sharp, 0.07% out, and said nothing.
 export const bevelParts = async (step, bodies) =>
-  (await pickParts(step, bodies)) ?? [[bodies.get(step.bodyName), step]];
+  (await pickParts(step, bodies, true)) ?? [[bodies.get(step.bodyName), step]];

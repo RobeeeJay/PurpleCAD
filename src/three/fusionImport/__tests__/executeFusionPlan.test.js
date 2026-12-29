@@ -1707,6 +1707,49 @@ describe("executeFusionPlan", () => {
     expect(v.Right, JSON.stringify(v)).toBeCloseTo(1 - round, 9);
   }, 60000);
 
+  // One more edge, on a body this import never made, used to send the whole
+  // fillet to the first body, and the second stayed sharp without a word.
+  it("fillets two bodies' edges when a third edge is on no body here", async () => {
+    useStore.getState().newDocument();
+    const edge = (x) => ({
+      type: "adsk::fusion::BRepEdge",
+      curve: "Line3D",
+      start: [x, 1, 0],
+      end: [x, 1, 0.5],
+    });
+    const fillet = {
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: {
+          items: ["Left", "Right", "Elsewhere"].map((name) => ({
+            type: "adsk::fusion::BRepBody",
+            name,
+          })),
+        },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+              radius: { expression: "2 mm", value: 0.2 },
+              edges: { items: [edge(1), edge(4), edge(8)] },
+            },
+          ],
+        },
+      },
+    };
+    const round = (0.04 - Math.PI * 0.01) * 0.5;
+    const result = await executeFusionPlan(
+      planFromProbe(twoBlocksProbe([fillet], [0.5 - round, 1 - round])),
+    );
+    const v = blockVolumes();
+    const said = `${JSON.stringify(v)} ${result.notes.join("\n")}`;
+    expect(v.Left, said).toBeCloseTo(0.5 - round, 9);
+    expect(v.Right, said).toBeCloseTo(1 - round, 9);
+  }, 60000);
+
   // A small block in the notch of an L sits inside the L's bounds.  Both held
   // its edge, and the whole fillet then went to the first body, which rounded
   // its own edge and left the block's sharp without a word.
