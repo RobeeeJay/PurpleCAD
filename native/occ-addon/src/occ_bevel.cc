@@ -484,11 +484,37 @@ Val FilletShape(Js& js) {
     mk.Build(CancelRange());
     return mk.IsDone() ? mk.Shape() : TopoDS_Shape();
   };
+  auto sound = [&](const TopoDS_Shape& s,
+                   const std::vector<SelectedEdge>& edges) {
+    const TopoDS_Shape made = plain(s, edges);
+    return made.IsNull() ? made : RequireValidBevel(made, "fillet", s, true);
+  };
+  // MakeFillet rounds a whole smooth run of edges from any one of them, and
+  // which one it starts from decides whether it can: of the four edges round
+  // an arm opener's slot, one gives a sound round and three a broken one.
+  auto fromAnyStart = [&](const TopoDS_Shape& s,
+                          const std::vector<SelectedEdge>& edges) {
+    if (edges.size() > 8 || !BetweenPlainFaces(s, edges)) return TopoDS_Shape();
+    BRepFilletAPI_MakeFillet all(s, ChFi3d_Rational);
+    for (const auto& se : edges) all.Add(radius, se.edge);
+    if (all.NbContours() != 1 || all.NbEdges(1) < 2 || all.NbEdges(1) > 8)
+      return TopoDS_Shape();
+    // Every pick has to be in the run, or it would be left sharp.
+    for (const auto& se : edges)
+      if (all.Contour(se.edge) != 1) return TopoDS_Shape();
+    std::vector<BevelWay> starts;
+    for (int k = 1; k <= all.NbEdges(1); k++) {
+      const TopoDS_Edge e = all.Edge(1, k);
+      starts.push_back([&sound, e](const TopoDS_Shape& on,
+                                   const std::vector<SelectedEdge>&) {
+        return sound(on, {{e, TopoDS_Face()}});
+      });
+    }
+    return FirstBevel(starts, s, edges);
+  };
   const std::vector<BevelWay> ways = {
       [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
-        const TopoDS_Shape made = plain(s, es);
-        return made.IsNull() ? made
-                             : RequireValidBevel(made, "fillet", s, true);
+        return FirstBevel({sound, fromAnyStart}, s, es);
       },
       [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
         return BevelThroughFace(s, es, radius, true);

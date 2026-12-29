@@ -1349,6 +1349,13 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   `BRepClass_FaceClassifier` called the air across the clip's opening part of
   its wall, and two of four lips were filled in instead of rounded, a valid
   solid with nothing said.
+- **MakeFillet rounds a whole smooth run from any one of its edges, and which
+  one it starts from decides whether it can.** Of the four edges along one side
+  of an arm opener's slot, one gave a sound round and three a refusal; the
+  other side, its mirror image, built from all four. `fromAnyStart`
+  (occ_bevel.cc) tries each in turn, for one run of up to 8 edges between plain
+  faces. There is no test for it: about 2,500 made-up slots, some with a wall
+  flush with their side as the opener has, all built from every edge.
 - **A fillet that fails can damage the body it was given.** On that wall, a
   refused fillet left three vertices of its INPUT with a tolerance of 27 (270
   mm). Take a body's BREP before an op, not after, when capturing it for a
