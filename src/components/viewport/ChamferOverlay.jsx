@@ -18,6 +18,7 @@ import {
   buildChamferSourceAndSubGeo,
   commitChamferResult,
   chamferPreviewKey,
+  moreRadii,
   takeChamferPreview,
 } from "../../three/cameraControls/chamferCommit.js";
 import FormulaInput from "../FormulaInput";
@@ -50,6 +51,8 @@ export default function ChamferOverlay() {
   const [distanceMm, setDistanceMm] = useState("0.5");
   const [angleDeg, setAngleDeg] = useState("45");
   const [secondMm, setSecondMm] = useState("0.5");
+  // The further radii of a fillet that has several (imported from Fusion).
+  const [moreMm, setMoreMm] = useState([]);
   // A full round replaces the picked faces (a wall's top) with a half-round
   // whose radius is half their width, so there is no distance to type.
   const [fullRoundOn, setFullRound] = useState(false);
@@ -62,6 +65,16 @@ export default function ChamferOverlay() {
     chamferEditTarget?.prior?.kind === "chamfer" &&
     chamferEditTarget.prior.amount2 != null;
   const fullRound = !isChamfer && fullRoundOn;
+  // Like two distances, the tool edits these and makes none of its own.
+  const severalRadii =
+    !isChamfer && !fullRound && !!chamferEditTarget?.prior?.more;
+  const moreVals = severalRadii
+    ? moreMm.map((v) => evalValue(v, variables))
+    : null;
+  const moreValid =
+    !moreVals ||
+    (moreVals.length === chamferEditTarget.prior.more.length &&
+      moreVals.every((v) => v > 0));
   const hasSelection =
     selectedSubGeometry &&
     ((selectedSubGeometry.edges?.length ?? 0) > 0 ||
@@ -76,7 +89,8 @@ export default function ChamferOverlay() {
   const angValid = twoDistances
     ? Number.isFinite(secondVal) && secondVal > 0
     : !isChamfer || (Number.isFinite(angVal) && angVal > 0 && angVal < 90);
-  const valid = distValid && angValid && !(fullRound && edgesPicked);
+  const valid =
+    distValid && angValid && moreValid && !(fullRound && edgesPicked);
 
   // beginChamferEdit pre-selects the entry's subGeo and arms chamferEditTarget
   // (carrying the entry's recipe — the timeline is restored to the pre-chamfer
@@ -91,6 +105,7 @@ export default function ChamferOverlay() {
     );
     if (prior.amount2 != null) setSecondMm(String(prior.amount2 * MM_PER_UNIT));
     setFullRound(!!prior.fullRound);
+    setMoreMm((prior.more ?? []).map((m) => String(m.amount * MM_PER_UNIT)));
   }, [chamferEditTarget]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Live preview: debounced re-run while a valid distance/angle and a selection
@@ -105,6 +120,7 @@ export default function ChamferOverlay() {
           isChamfer && !twoDistances ? angVal : 45,
           fullRound,
           twoDistances ? secondVal : null,
+          moreVals,
         ),
     () => useStore.getState()._cameraControls?.clearChamferPreview?.(),
     [
@@ -114,6 +130,7 @@ export default function ChamferOverlay() {
       twoDistances,
       isChamfer,
       fullRound,
+      moreVals?.join(),
       selectedSubGeometry,
     ],
   );
@@ -190,6 +207,8 @@ export default function ChamferOverlay() {
         !!editEntryId &&
         !!chamferEditTarget.prior?.fusionAngle;
 
+      const more = moreRadii(editEntryId && chamferEditTarget.prior, moreVals);
+
       const { source, subGeo } = buildChamferSourceAndSubGeo({
         item,
         items,
@@ -214,6 +233,7 @@ export default function ChamferOverlay() {
         amount2,
         segments,
         fullRound,
+        more,
         printPrecision,
       });
       // Guarded: this overlay previews on a debounce, and a preview that
@@ -240,6 +260,7 @@ export default function ChamferOverlay() {
             amount2,
             segments,
             fullRound,
+            more,
             allItems: items,
             printPrecision,
           }),
@@ -266,6 +287,7 @@ export default function ChamferOverlay() {
           ...(fusionAngle && { fusionAngle: true }),
           ...(amount2 != null && { amount2 }),
           ...(fullRound && { fullRound: true }),
+          ...(more && { more }),
           regeneratedAt: printPrecision,
         },
         segments === 1 ? "Chamfered" : fullRound ? "Rounded off" : "Filleted",
@@ -348,6 +370,35 @@ export default function ChamferOverlay() {
             />
           </>
         )}
+        {severalRadii &&
+          moreMm.map((v, k) => {
+            const { edges, faces } = chamferEditTarget.prior.more[k].subGeo;
+            const n = edges.length || faces.length;
+            const kind = edges.length ? "edge" : "face";
+            const what = `Radius of this fillet's set ${k + 2}, on ${n} ${kind}${n === 1 ? "" : "s"} of its own.`;
+            return (
+              <span key={k}>
+                <span
+                  data-tooltip={what}
+                  style={{ fontSize: 11, color: "#aaa", marginRight: 4 }}
+                >
+                  Radius {k + 2} (mm):
+                </span>
+                <FormulaInput
+                  data-tooltip={what}
+                  aria-label={what}
+                  variables={variables}
+                  value={v}
+                  onChange={(e) => {
+                    setMoreMm(moreMm.with(k, e.target.value));
+                    setToolError(null);
+                  }}
+                  onKeyDown={handleKeyDown}
+                  style={fieldStyle(moreVals[k] > 0)}
+                />
+              </span>
+            );
+          })}
         {!isChamfer && (
           <label
             data-tooltip="Round the picked faces off completely: the top of a wall becomes a half-round, its radius half the wall's width"

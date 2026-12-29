@@ -1,6 +1,7 @@
 // Bevels: chamfer and fillet.  Whether one broke the body it was made on is
 // occ_bevel_check.cc's to say.
 #include "occ_core.h"
+#include <sstream>
 #include <memory>
 #include <ShapeBuild_ReShape.hxx>
 #include <ShapeUpgrade_ShapeDivideAngle.hxx>
@@ -370,16 +371,11 @@ static bool BetweenPlainFaces(const TopoDS_Shape& s,
 
 // filletShape(id, subGeo, radius) → newShapeId
 // Mirrors filletShapeBy() from operations.js.
-Val FilletShape(Js& js) {
-  int id        = js.int32(js[0]);
-  Val sg = js[1];
-  double radius = js.num(js[2], 0.05);
-
-  ShapeRecord rec = FetchRecord(id);
+static int FilletOne(const ShapeRecord& rec, const EdgeFaceSpec& spec,
+                     double radius) {
   const TopoDS_Shape& shape = rec.shape;
-  EdgeFaceSpec spec  = ParseSubGeo(js, sg);
   if (spec.edges.empty() && spec.faces.empty()) {
-    return js.makeNumber(StoreShape(shape));
+    return StoreShape(shape);
   }
 
   // The picks are matched once, on the body itself, and carried into each
@@ -388,7 +384,7 @@ Val FilletShape(Js& js) {
   // split, an arc no longer passes through both of its stored points, and the
   // retry filleted the rest without it (RequireAllPicked).
   const auto picked = SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges);
-  if (picked.empty()) return js.makeNumber(0);
+  if (picked.empty()) return 0;
   std::vector<TopoDS_Edge> pickedEdges;
   for (const auto& se : picked) pickedEdges.push_back(se.edge);
 
@@ -484,11 +480,37 @@ Val FilletShape(Js& js) {
     mk.Build(CancelRange());
     return mk.IsDone() ? mk.Shape() : TopoDS_Shape();
   };
+  auto sound = [&](const TopoDS_Shape& s,
+                   const std::vector<SelectedEdge>& edges) {
+    const TopoDS_Shape made = plain(s, edges);
+    return made.IsNull() ? made : RequireValidBevel(made, "fillet", s, true);
+  };
+  // MakeFillet rounds a whole smooth run of edges from any one of them, and
+  // which one it starts from decides whether it can: of the four edges round
+  // an arm opener's slot, one gives a sound round and three a broken one.
+  auto fromAnyStart = [&](const TopoDS_Shape& s,
+                          const std::vector<SelectedEdge>& edges) {
+    if (edges.size() > 8 || !BetweenPlainFaces(s, edges)) return TopoDS_Shape();
+    BRepFilletAPI_MakeFillet all(s, ChFi3d_Rational);
+    for (const auto& se : edges) all.Add(radius, se.edge);
+    if (all.NbContours() != 1 || all.NbEdges(1) < 2 || all.NbEdges(1) > 8)
+      return TopoDS_Shape();
+    // Every pick has to be in the run, or it would be left sharp.
+    for (const auto& se : edges)
+      if (all.Contour(se.edge) != 1) return TopoDS_Shape();
+    std::vector<BevelWay> starts;
+    for (int k = 1; k <= all.NbEdges(1); k++) {
+      const TopoDS_Edge e = all.Edge(1, k);
+      starts.push_back([&sound, e](const TopoDS_Shape& on,
+                                   const std::vector<SelectedEdge>&) {
+        return sound(on, {{e, TopoDS_Face()}});
+      });
+    }
+    return FirstBevel(starts, s, edges);
+  };
   const std::vector<BevelWay> ways = {
       [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
-        const TopoDS_Shape made = plain(s, es);
-        return made.IsNull() ? made
-                             : RequireValidBevel(made, "fillet", s, true);
+        return FirstBevel({sound, fromAnyStart}, s, es);
       },
       [&](const TopoDS_Shape& s, const std::vector<SelectedEdge>& es) {
         return BevelThroughFace(s, es, radius, true);
@@ -531,7 +553,23 @@ Val FilletShape(Js& js) {
   // The ways past a refusal, for all the picks together.
   auto past = [&] {
     if (picked.size() > kMostRebuilt) return alone({ways[1], ways[3]});
+    if (const int made = alone({[&](const TopoDS_Shape& s,
+                                    const std::vector<SelectedEdge>& es) {
+          const TopoDS_Shape over = FilletOverStrip(s, es, radius, ways);
+          return over.IsNull() ? FilletThinWall(s, es, radius, ways) : over;
+        }}))
+      return made;
     if (const int made = alone({ways[0], ways[1], ways[2]})) return made;
+    if (const int made = alone({[&](const TopoDS_Shape& s,
+                                    const std::vector<SelectedEdge>& es) {
+          return FilletOnLedge(s, es, radius);
+        }}))
+      return made;
+    if (const int made = alone({[&](const TopoDS_Shape& s,
+                                    const std::vector<SelectedEdge>& es) {
+          return FilletBySides(s, es, radius);
+        }}))
+      return made;
     if (const int made = inTurn()) return made;
     if (const int made = toFaceEnd()) return made;
     if (const int made = apart()) return made;
@@ -558,24 +596,63 @@ Val FilletShape(Js& js) {
                                   const std::vector<SelectedEdge>& es) {
         return FilletAlong(s, es, radius);
       }}))
-    return js.makeNumber(made);
+    return made;
   try {
     const TopoDS_Shape result = built(pickedEdges);
-    if (result.IsNull()) return js.makeNumber(0);
-    return js.makeNumber(StoreShape(result));
+    if (result.IsNull()) return 0;
+    return StoreShape(result);
   } catch (const InvalidBevel& e) {
-    if (const int made = past()) return js.makeNumber(made);
+    if (const int made = past()) return made;
     throw std::runtime_error(e.what());
   } catch (const std::exception& e) {
     // Same two causes as chamfer (see ChamferShape): too-large radius for the
     // material, or a set of edges OCC can't roll together — a small radius
     // rules out neither.
     fprintf(stderr, "[occ] fillet failed: %s\n", e.what());
-    if (const int made = past()) return js.makeNumber(made);
+    if (const int made = past()) return made;
     throw std::runtime_error(
         "Fillet failed — try a smaller radius, fewer edges, or the whole "
         "face.");
   }
+}
+
+Val FilletShape(Js& js) {
+  const ShapeRecord rec = FetchRecord(js.int32(js[0]));
+  std::vector<std::pair<EdgeFaceSpec, double>> sets = {
+      {ParseSubGeo(js, js[1]), js.num(js[2], 0.05)}};
+  const Val more = js[3];
+  if (js.isArray(more))
+    for (uint32_t i = 0; i < js.length(more); i++) {
+      const Val set = js.at(more, i);
+      sets.push_back({ParseSubGeo(js, js.get(set, "subGeo")),
+                      js.num(js.get(set, "amount"), 0.05)});
+    }
+  if (sets.size() == 1)
+    return js.makeNumber(FilletOne(rec, sets[0].first, sets[0].second));
+
+  // The radii and the edges each is for, to remember a slow one by.
+  TopTools_IndexedMapOfShape edges;
+  TopExp::MapShapes(rec.shape, TopAbs_EDGE, edges);
+  std::ostringstream what;
+  what << std::hexfloat << "fillet";
+  for (const auto& [spec, radius] : sets) {
+    const auto picked =
+        SelectSubGeoEdges(rec.shape, spec, &rec.faces, &rec.edges);
+    if (picked.empty()) return js.makeNumber(0);
+    what << "|" << radius;
+    for (const auto& se : picked) what << "," << edges.FindIndex(se.edge);
+  }
+  return js.makeNumber(StoreShape(
+      RememberedOr(DigestOf(what.str(), {rec.shape}), [&] {
+        // Each radius on the body as it was, then all of them together.
+        std::vector<TopoDS_Shape> each;
+        for (const auto& [spec, radius] : sets) {
+          const int made = FilletOne(rec, spec, radius);
+          each.push_back(FetchShape(made));
+          ReleaseStored(made);
+        }
+        return BevelsTogether(rec.shape, each, "fillet");
+      })));
 }
 
 }  // namespace occ

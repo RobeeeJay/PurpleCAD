@@ -14,6 +14,7 @@ import {
   UNIT_SCALE,
 } from "../csgUtils.js";
 import { releaseSolid } from "../solidCache.js";
+import { MM_PER_UNIT } from "../sceneObjects/dimensions.js";
 
 // Preview-result cache: Confirm reuses the geometry the live preview already
 // computed for the SAME inputs instead of re-running the OCC op — the preview
@@ -30,6 +31,7 @@ export const chamferPreviewKey = ({
   amount2,
   segments,
   fullRound,
+  more,
   printPrecision,
 }) =>
   JSON.stringify({
@@ -39,6 +41,7 @@ export const chamferPreviewKey = ({
     amount2: amount2 ?? null,
     segments,
     fullRound: !!fullRound,
+    more: more ?? null,
     printPrecision,
     sid: source?.id,
     p: source?.position,
@@ -80,6 +83,13 @@ export const shiftSelectionToSource = (sel, centerOffset) => {
     faces: (sel.faces || []).map(shiftFace),
   };
 };
+
+// The further sets of a fillet with several radii, at the radii typed in its
+// Edit (mm); undefined for any other bevel.
+export const moreRadii = (prior, moreMm) =>
+  prior?.more && moreMm
+    ? prior.more.map((m, k) => ({ ...m, amount: moreMm[k] / MM_PER_UNIT }))
+    : undefined;
 
 // Open the CREATION overlay to edit a committed chamfer/fillet.  The timeline
 // is restored to the PREVIOUS step so the pre-chamfer body is on screen — the
@@ -135,6 +145,8 @@ export const buildChamferSourceAndSubGeo = ({
     !editing &&
     append &&
     prior?.kind === "chamfer" &&
+    // Its other radii would be lost in the merge.
+    !prior.more &&
     prior.amount === amount &&
     prior.segments === segments
   ) {
@@ -240,6 +252,7 @@ export const commitChamferResult = (
       drawnScale: true,
       source,
       subGeo: storedSubGeo,
+      ...(result.resolvedMore && { more: result.resolvedMore }),
       // The frame subGeo is in: its source's centring.  A relink can later
       // bind a source centred differently, and the rebuild shifts the
       // selection by the difference (regenerateChamfer).

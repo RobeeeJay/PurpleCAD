@@ -193,6 +193,12 @@ test:e2e:podman` runs whatever `purple-cad-e2e` currently is -- it does NOT
   scripts, and terminal commands must use `docker compose up -d --build` (never
   bare `up -d`) so code changes are actually rebuilt into the image. Verify a UI
   change is visible in the running container before calling it done.
+- **Keep a long-lived worktree out of `/tmp`, or commit every day.** macOS
+  deletes files there that nothing has read for about three days: one midnight
+  it took a worktree's `.git` file and 981 tracked files, and left the ones in
+  use. The commits were safe in the main repository. To mend it, write
+  `gitdir: <repo>/.git/worktrees/<name>` back into `.git` and check out only
+  the files `git ls-files -d` lists, so changed ones are kept.
 
 ## Stale IDE diagnostics
 
@@ -514,6 +520,10 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   wide as a face), `occ_block_bevel.cc` (a bevel that runs into something),
   `occ_bevel_past.cc` (a bevel with a hollow in its way),
   `occ_bevel_along.cc` (a round past a notch, hole or post),
+  `occ_bevel_ledge.cc` (a round over a ledge narrower than it, of any outline),
+  `occ_bevel_sets.cc` (one fillet of several radii),
+  `occ_bevel_strip.cc` and `occ_bevel_thin.cc` (rounds either side of a face
+  too narrow for both),
   `occ_bevel_through.cc` (one that takes a whole face beside its edge),
   `occ_corner_chamfer.cc` (a chamfer as wide as a rounded corner's radius), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
@@ -1097,7 +1107,9 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   and passed every check.
 - **One Fusion fillet can bevel several bodies, and their bounds can
   overlap** (`bevelSets.js#bevelParts`): a pick inside several goes to the
-  body whose surface it touches.  Given to the first body instead, a keyboard
+  body whose surface it touches.  A pick inside none goes to the first body on its
+  own: it used to send all the others there with it, and a chess piece stayed
+  sharp without a word.  Given to the first body instead, a keyboard
   case's left half stayed sharp and nothing said so, because the volume check
   after each step skips a body that still carries names Fusion didn't measure
   there; `check.js` now learns when those lumps have been joined in.
@@ -1214,13 +1226,12 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   two rounds of half a wall's thickness exactly; then, as the last resort,
   each on the body as it was, and what each takes cut from it (`BevelApart`,
   occ_block_bevel.cc), where the first bevel changes an edge the next needs.
-  - Two ROUNDS nearer than two radii on one face are refused (`RunTogether`).
-    A Pi case rounds both edges of a 2 mm tab by 1.03 mm: Fusion's STEP has
-    ONE lopsided cylinder there and a tab 0.3 mm shorter. Two rounds come out
-    valid, and 0.06% of the body off, under the import's 0.1% check. No
-    volume check can find it either (the overlap is 0.0001 mm3): it is the
-    distance between the edges that says it. Two CHAMFERS that near are
-    right: a union of cuts, as Fusion makes them.
+  - Two ROUNDS nearer than two radii on one face are refused HERE
+    (`RunTogether`); occ_bevel_strip.cc makes them, below.  **This note used to
+    say a Pi case's two overlapping rounds are one lopsided one in Fusion, and
+    took that for the rule.**  It is what a wall with one side shorter than the
+    radius gets, no other.  Two CHAMFERS that near are right as they are: a
+    union of cuts, as Fusion makes them.
   - A cut can say it is done with a corner held by a 0.11 mm vertex tolerance
     (an air filter's); anything looser than 10 um, or than twice what the
     body came with, is refused.
@@ -1246,6 +1257,36 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
     that happened to suit it. Neither its loose vertex tolerances (5 um) nor
     its cylinders starting on their seam is the cause: both were taken away,
     and it was still refused. Re-import before counting a step as fixed.
+- **Two rounds either side of a face too narrow for both: Fusion's shape
+  depends on what lies beyond it** (`occ_bevel_strip.cc`; read off the surfaces
+  of Fusion's STEP files, volumes matching to 1e-9 cm3). OCC refuses all of
+  them, or gets one 0.02% wrong without a word.
+  - The faces beyond lean together (the two turns add up to under 180 degrees):
+    the narrow face goes, and ONE round joins the two (`FilletOverStrip`).
+  - They are parallel and exactly two radii apart: two rounds that touch, each
+    side made on its own and combined (`FilletBySides`).
+  - Parallel and nearer: one after the other, the second ball resting on the
+    edge the first left, in either order (`FilletThinWall`, occ_bevel_thin.cc). Where one side is
+    shorter than the radius it is one round instead, touching the tall side and
+    resting on the far edge of the short one. On a free-standing test wall
+    Fusion throws away 95% of the wall; that is taken for a fault of its own,
+    since three real parts have the sensible shape.
+  - An outside and an inside edge, a step's riser: the outside round first, on
+    the riser itself, and the inside one rests on that. The other order builds
+    too, 0.7% of the round off. Refused where the two also meet at a corner.
+  - An inside corner at a wall's foot is rounded before the rims, which then run
+    along it (`WithFeet`). The first version left a dimple of 4e-4 r^3 beside
+    the block, which passed every check but a worked-out volume.
+  - Rounding an inside corner can make a rim smooth with an edge nobody picked,
+    and MakeFillet runs on along it. A button's flare had four more edges
+    rounded that way, a sound solid, and Fusion's next radius set then added
+    material. Refused now: a chain counts as smooth on the body as it was.
+  - The order must not decide the shape. Rounding one edge after another as OCC
+    would take them left one of a glasses case's four corners sharp, valid and
+    0.001% off, so `RoundRuns` tries both orders and refuses if they differ.
+  - A trial MakeFillet that faults takes the whole op with it unless the trial
+    has its own `OCC_CATCH_SIGNALS` (`RoundPlain`): the jump goes to the nearest
+    handler, and the op table's is the last.
 - **A hole, slot or pocket within reach of an edge stops MakeFillet, and
   Fusion's round runs on past it.** `BevelPastHollows` (occ_bevel_past.cc, the
   last way tried) closes the hollow up (`BRepAlgoAPI_Defeaturing`), bevels the
@@ -1326,6 +1367,48 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   where MakeFillet had been going all the way round, 0.7% off Fusion. Counting
   matches with Fusion didn't show it, since the case was a miss before and
   after; compare each case with the build before as well.
+- **The far edge a wide round rests on needn't be straight, and then the round
+  hangs lower where the ledge narrows.** A cabinet key's shaft stands on six
+  lobes, each leaving a crescent 1.3 mm wide under a 3 mm round; OCC refused
+  them, and `BevelThroughFace` only knows ledges of one width. `FilletOnLedge`
+  (occ_bevel_ledge.cc) rolls the ball along the wall (flat or a cylinder),
+  lofts what is left behind it and finishes each end with the ball itself.
+  Fusion's surface keeps to that ball within 5 um but for 0.06 mm at the
+  crescents' tips: 26.70 mm3 against 26.60 for the six. It refuses a ledge wide
+  enough to hold the ball anywhere, one with a hole or with a side that isn't
+  square to it, and a wall that stops short of the round. Two traps: a plain
+  `BRepAlgoAPI_Cut` of the piece by the body handed the piece back uncut for
+  five of the six, which made a right union look 12% short (`BalancedBoolean`
+  measures it now); and the ledge's ends need the last ball, not the last
+  section, or the crescent's tips stay sharp (`filletOnLedge.test.js`).
+- **A flat end narrower than the round, beside a CYLINDER, follows the same
+  rule** (`WallSection`, occ_bevel_through.cc): the lips of a glasses case's
+  hinge clip, 1.13 mm across and rounded by 1.7. The ball rolls on the cylinder
+  and rests on the flat end's far edge (`filletOnWall.test.js`). Which way the
+  cylinder runs from the edge is asked by DISTANCE to the face:
+  `BRepClass_FaceClassifier` called the air across the clip's opening part of
+  its wall, and two of four lips were filled in instead of rounded, a valid
+  solid with nothing said.
+- **MakeFillet rounds a whole smooth run from any one of its edges, and which
+  one it starts from decides whether it can.** Of the four edges along one side
+  of an arm opener's slot, one gave a sound round and three a refusal; the
+  other side, its mirror image, built from all four. `fromAnyStart`
+  (occ_bevel.cc) tries each in turn, for one run of up to 8 edges between plain
+  faces. There is no test for it: about 2,500 made-up slots, some with a wall
+  flush with their side as the opener has, all built from every edge.
+- **One fillet of several radii (`regenerator.more`) is a step of its own
+  kind, because rounding in turn is a different shape.** `filletShape`'s fourth
+  argument makes each radius on the body as it was and takes them all off
+  (`BevelsTogether`, occ_bevel_sets.cc). That is Fusion's shape for two rounds
+  crossing at a corner whose third edge stays sharp, and NOT for a corner whose
+  third edge is rounded too, so the import tries together and in turn and keeps
+  the nearer to Fusion's volume (`addBevelSets`). It was first written down as
+  right for a corner of three radii: the blocks that had matched were the
+  crossing ones. `more` has to reach the same places as `amount2`, and is
+  dropped as quietly; a tool click must not append to such a step, which would
+  lose the other radii. A slow one is remembered (`RememberedOr`), keyed by the
+  radii and matched edges: the Cabinet Key's takes 3.8 s and an import asks for
+  it five times.
 - **A fillet that fails can damage the body it was given.** On that wall, a
   refused fillet left three vertices of its INPUT with a tolerance of 27 (270
   mm). Take a body's BREP before an op, not after, when capturing it for a

@@ -194,6 +194,17 @@ export async function addBevel(step, itemId, whole = false) {
   // push/pull's are: the nearest face, however far, rounded the wall beside
   // an emboss the import never built.
   const local = localSelection(item, step);
+  // A fillet's sets of other radii, built with it as one step.
+  const more = step.more?.map((set) => {
+    const picks = localSelection(item, set);
+    return {
+      amount: set.size,
+      subGeo: {
+        edges: picks.edges,
+        faces: picks.faces.map((x) => ({ ...x, onFace: true })),
+      },
+    };
+  });
   const { source, subGeo } = buildChamferSourceAndSubGeo({
     item,
     items: state.items,
@@ -218,6 +229,7 @@ export async function addBevel(step, itemId, whole = false) {
         amount2,
         segments,
         fullRound,
+        more,
         allItems: state.items,
         printPrecision,
       }),
@@ -229,6 +241,7 @@ export async function addBevel(step, itemId, whole = false) {
   try {
     result = await run(false, subGeo);
   } catch (err) {
+    if (more) throw err;
     if (step.edges.length && !step.faces.length) {
       const partial = whole ? null : await partialBevel(step, subGeo, run);
       if (!partial) throw err;
@@ -280,6 +293,7 @@ export async function addBevel(step, itemId, whole = false) {
       ...(angleRad != null && { fusionAngle: true }),
       ...(amount2 != null && { amount2 }),
       ...(fullRound && { fullRound: true }),
+      ...(more && { more }),
       regeneratedAt: printPrecision,
     },
     chamfer ? "Chamfered" : fullRound ? "Rounded off" : "Filleted",

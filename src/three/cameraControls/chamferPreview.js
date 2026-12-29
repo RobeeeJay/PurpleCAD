@@ -18,6 +18,7 @@ import {
   buildChamferSourceAndSubGeo,
   chamferResultTransform,
   chamferPreviewKey,
+  moreRadii,
   stashChamferPreview,
 } from "./chamferCommit.js";
 import { DEFAULT_MESH_COLOR, WIREFRAME_EDGE_COLOR } from "../theme.js";
@@ -59,6 +60,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
     amount2,
     segments,
     fullRound,
+    more,
     items,
     printPrecision,
     ghostItemId,
@@ -76,6 +78,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
         amount2,
         segments,
         fullRound,
+        more,
         allItems: items,
         printPrecision,
       });
@@ -95,6 +98,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
       amount2,
       segments,
       fullRound,
+      more,
       printPrecision,
     });
     if (failure) {
@@ -186,11 +190,13 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
   // stale async results (superseded by a newer call) are discarded.
   // `fullRound`: the radius is half the faces' width, so distanceMm is unused.
   // `secondMm`: the second of two distances, when editing such a chamfer.
+  // `moreMm`: the further radii of a fillet that has several.
   const updateChamferPreview = async (
     distanceMm,
     angleDeg,
     fullRound,
     secondMm = null,
+    moreMm = null,
   ) => {
     const myRequest = ++requestId;
     const { chamferSelectMode, selectedSubGeometry, chamferEditTarget } =
@@ -225,6 +231,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
         : null;
     const fusionAngle =
       angleRad != null && editing && !!chamferEditTarget.prior?.fusionAngle;
+    const more = moreRadii(editing && chamferEditTarget.prior, moreMm);
     const printPrecision = activePrecision();
 
     const { source, subGeo } = buildChamferSourceAndSubGeo({
@@ -251,6 +258,7 @@ export function createChamferPreviewHelpers({ scene, itemsRef, objectsRef }) {
       amount2,
       segments,
       fullRound,
+      more,
       items,
       printPrecision,
       ghostItemId: item.id,

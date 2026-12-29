@@ -839,7 +839,8 @@ export async function executeFusionPlan(
         );
         if (sets.length > 1 && sets[0] === step)
           try {
-            built.push(...(await addBevelSets(sets, bodies)));
+            const made = await addBevelSets(sets, bodies, finished.measured);
+            built.push(...made);
             together.add(entry);
           } catch (err) {
             if (whole) throw err;

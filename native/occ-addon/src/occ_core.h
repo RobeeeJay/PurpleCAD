@@ -356,11 +356,15 @@ TopoDS_Shape FirstBevel(const std::vector<BevelWay>& ways,
                         const std::vector<SelectedEdge>& edges);
 double LengthOf(const std::vector<SelectedEdge>& edges);
 // Whether an edge of one and an edge of the other, both of one face, are less
-// than two bevels apart clear of their ends.  Rounds that near aren't two: on
-// both edges of a 2 mm tab, at 1.03 mm, Fusion makes one lopsided round
-// and shortens the tab by a third of a millimetre.
+// than two bevels apart clear of their ends.  Rounds that near aren't
+// made on the same body: the second rests on what the first left
+// (occ_bevel_thin.cc).
 bool RunTogether(const TopoDS_Shape& body, const std::vector<SelectedEdge>& a,
                  const std::vector<SelectedEdge>& b, double size);
+// The picks and every edge that runs smoothly on from one round a flat face.
+std::vector<SelectedEdge> WithSmoothNeighbours(
+    std::vector<SelectedEdge> picked,
+    const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces);
 // How far what a bevel took may differ from what it should: 0.02%, what two
 // readings of a body `whole` big differ by, and the skin as thick as the
 // body's own tolerance over `area`, which is a bevel's reach times its
@@ -399,6 +403,32 @@ TopoDS_Shape BevelApart(const TopoDS_Shape& body,
 // (occ_bevel_along.cc); null when nothing is, or when it isn't one it can build.
 TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
                          const std::vector<SelectedEdge>& picked, double r);
+
+// Several bevels, each made on `body` as it was, as one (occ_bevel_sets.cc).
+// Throws when they can't be put together.
+TopoDS_Shape BevelsTogether(const TopoDS_Shape& body,
+                            const std::vector<TopoDS_Shape>& each,
+                            const char* what);
+
+// Rounds on both edges of a face too narrow for them: the face goes and one
+// round joins those beyond it (occ_bevel_strip.cc); null when none is.
+TopoDS_Shape FilletOverStrip(const TopoDS_Shape& body,
+                             const std::vector<SelectedEdge>& picked, double r,
+                             const std::vector<BevelWay>& ways);
+// Rounds of half a wall's thickness on both sides of it, inside corners first;
+// null when that isn't what stops them (occ_bevel_strip.cc).
+TopoDS_Shape FilletBySides(const TopoDS_Shape& body,
+                           const std::vector<SelectedEdge>& picked, double r);
+// Rounds on both edges of a straight wall's top, less than twice the radius
+// thick; null when there is no such wall (occ_bevel_thin.cc).
+TopoDS_Shape FilletThinWall(const TopoDS_Shape& body,
+                            const std::vector<SelectedEdge>& picked, double r,
+                            const std::vector<BevelWay>& ways);
+
+// A round in the corner over a flat ledge narrower than it, of any outline
+// (occ_bevel_ledge.cc); null when the picks aren't all such corners.
+TopoDS_Shape FilletOnLedge(const TopoDS_Shape& body,
+                           const std::vector<SelectedEdge>& picked, double r);
 
 // A round wider than a face beside its edge is tall, run over that face and
 // cut off where it meets the face beyond (occ_overflow.cc); null if not so, or

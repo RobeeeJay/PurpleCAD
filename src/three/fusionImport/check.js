@@ -92,6 +92,26 @@ async function bodiesOff(measured, bodies, seconds, slow, joined) {
   return off;
 }
 
+// How far the bodies a way of building a step made are from Fusion's volumes
+// for it, as a share of theirs; null when one can't be compared.  Exact, not
+// off the mesh: two ways can differ by a few parts in a million.
+export const offFusion = (measured, bodies) => async (built) => {
+  let off = 0;
+  for (const id of new Set(built.map((b) => b.id))) {
+    const names = [...bodies].filter(([, i]) => i === id).map(([n]) => n);
+    const fusion = measured?.find((b) => b.name === names[0])?.volume;
+    if (names.length !== 1 || !(fusion > 0)) return null;
+    const s = useStore.getState();
+    const ours = await itemVolume({
+      source: s.items.find((i) => i.id === id),
+      allItems: s.items,
+      printPrecision: activePrecision(s),
+    });
+    off += apart(ours, fusion);
+  }
+  return off;
+};
+
 // Whether Fusion's bodies after a step are in the dump and its files are here.
 export const canBring = (plan, entry, files) =>
   !!plan.fallbacks

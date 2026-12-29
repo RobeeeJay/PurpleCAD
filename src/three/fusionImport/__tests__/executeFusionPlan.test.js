@@ -1707,6 +1707,49 @@ describe("executeFusionPlan", () => {
     expect(v.Right, JSON.stringify(v)).toBeCloseTo(1 - round, 9);
   }, 60000);
 
+  // One more edge, on a body this import never made, used to send the whole
+  // fillet to the first body, and the second stayed sharp without a word.
+  it("fillets two bodies' edges when a third edge is on no body here", async () => {
+    useStore.getState().newDocument();
+    const edge = (x) => ({
+      type: "adsk::fusion::BRepEdge",
+      curve: "Line3D",
+      start: [x, 1, 0],
+      end: [x, 1, 0.5],
+    });
+    const fillet = {
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: {
+          items: ["Left", "Right", "Elsewhere"].map((name) => ({
+            type: "adsk::fusion::BRepBody",
+            name,
+          })),
+        },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+              radius: { expression: "2 mm", value: 0.2 },
+              edges: { items: [edge(1), edge(4), edge(8)] },
+            },
+          ],
+        },
+      },
+    };
+    const round = (0.04 - Math.PI * 0.01) * 0.5;
+    const result = await executeFusionPlan(
+      planFromProbe(twoBlocksProbe([fillet], [0.5 - round, 1 - round])),
+    );
+    const v = blockVolumes();
+    const said = `${JSON.stringify(v)} ${result.notes.join("\n")}`;
+    expect(v.Left, said).toBeCloseTo(0.5 - round, 9);
+    expect(v.Right, said).toBeCloseTo(1 - round, 9);
+  }, 60000);
+
   // A small block in the notch of an L sits inside the L's bounds.  Both held
   // its edge, and the whole fillet then went to the first body, which rounded
   // its own edge and left the block's sharp without a word.
@@ -2705,6 +2748,105 @@ describe("executeFusionPlan", () => {
     };
     return probe;
   };
+
+  // One Fusion fillet of two radii, 1 mm along the block's top front edge and
+  // 2 mm along its top left one.  Made together, each runs the whole of its
+  // edge; made in turn, the second carries on round the first.  Which of them
+  // Fusion makes depends on the corner, so the import keeps the one nearer to
+  // Fusion's volume for the step.
+  it("builds a fillet of two radii the way that gives Fusion's volume", async () => {
+    const plane = (normal, point) => ({
+      type: "adsk::fusion::BRepFace",
+      surface: "Plane",
+      normal,
+      point,
+    });
+    const top = plane([0, 0, 1], [1, 0.5, 0.5]);
+    const set = (mm, start, end, side) => ({
+      type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+      radius: { expression: `${mm} mm`, value: mm / 10 },
+      edges: {
+        items: [
+          {
+            type: "adsk::fusion::BRepEdge",
+            curve: "Line3D",
+            start,
+            end,
+            mid: start.map((v, k) => (v + end[k]) / 2),
+            length: Math.hypot(...start.map((v, k) => v - end[k])),
+            faces: [side, top],
+          },
+        ],
+      },
+    });
+    const sets = [
+      set(1, [0, 0, 0.5], [2, 0, 0.5], plane([0, -1, 0], [1, 0, 0.25])),
+      set(2, [0, 0, 0.5], [0, 1, 0.5], plane([-1, 0, 0], [0, 0.5, 0.25])),
+    ];
+    const build = async (volume) => {
+      useStore.getState().newDocument();
+      const probe = angledChamfer(60);
+      const at = probe.timeline.findIndex((e) => e.name === "Chamfer1");
+      probe.timeline[at] = {
+        ...probe.timeline[at],
+        name: "Fillet1",
+        entityType: "adsk::fusion::FilletFeature",
+        inputs: { edgeSets: { items: sets } },
+        ...(volume && { volumes: [{ name: "Block", volume }] }),
+      };
+      const result = await executeFusionPlan(planFromProbe(probe));
+      const { items, history } = useStore.getState();
+      const block = items
+        .filter((i) => i.name === "Block" && i.visible !== false)
+        .at(-1);
+      const id = buildItemShapeLocal(block, items, activePrecision());
+      return {
+        volume: occAddon.shapeVolume(id, 1e-9),
+        more: block.regenerator.more?.map((m) => m.amount),
+        steps: history.length,
+        notes: result.notes.join("\n"),
+      };
+    };
+    // With nothing to go by they are built in turn, as before.
+    const inTurn = await build(null);
+    expect(inTurn.more, inTurn.notes).toBeUndefined();
+
+    // Each alone, less what both take at the corner.
+    const bite = (r, y) =>
+      y >= r ? 0 : r - Math.sqrt(r * r - (r - y) * (r - y));
+    let shared = 0;
+    for (let k = 0; k < 20000; k++) {
+      const t = (k + 0.5) / 20000;
+      const y = 0.1 * t * t;
+      shared += bite(0.1, y) * bite(0.2, y) * ((0.2 * t) / 20000);
+    }
+    const together =
+      1 - (1 - Math.PI / 4) * (0.1 ** 2 * 2 + 0.2 ** 2 * 1) + shared;
+    expect(
+      Math.abs(inTurn.volume - together),
+      "the two ways differ here",
+    ).toBeGreaterThan(1e-5);
+
+    const one = await build(together);
+    expect(one.volume, one.notes).toBeCloseTo(together, 8);
+    expect(one.more).toEqual([0.2]);
+    expect(one.steps, "one step for the one fillet").toBe(inTurn.steps - 1);
+    await recalculateTimeline(true);
+    const again = useStore
+      .getState()
+      .items.filter((i) => i.name === "Block" && i.visible !== false)
+      .at(-1);
+    expect(again.regenerator.regenFailed).toBeFalsy();
+    expect(measure(again).volume, "recalculated, in mm3").toBeCloseTo(
+      together * 1000,
+      0,
+    );
+
+    const two = await build(inTurn.volume);
+    expect(two.more, two.notes).toBeUndefined();
+    expect(two.volume).toBeCloseTo(inTurn.volume, 10);
+    expect(two.steps).toBe(inTurn.steps);
+  }, 120000);
 
   it("chamfers two distances, the first on the face the edge runs along", async () => {
     useStore.getState().newDocument();

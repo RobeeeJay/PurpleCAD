@@ -883,7 +883,15 @@ export function buildItemShapeLocal(item, allItems = [], precision = null) {
               )
             : r.fullRound
               ? occ.fullRoundFaces(sourceId, subGeo, amount)
-              : occ.filletShape(sourceId, subGeo, amount);
+              : occ.filletShape(
+                  sourceId,
+                  subGeo,
+                  amount,
+                  (r.more ?? []).map((m) => ({
+                    amount: m.amount,
+                    subGeo: stretchSelection(m.subGeo, s),
+                  })),
+                );
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -1448,6 +1456,8 @@ async function chamferOrFilletItem({
   amount2,
   segments,
   fullRound,
+  // A fillet's further radii, { subGeo, amount } each (occ_bevel_sets.cc).
+  more,
   allItems,
   printPrecision,
 }) {
@@ -1477,12 +1487,26 @@ async function chamferOrFilletItem({
   // frame it was picked in.
   let drawnSubGeo = stretchSelection(subGeo, s);
   let resolvedSubGeo = subGeo;
+  let drawnMore = (more ?? []).map((m) => ({
+    amount: m.amount,
+    subGeo: stretchSelection(m.subGeo, s),
+  }));
+  let resolvedMore = more;
   try {
     try {
       drawnSubGeo = occ.enrichSubGeo(sourceId, drawnSubGeo) || drawnSubGeo;
       resolvedSubGeo = stretchSelection(drawnSubGeo, s, true);
+      drawnMore = drawnMore.map((m) => ({
+        amount: m.amount,
+        subGeo: occ.enrichSubGeo(sourceId, m.subGeo) || m.subGeo,
+      }));
+      resolvedMore = drawnMore.map((m) => ({
+        amount: m.amount,
+        subGeo: stretchSelection(m.subGeo, s, true),
+      }));
     } catch {
       resolvedSubGeo = subGeo;
+      resolvedMore = more;
     }
     resultId =
       segments === 1
@@ -1496,7 +1520,7 @@ async function chamferOrFilletItem({
           )
         : fullRound
           ? occ.fullRoundFaces(sourceId, drawnSubGeo, amount)
-          : occ.filletShape(sourceId, drawnSubGeo, amount);
+          : occ.filletShape(sourceId, drawnSubGeo, amount, drawnMore);
   } finally {
     if (ownsSource) occ.releaseShape(sourceId);
   }
@@ -1550,6 +1574,7 @@ async function chamferOrFilletItem({
     },
     centerOffset: { cx, cy, cz },
     resolvedSubGeo,
+    ...(more?.length ? { resolvedMore } : null),
     ...(retainResult ? { shapeId } : null),
   };
 }

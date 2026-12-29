@@ -84,6 +84,11 @@ describe("chamfer preview cache", () => {
     // An imported chamfer's rule and second distance change its geometry too.
     expect(chamferPreviewKey({ ...recipe, fusionAngle: true })).not.toBe(base);
     expect(chamferPreviewKey({ ...recipe, amount2: 0.5 })).not.toBe(base);
+    // So do a fillet's other radii.
+    const more = (amount) => [{ amount, subGeo: { edges: [2], faces: [] } }];
+    const two = chamferPreviewKey({ ...recipe, more: more(0.5) });
+    expect(two).not.toBe(base);
+    expect(chamferPreviewKey({ ...recipe, more: more(0.6) })).not.toBe(two);
     expect(chamferPreviewKey({ ...recipe, printPrecision: 0.01 })).not.toBe(
       base,
     );
