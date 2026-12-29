@@ -104,6 +104,70 @@ describe("an extrude built from its exact curves", () => {
     }
   }, 30000);
 
+  // Curves are joined where their ends come within 1e-4, and OCC won't run one
+  // to a corner that isn't on it: such a wall was built as eight flat facets
+  // or more, with nothing said, and later fillets were refused along it.
+  // Each outline below is closed by curves half that far apart.
+  const nearlyMeeting = {
+    "a spline and a line": [
+      line(-2, 0, 2, 0),
+      {
+        type: "bezier",
+        p0: { x: -0.5, y: 5e-5 },
+        p1: { x: -0.5, y: 1 },
+        p2: { x: 0.5, y: 1 },
+        p3: { x: 0.5, y: -5e-5 },
+      },
+    ],
+    // The arcs' circles only touch, so no one corner is on both.
+    "two arcs that touch": [
+      {
+        type: "arc",
+        cx: 0,
+        cy: 0,
+        r: 1,
+        startAngle: Math.PI / 2,
+        endAngle: Math.PI,
+      },
+      {
+        type: "arc",
+        cx: 0,
+        cy: 3 + 5e-5,
+        r: 2,
+        startAngle: 1.5 * Math.PI,
+        endAngle: 2 * Math.PI,
+      },
+      line(2, 3 + 5e-5, 2, 0),
+      line(2, 0, -1, 0),
+    ],
+  };
+  for (const [name, shapes] of Object.entries(nearlyMeeting))
+    it(`has one wall a curve where ${name} only nearly meet`, async () => {
+      const [region] = regionsWithShapes(shapes, 32, 0.05);
+      const { outer } = region.curves;
+      const straight =
+        region.polygon.length - outer.reduce((t, r) => t + r.count, 0);
+      const item = plate(true);
+      item.profile = {
+        sketchId: 1,
+        polygon2D: region.polygon,
+        holes: [],
+        loopShapes: region.loopShapes,
+        curves2D: region.curves,
+        profileCentroid: polyAreaCentroid(region.polygon),
+      };
+      const args = {
+        items: [item],
+        allItems: [{ ...sketch, shapes }, item],
+        precision: 0.05,
+      };
+      for (const impl of [ops, bridge]) {
+        const step = await impl.exportSTEP(JSON.parse(JSON.stringify(args)));
+        expect(faceCounts(step).faces).toBe(2 + straight + outer.length);
+      }
+      expect(outer.length).toBe(shapes.filter((s) => s.type !== "line").length);
+    }, 30000);
+
   // Mirror, pattern and the Rotate tool turn an ellipse by its `rotation`,
   // and the addon built every ellipse axis-aligned: a turned one extruded
   // unturned.  The extrude is centred on the ellipse, so every vertex of

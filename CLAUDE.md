@@ -2044,6 +2044,17 @@ Established landmines (each was a real bug — extend this list, never shrink it
   only since the upgrade has the profiles under it pinned back to facets
   (`curves2D: null`, never upgraded again) and the pass re-run
   (`upgradeProfileCurves.test.js`). Keep `null` distinct from `undefined`.
+  **A curve has to end ON its corner.** The region finder joins ends up to
+  1e-4 apart, OCC won't run a curve to a corner that isn't on it, and
+  `BuildCurveWire` then built the wall as flat facets and said nothing: 23
+  sketches in the Fusion dumps had such walls, and later fillets were refused
+  along them. `settledPieces` (loopPieces.js) moves the corner onto the curves
+  that meet there, and a bezier's end to the corner with the direction it
+  leaves in kept. Arcs that only touch have no point on both, so there the
+  corner's tolerance covers the gap instead. Tell which way round a corner the
+  curves leave (`arrangementFaces`) from the pieces as they were DRAWN: from
+  the moved ones, a spline leaving a line at a hair's angle crossed over it
+  and the outline was lost.
   Cogs and text carry runs too: a cog's root, fillet and tip arcs, built
   fresh from its parameters -- NOT its involute flanks, which stay segments:
   as a B-spline through the samples (run type `interp`, still in the addon)

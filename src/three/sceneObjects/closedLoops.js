@@ -14,7 +14,7 @@ import {
 } from "./polygonUtil.js";
 import { cogShapeLoops } from "../cogGeometry.js";
 import { appendSamples, arrangementFaces } from "./arrangementFaces.js";
-import { dividePieces } from "./loopPieces.js";
+import { dividePieces, settledPieces } from "./loopPieces.js";
 import { cachedLoops } from "./loopCache.js";
 import { MM_PER_UNIT } from "./dimensions.js";
 
@@ -266,6 +266,7 @@ function searchLoops(shapes, curveSegments, precision) {
     if (n >= 0) (p.along ? alongNodes : dividedOtherwise).add(n);
   }
   for (const n of dividedOtherwise) alongNodes.delete(n);
+  const settled = settledPieces(subEntries, shapeNodes, nodes, EPS);
   const alongOneLine = (a, b) => {
     const ax = a.x2 - a.x1,
       ay = a.y2 - a.y1,
@@ -293,14 +294,14 @@ function searchLoops(shapes, curveSegments, precision) {
     const first = steps.findIndex((_, k) => !joins(k));
     if (first < 0)
       return steps.map((st) => ({
-        shape: subEntries[st.si].shape,
+        shape: settled[st.si],
         fwd: st.fwd,
       }));
     const out = [];
     for (let m = 0; m < n; m++) {
       const k = (first + m) % n;
       const st = steps[k];
-      const sh = subEntries[st.si].shape;
+      const sh = settled[st.si];
       if (m > 0 && joins(k)) {
         const last = out[out.length - 1];
         const e = endOf(sh, st.fwd);
@@ -361,8 +362,8 @@ function searchLoops(shapes, curveSegments, precision) {
         cycleKeys.add(cycleKey);
         const sn1 = shapeNodes[si1],
           sn2 = shapeNodes[si2];
-        const sh1 = subEntries[si1].shape,
-          sh2 = subEntries[si2].shape;
+        const sh1 = settled[si1],
+          sh2 = settled[si2];
         const ang1 = pieceSweep(sh1);
         const ang2 = pieceSweep(sh2);
         const poly = [];
