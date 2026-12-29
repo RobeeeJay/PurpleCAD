@@ -679,6 +679,98 @@ test.describe.serial("Fusion import", () => {
     expect(done.front, "edited, down the front").toBeCloseTo(3, 6);
   });
 
+  // One Fusion fillet of 1 mm along the block's top front edge and 2 mm along
+  // its top left one, which Fusion makes as if each were alone.  The tool
+  // makes no such fillet itself, so its Edit shows the second radius too;
+  // dropping it would leave that edge sharp.
+  test("an imported fillet of two radii edits both", async () => {
+    await call("document.new", { discardCurrent: true });
+    const block = JSON.parse(probe);
+    const set = (mm, start, end) => ({
+      type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+      radius: { expression: `${mm} mm`, value: mm / 10 },
+      edges: {
+        items: [
+          {
+            type: "adsk::fusion::BRepEdge",
+            curve: "Line3D",
+            start,
+            end,
+            mid: start.map((v, k) => (v + end[k]) / 2),
+            length: Math.hypot(...start.map((v, k) => v - end[k])),
+          },
+        ],
+      },
+    });
+    block.timeline[2] = {
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Block" }] },
+      },
+      // Each round's quarter strip, less the 0.0002535 cm3 both take at the
+      // corner.
+      volumes: [
+        {
+          name: "Block",
+          volume: 1 - (1 - Math.PI / 4) * (0.02 + 0.04) + 0.0002535,
+        },
+      ],
+      inputs: {
+        edgeSets: {
+          items: [
+            set(1, [0, 0, 0.5], [2, 0, 0.5]),
+            set(2, [0, 0, 0.5], [0, 1, 0.5]),
+          ],
+        },
+      },
+    };
+    const r = await call("document.importFusion", { probe: block });
+    expect(r.ok, JSON.stringify(r.error)).toBe(true);
+    expect(r.result.ok, r.result.notes.join("\n")).toBe(true);
+    const regen = () =>
+      page.evaluate(() => {
+        const s = window.__store.getState();
+        const body = s.items
+          .filter((i) => i.name === "Block" && i.visible !== false)
+          .at(-1);
+        return {
+          amount: body?.regenerator?.amount,
+          more: body?.regenerator?.more?.map((m) => m.amount),
+          failed: !!body?.regenerator?.regenFailed,
+          error: s.toolError,
+        };
+      });
+    expect(await regen()).toMatchObject({ amount: 0.1, more: [0.2] });
+
+    await page
+      .locator(
+        tip("Edit fillet — reopens the creation overlay", { exact: false }),
+      )
+      .click();
+    const overlay = page.locator(".sketch-distance-input-overlay");
+    await expect(overlay).toBeVisible();
+    const second = overlay.getByLabel(
+      "Radius of this fillet's set 2, on 1 edge of its own.",
+    );
+    await expect(overlay.locator("input").first()).toHaveValue("1");
+    await expect(second).toHaveValue("2");
+    await second.fill("3");
+    await page.locator(tip("Confirm — apply the fillet")).click();
+    await expect
+      .poll(async () => {
+        const now = await regen();
+        return !!now.error || Math.abs((now.more?.[0] ?? 0) - 0.3) < 1e-9;
+      })
+      .toBe(true)
+      .catch(() => {});
+    const done = await regen();
+    expect(done.error, "the dialog refused the edit").toBeNull();
+    expect(done.failed).toBe(false);
+    expect(done.amount).toBeCloseTo(0.1, 9);
+    expect(done.more?.[0]).toBeCloseTo(0.3, 9);
+  });
+
   test("the saved part reopens", async () => {
     const reopened = await importPartPcad(page, pcadFile);
     expect(reopened.solids).toBe(1);

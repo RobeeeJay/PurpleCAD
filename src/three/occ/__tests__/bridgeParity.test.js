@@ -295,6 +295,78 @@ describe("occOps.js ↔ occ-bridge.cjs parity", () => {
     });
   }, 30000);
 
+  // A fillet of two radii, crossing at a corner.  Dropped anywhere, the second
+  // leaves its edge sharp and nothing says so, so each result is measured: on
+  // a body stretched along x, and rebuilt by a later step.
+  it("fillet of two radii", async () => {
+    const c = cube(2, { scale: { x: 1.5, y: 1, z: 1 } });
+    const args = {
+      source: c,
+      subGeo: edgeYZ,
+      amount: 0.3,
+      more: [
+        {
+          amount: 0.5,
+          subGeo: {
+            edges: [{ ax: -1, ay: 1, az: -1, bx: -1, by: 1, bz: 1 }],
+            faces: [],
+          },
+        },
+      ],
+      segments: 3,
+      allItems: [c],
+      printPrecision: 0.05,
+    };
+    const made = await parity("chamferOrFilletItem", args);
+    expect(made.resolvedMore.map((m) => m.amount)).toEqual([0.5]);
+    const filleted = {
+      ...c,
+      scale: S,
+      type: "csg",
+      geometryData: made.geometryData,
+      regenerator: {
+        kind: "chamfer",
+        source: c,
+        drawnScale: c.scale,
+        subGeo: args.subGeo,
+        amount: 0.3,
+        more: args.more,
+        segments: 3,
+        centerOffset: made.centerOffset,
+      },
+    };
+    // How far the top (y max) is from the sides both rounds take it off.
+    const inset = ({ geometryData: { positions: p } }) => {
+      const at = [0, 1, 2].map((k) => p.filter((_, i) => i % 3 === k));
+      const top = Math.max(...at[1]);
+      const flat = at[1].map((y, i) => Math.abs(y - top) < 1e-6 && i);
+      const on = flat.filter((i) => i !== false);
+      return {
+        x: Math.min(...on.map((i) => at[0][i])) - Math.min(...at[0]),
+        z: Math.max(...at[2]) - Math.max(...on.map((i) => at[2][i])),
+      };
+    };
+    const hole = {
+      source: filleted,
+      thickness: 0.05,
+      allItems: [filleted],
+      printPrecision: 0.05,
+    };
+    const clone = (v) => JSON.parse(JSON.stringify(v));
+    for (const [name, impl] of [
+      ["occOps", ops],
+      ["bridge", bridge],
+    ])
+      for (const [when, result] of [
+        ["made", await impl.chamferOrFilletItem(clone(args))],
+        ["rebuilt", await impl.shellItem(clone(hole))],
+      ]) {
+        const { x, z } = inset(result);
+        expect(x, `${name}, ${when}: the 0.5 round`).toBeCloseTo(0.5, 5);
+        expect(z, `${name}, ${when}: the 0.3 round`).toBeCloseTo(0.3, 5);
+      }
+  }, 60000);
+
   // A cup's wall top, rounded off: a Boolean source, and the round routed
   // through `fullRound` in both implementations.
   it("full-round fillet", async () => {

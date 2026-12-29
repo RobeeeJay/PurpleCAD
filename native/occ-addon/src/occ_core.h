@@ -400,6 +400,12 @@ TopoDS_Shape BevelApart(const TopoDS_Shape& body,
 TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
                          const std::vector<SelectedEdge>& picked, double r);
 
+// Several bevels, each made on `body` as it was, as one (occ_bevel_sets.cc).
+// Throws when they can't be put together.
+TopoDS_Shape BevelsTogether(const TopoDS_Shape& body,
+                            const std::vector<TopoDS_Shape>& each,
+                            const char* what);
+
 // A round in the corner over a flat ledge narrower than it, of any outline
 // (occ_bevel_ledge.cc); null when the picks aren't all such corners.
 TopoDS_Shape FilletOnLedge(const TopoDS_Shape& body,

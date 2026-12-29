@@ -76,6 +76,7 @@ add_library(occ_core OBJECT
   src/occ_bevel.cc
   src/occ_bevel_along.cc
   src/occ_bevel_ledge.cc
+  src/occ_bevel_sets.cc
   src/occ_bevel_through.cc
   src/occ_overflow.cc
   src/occ_corner_chamfer.cc

@@ -515,6 +515,7 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   `occ_bevel_past.cc` (a bevel with a hollow in its way),
   `occ_bevel_along.cc` (a round past a notch, hole or post),
   `occ_bevel_ledge.cc` (a round over a ledge narrower than it, of any outline),
+  `occ_bevel_sets.cc` (one fillet of several radii),
   `occ_bevel_through.cc` (one that takes a whole face beside its edge),
   `occ_corner_chamfer.cc` (a chamfer as wide as a rounded corner's radius), `occ_round.cc` (full round),
   `occ_wrap.cc` (exact wrapped emboss reliefs),
@@ -1356,6 +1357,19 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   (occ_bevel.cc) tries each in turn, for one run of up to 8 edges between plain
   faces. There is no test for it: about 2,500 made-up slots, some with a wall
   flush with their side as the opener has, all built from every edge.
+- **One fillet of several radii (`regenerator.more`) is a step of its own
+  kind, because rounding in turn is a different shape.** `filletShape`'s fourth
+  argument makes each radius on the body as it was and takes them all off
+  (`BevelsTogether`, occ_bevel_sets.cc). That is Fusion's shape for two rounds
+  crossing at a corner whose third edge stays sharp, and NOT for a corner whose
+  third edge is rounded too, so the import tries together and in turn and keeps
+  the nearer to Fusion's volume (`addBevelSets`). It was first written down as
+  right for a corner of three radii: the blocks that had matched were the
+  crossing ones. `more` has to reach the same places as `amount2`, and is
+  dropped as quietly; a tool click must not append to such a step, which would
+  lose the other radii. A slow one is remembered (`RememberedOr`), keyed by the
+  radii and matched edges: the Cabinet Key's takes 3.8 s and an import asks for
+  it five times.
 - **A fillet that fails can damage the body it was given.** On that wall, a
   refused fillet left three vertices of its INPUT with a tolerance of 27 (270
   mm). Take a body's BREP before an op, not after, when capturing it for a

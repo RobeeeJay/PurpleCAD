@@ -1,6 +1,7 @@
 // Bevels: chamfer and fillet.  Whether one broke the body it was made on is
 // occ_bevel_check.cc's to say.
 #include "occ_core.h"
+#include <sstream>
 #include <memory>
 #include <ShapeBuild_ReShape.hxx>
 #include <ShapeUpgrade_ShapeDivideAngle.hxx>
@@ -370,16 +371,11 @@ static bool BetweenPlainFaces(const TopoDS_Shape& s,
 
 // filletShape(id, subGeo, radius) → newShapeId
 // Mirrors filletShapeBy() from operations.js.
-Val FilletShape(Js& js) {
-  int id        = js.int32(js[0]);
-  Val sg = js[1];
-  double radius = js.num(js[2], 0.05);
-
-  ShapeRecord rec = FetchRecord(id);
+static int FilletOne(const ShapeRecord& rec, const EdgeFaceSpec& spec,
+                     double radius) {
   const TopoDS_Shape& shape = rec.shape;
-  EdgeFaceSpec spec  = ParseSubGeo(js, sg);
   if (spec.edges.empty() && spec.faces.empty()) {
-    return js.makeNumber(StoreShape(shape));
+    return StoreShape(shape);
   }
 
   // The picks are matched once, on the body itself, and carried into each
@@ -388,7 +384,7 @@ Val FilletShape(Js& js) {
   // split, an arc no longer passes through both of its stored points, and the
   // retry filleted the rest without it (RequireAllPicked).
   const auto picked = SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges);
-  if (picked.empty()) return js.makeNumber(0);
+  if (picked.empty()) return 0;
   std::vector<TopoDS_Edge> pickedEdges;
   for (const auto& se : picked) pickedEdges.push_back(se.edge);
 
@@ -589,24 +585,63 @@ Val FilletShape(Js& js) {
                                   const std::vector<SelectedEdge>& es) {
         return FilletAlong(s, es, radius);
       }}))
-    return js.makeNumber(made);
+    return made;
   try {
     const TopoDS_Shape result = built(pickedEdges);
-    if (result.IsNull()) return js.makeNumber(0);
-    return js.makeNumber(StoreShape(result));
+    if (result.IsNull()) return 0;
+    return StoreShape(result);
   } catch (const InvalidBevel& e) {
-    if (const int made = past()) return js.makeNumber(made);
+    if (const int made = past()) return made;
     throw std::runtime_error(e.what());
   } catch (const std::exception& e) {
     // Same two causes as chamfer (see ChamferShape): too-large radius for the
     // material, or a set of edges OCC can't roll together — a small radius
     // rules out neither.
     fprintf(stderr, "[occ] fillet failed: %s\n", e.what());
-    if (const int made = past()) return js.makeNumber(made);
+    if (const int made = past()) return made;
     throw std::runtime_error(
         "Fillet failed — try a smaller radius, fewer edges, or the whole "
         "face.");
   }
+}
+
+Val FilletShape(Js& js) {
+  const ShapeRecord rec = FetchRecord(js.int32(js[0]));
+  std::vector<std::pair<EdgeFaceSpec, double>> sets = {
+      {ParseSubGeo(js, js[1]), js.num(js[2], 0.05)}};
+  const Val more = js[3];
+  if (js.isArray(more))
+    for (uint32_t i = 0; i < js.length(more); i++) {
+      const Val set = js.at(more, i);
+      sets.push_back({ParseSubGeo(js, js.get(set, "subGeo")),
+                      js.num(js.get(set, "amount"), 0.05)});
+    }
+  if (sets.size() == 1)
+    return js.makeNumber(FilletOne(rec, sets[0].first, sets[0].second));
+
+  // The radii and the edges each is for, to remember a slow one by.
+  TopTools_IndexedMapOfShape edges;
+  TopExp::MapShapes(rec.shape, TopAbs_EDGE, edges);
+  std::ostringstream what;
+  what << std::hexfloat << "fillet";
+  for (const auto& [spec, radius] : sets) {
+    const auto picked =
+        SelectSubGeoEdges(rec.shape, spec, &rec.faces, &rec.edges);
+    if (picked.empty()) return js.makeNumber(0);
+    what << "|" << radius;
+    for (const auto& se : picked) what << "," << edges.FindIndex(se.edge);
+  }
+  return js.makeNumber(StoreShape(
+      RememberedOr(DigestOf(what.str(), {rec.shape}), [&] {
+        // Each radius on the body as it was, then all of them together.
+        std::vector<TopoDS_Shape> each;
+        for (const auto& [spec, radius] : sets) {
+          const int made = FilletOne(rec, spec, radius);
+          each.push_back(FetchShape(made));
+          ReleaseStored(made);
+        }
+        return BevelsTogether(rec.shape, each, "fillet");
+      })));
 }
 
 }  // namespace occ

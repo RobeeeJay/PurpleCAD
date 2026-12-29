@@ -1,6 +1,6 @@
-// Fusion rounds all of a fillet's edge sets at once, whatever their radii; a
-// PurpleCAD fillet has one radius, so they are built one after the other, and
-// where they meet, the order decides whether OCC can build them at all.
+// Fusion rounds all of a fillet's edge sets at once, whatever their radii.
+// Here they are one fillet with several radii, or one after the other, where
+// the order decides whether OCC can build them at all.
 import * as THREE from "three";
 import { useStore } from "../../store";
 import { waitForSettled } from "../../api/settle.js";
@@ -8,6 +8,7 @@ import { worldBox } from "../cameraControls/extrudeBoolean.js";
 import { tessellateItem } from "../occClient.js";
 import { activePrecision } from "../resolution.js";
 import { addBevel, localSelection } from "./bodyEdits.js";
+import { offFusion } from "./check.js";
 
 // The orders worth trying, each a list of steps: Fusion's own; the sets of one
 // radius as one fillet, the largest radius first, so a smaller round rolls
@@ -37,28 +38,74 @@ export function bevelOrders(sets) {
   );
 }
 
-// Builds the sets in the first of those orders OCC takes whole, leaving no
-// trace of the others.  Returns what was built, or throws the first order's
+// Near enough to Fusion's volume to look no further, as a share of the body.
+const EXACT = 1e-6;
+
+// Builds the sets, leaving no trace of the ways not taken.  Where two edges of
+// different radii cross and the third stays sharp, Fusion makes each on the
+// sharp body; where the third is rounded too, or two rounds share a narrow
+// face, its body is the one the largest or the smallest leaves for the next
+// (fusionImport/README.md).  So the sets are tried together as one fillet and
+// then in turn, in the first order OCC takes whole, and the nearer to
+// Fusion's volumes for the step (`measured`) stays, or the way in turn when
+// those aren't known.  Returns what was built, or throws the first order's
 // refusal.
-export async function addBevelSets(sets, bodies) {
+export async function addBevelSets(sets, bodies, measured) {
+  const off = offFusion(measured, bodies);
   let refusal = null;
-  for (const order of bevelOrders(sets)) {
+  const build = async (steps) => {
     const built = [];
     try {
-      for (const step of order)
+      for (const step of steps)
         for (const [id, part] of await bevelParts(step, bodies)) {
           await addBevel(part, id, true);
           built.push({ step: step.name, id });
         }
       return built;
     } catch (err) {
-      refusal ??= err;
-      await waitForSettled();
-      for (let k = 0; k < built.length; k++) useStore.getState().undo();
-      await waitForSettled();
+      refusal = err;
+      await takeBack(built);
+      return null;
     }
+  };
+  const takeBack = async (built) => {
+    await waitForSettled();
+    for (let k = 0; k < built.length; k++) useStore.getState().undo();
+    await waitForSettled();
+  };
+
+  const together = await asOne(sets, bodies);
+  const first = together && (await build([together]));
+  const firstOff = first && (await off(first));
+  if (firstOff != null && firstOff <= EXACT) return first;
+  if (first) await takeBack(first);
+
+  refusal = null;
+  let firstRefusal = null;
+  for (const order of bevelOrders(sets)) {
+    const built = await build(order);
+    firstRefusal ??= refusal;
+    if (!built) continue;
+    const inTurn = await off(built);
+    if (firstOff == null || inTurn == null || inTurn <= firstOff) return built;
+    await takeBack(built);
+    break;
   }
-  throw refusal;
+  if (first) return build([together]);
+  throw firstRefusal;
+}
+
+// The sets as one fillet of several radii, those of one radius joined; null
+// when they have only one, or run on several bodies.
+async function asOne(sets, bodies) {
+  const bySize = bevelOrders(sets).find(
+    (o) => new Set(o.map((s) => s.size)).size === o.length,
+  );
+  if (!bySize || bySize.length < 2) return null;
+  for (const s of sets)
+    if ((await bevelParts(s, bodies)).length > 1) return null;
+  const [first, ...more] = bySize;
+  return { ...first, name: sets[0].name.replace(/ \(\d+\)$/, ""), more };
 }
 
 const drawn = async (item, allItems) =>

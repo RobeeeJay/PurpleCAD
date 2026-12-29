@@ -168,15 +168,17 @@ export async function regenerateChamfer(
   );
   // A sketch edit moves the polygon edges a side-face chamfer was bound to —
   // re-point the face selections at the live edges so OCC can still find them.
-  const subGeo = remapExtrudeFaceSelections(
-    selectionInSourceFrame(
-      withoutAppliedEdges(rawSubGeo, source),
-      regenerator,
+  const placed = (sel) =>
+    remapExtrudeFaceSelections(
+      selectionInSourceFrame(sel, regenerator, source),
+      regenerator.source,
       source,
-    ),
-    regenerator.source,
-    source,
-  );
+    );
+  const subGeo = placed(withoutAppliedEdges(rawSubGeo, source));
+  const more = regenerator.more?.map((m) => ({
+    amount: m.amount,
+    subGeo: placed(m.subGeo),
+  }));
   // A no-match throws inside chamferOrFilletItem; swallow it so one
   // un-resolvable chamfer keeps its last-good geometry instead of aborting the
   // whole timeline recalc (which left every downstream step stale).
@@ -191,6 +193,7 @@ export async function regenerateChamfer(
       amount2: regenerator.amount2 ?? null,
       segments: regenerator.segments,
       fullRound: regenerator.fullRound,
+      more,
       allItems: liveItems,
       printPrecision,
       ...(solidOpts || {}),

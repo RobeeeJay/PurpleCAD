@@ -76,4 +76,44 @@ describe("chamfer preview", () => {
     expect(short, "the first distance").toBeCloseTo(0.2, 6);
     expect(long, "the second distance").toBeCloseTo(0.5, 6);
   }, 60000);
+
+  // Editing an imported fillet of two radii, the second changed from 3 mm to
+  // 6 mm: along the cube's top left edge, beside the first's.
+  it("shows a fillet of two radii being edited with both", async () => {
+    const left = { ax: -1, ay: 1, az: -1, bx: -1, by: 1, bz: 1 };
+    useStore.setState({
+      chamferSelectMode: "fillet",
+      selectedSubGeometry: { itemId: 1, edges: [edge], faces: [] },
+      chamferEditTarget: {
+        itemId: 1,
+        entryId: "e1",
+        prior: {
+          kind: "chamfer",
+          amount: 0.2,
+          segments: 3,
+          more: [{ amount: 0.3, subGeo: { edges: [left], faces: [] } }],
+        },
+      },
+    });
+    const scene = new THREE.Scene();
+    const { updateChamferPreview } = createChamferPreviewHelpers({
+      scene,
+      itemsRef: { current: [cube] },
+      objectsRef: { current: {} },
+    });
+    await updateChamferPreview(2, 45, false, null, [6]);
+    expect(useStore.getState().toolError).toBeFalsy();
+    const group = scene.children.find((c) => c.type === "Group");
+    const p = group.children[0].geometry.attributes.position.array;
+    const at = [0, 1, 2].map((k) => p.filter((_, i) => i % 3 === k));
+    const top = Math.max(...at[1]);
+    let [x, z] = [Infinity, -Infinity];
+    at[1].forEach((y, i) => {
+      if (Math.abs(y - top) > 1e-6) return;
+      x = Math.min(x, at[0][i]);
+      z = Math.max(z, at[2][i]);
+    });
+    expect(x - Math.min(...at[0]), "the second radius").toBeCloseTo(0.6, 5);
+    expect(Math.max(...at[2]) - z, "the first radius").toBeCloseTo(0.2, 5);
+  }, 60000);
 });

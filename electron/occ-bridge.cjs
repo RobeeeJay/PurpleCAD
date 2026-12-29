@@ -954,7 +954,7 @@ function buildItemShapeLocal(item, allItems, precision) {
           ? occ.chamferShape(sourceId, subGeo, amount, regen.angleRad ?? null, !!regen.fusionAngle, regen.amount2 ?? null)
           : regen.fullRound
             ? occ.fullRoundFaces(sourceId, subGeo, amount)
-            : occ.filletShape(sourceId, subGeo, amount);
+            : occ.filletShape(sourceId, subGeo, amount, (regen.more ?? []).map((m) => ({ amount: m.amount, subGeo: stretchSelection(m.subGeo, s) })));
       } finally {
         occ.releaseShape(sourceId);
       }
@@ -1326,7 +1326,7 @@ function performCsg({ selectedItems, allItems, operation, printPrecision }) {
   };
 }
 
-function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amount, angleRad, fusionAngle, amount2, segments, fullRound, allItems, printPrecision }) {
+function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amount, angleRad, fusionAngle, amount2, segments, fullRound, more, allItems, printPrecision }) {
   // JIT-timeline model (mirrors occOps.js): chamfer a CACHED input solid when
   // one is handed in, and retain the result solid for the next op to chain off.
   const { id: sourceId, owns: ownsSource, s } = drawnSourceSolid(sourceShapeId, source, allItems, printPrecision);
@@ -1343,18 +1343,24 @@ function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amou
   // On the source as drawn; the stored selection stays in its picked frame.
   let drawnSubGeo = stretchSelection(subGeo, s);
   let resolvedSubGeo = subGeo;
+  // A fillet's further radii, { subGeo, amount } each (mirrors occOps.js).
+  let drawnMore = (more ?? []).map((m) => ({ amount: m.amount, subGeo: stretchSelection(m.subGeo, s) }));
+  let resolvedMore = more;
   try {
     try {
       drawnSubGeo = occ.enrichSubGeo(sourceId, drawnSubGeo) || drawnSubGeo;
       resolvedSubGeo = stretchSelection(drawnSubGeo, s, true);
+      drawnMore = drawnMore.map((m) => ({ amount: m.amount, subGeo: occ.enrichSubGeo(sourceId, m.subGeo) || m.subGeo }));
+      resolvedMore = drawnMore.map((m) => ({ amount: m.amount, subGeo: stretchSelection(m.subGeo, s, true) }));
     } catch {
       resolvedSubGeo = subGeo;
+      resolvedMore = more;
     }
     resultId = segments === 1
       ? occ.chamferShape(sourceId, drawnSubGeo, amount, angleRad ?? null, !!fusionAngle, amount2 ?? null)
       : fullRound
         ? occ.fullRoundFaces(sourceId, drawnSubGeo, amount)
-        : occ.filletShape(sourceId, drawnSubGeo, amount);
+        : occ.filletShape(sourceId, drawnSubGeo, amount, drawnMore);
   } finally {
     if (ownsSource) occ.releaseShape(sourceId);
   }
@@ -1397,6 +1403,7 @@ function chamferOrFilletItem({ source, sourceShapeId, retainResult, subGeo, amou
     geometryData: { positions: centered, normals: null, indices: Array.from(tess.indices), edges: tess.edges ? Array.from(tess.edges) : null },
     centerOffset: { cx, cy, cz },
     resolvedSubGeo,
+    ...(more?.length ? { resolvedMore } : null),
     ...(retainResult ? { shapeId } : null),
   };
 }
