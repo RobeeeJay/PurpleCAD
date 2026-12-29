@@ -1341,6 +1341,14 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   five of the six, which made a right union look 12% short (`BalancedBoolean`
   measures it now); and the ledge's ends need the last ball, not the last
   section, or the crescent's tips stay sharp (`filletOnLedge.test.js`).
+- **A flat end narrower than the round, beside a CYLINDER, follows the same
+  rule** (`WallSection`, occ_bevel_through.cc): the lips of a glasses case's
+  hinge clip, 1.13 mm across and rounded by 1.7. The ball rolls on the cylinder
+  and rests on the flat end's far edge (`filletOnWall.test.js`). Which way the
+  cylinder runs from the edge is asked by DISTANCE to the face:
+  `BRepClass_FaceClassifier` called the air across the clip's opening part of
+  its wall, and two of four lips were filled in instead of rounded, a valid
+  solid with nothing said.
 - **A fillet that fails can damage the body it was given.** On that wall, a
   refused fillet left three vertices of its INPUT with a tolerance of 27 (270
   mm). Take a body's BREP before an op, not after, when capturing it for a

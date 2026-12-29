@@ -8,6 +8,7 @@
 #include <gp_Circ.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <Geom_TrimmedCurve.hxx>
 
@@ -154,6 +155,92 @@ static TopoDS_Shape ArcPiece(const BRepAdaptor_Curve& c,
   return revol.Shape();
 }
 
+// A round along a straight edge between a flat face narrower than it and a
+// cylinder the edge runs along: a hinge clip's lips, 1.13 mm across, whose
+// inside edges Fusion rounds by 1.7.  The ball rolls on the cylinder and rests
+// on the flat face's far edge, as it does between two flat faces.  The two
+// must meet square, and the flat one end square to the edge.  `far` is that
+// face's far corner at `a`, `contact` how far round the cylinder it comes.
+static TopoDS_Face WallSection(const gp_Pnt& a, const gp_Pnt& b,
+                               const TopoDS_Face& flat,
+                               const TopoDS_Face& wall, double r, double tol,
+                               gp_Pnt& far, double& contact) {
+  const gp_Cylinder cyl = BRepAdaptor_Surface(wall).Cylinder();
+  const gp_Dir t(gp_Vec(a, b));
+  if (!cyl.Axis().Direction().IsParallel(t, 1e-9)) return {};
+  const gp_Pnt o = cyl.Location().Translated(
+      gp_Vec(t) * gp_Vec(cyl.Location(), a).Dot(gp_Vec(t)));
+  const double radius = cyl.Radius();
+  if (std::abs(o.Distance(a) - radius) > tol) return {};
+
+  // The flat face is a rectangle: every corner on the edge or `h` across it.
+  const gp_Lin line(a, t);
+  double h = 0;
+  for (TopExp_Explorer v(flat, TopAbs_VERTEX); v.More(); v.Next())
+    h = std::max(h, line.Distance(BRep_Tool::Pnt(TopoDS::Vertex(v.Current()))));
+  if (h <= tol) return {};
+  bool atA = false, atB = false;
+  for (TopExp_Explorer v(flat, TopAbs_VERTEX); v.More(); v.Next()) {
+    const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(v.Current()));
+    const double d = line.Distance(p);
+    if (d <= tol) continue;
+    if (h - d > tol) return {};
+    if (std::abs(p.Distance(a) - h) <= tol) atA = true, far = p;
+    atB = atB || std::abs(p.Distance(b) - h) <= tol;
+  }
+  if (!atA || !atB) return {};
+  const gp_Dir w(gp_Vec(a, far)), off(gp_Vec(o, a));
+  if (!w.IsParallel(off, 1e-6)) return {};
+
+  // Which way the cylinder runs from the edge.  By distance: the classifier
+  // called the air across a hinge clip's opening part of its wall, and two of
+  // its four lips were filled instead of rounded.
+  gp_Vec along = gp_Vec(t).Crossed(gp_Vec(off));
+  const gp_Pnt mid = a.Translated(gp_Vec(a, b) * 0.5);
+  auto onWall = [&](double arc) {
+    const gp_Ax1 axis(o, gp_Dir(gp_Vec(off).Crossed(along)));
+    const gp_Pnt p = mid.Rotated(axis, arc / radius);
+    BRepExtrema_DistShapeShape gap(BRepBuilderAPI_MakeVertex(p).Vertex(),
+                                   wall);
+    return gap.IsDone() && gap.Value() <= tol;
+  };
+  if (!onWall(0.01 * r)) along.Reverse();
+  if (!onWall(0.01 * r)) return {};
+
+  // The ball's middle: as far from the axis as rolling on the wall puts it,
+  // and its radius from the far edge.
+  const bool outside = w.Dot(off) > 0;
+  const double reach = outside ? radius + r : radius - r;
+  if (reach <= tol) return {};
+  const double foot = outside ? radius + h : radius - h;
+  const double x = (reach * reach - r * r + foot * foot) / (2 * foot);
+  const double y2 = reach * reach - x * x;
+  // A flat face it can rest on isn't narrow, and is MakeFillet's.
+  if (!(y2 > 0) || (outside ? x < foot - tol : x > foot + tol)) return {};
+  const gp_Pnt centre =
+      o.Translated(gp_Vec(off) * x + along * std::sqrt(y2));
+  const gp_Dir toCentre(gp_Vec(o, centre));
+  const gp_Pnt onto = o.Translated(gp_Vec(toCentre) * radius);
+  contact = radius * off.Angle(toCentre);
+  if (!onWall(contact * (1 - 1e-3))) return {};
+
+  const gp_Pnt wallMid = o.Translated(
+      (gp_Vec(off) + gp_Vec(toCentre)).Normalized() * radius);
+  const gp_Pnt ballMid = centre.Translated(
+      (gp_Vec(centre, onto) + gp_Vec(centre, far)).Normalized() * r);
+  const Handle(Geom_TrimmedCurve) wallArc =
+      GC_MakeArcOfCircle(a, wallMid, onto).Value();
+  const Handle(Geom_TrimmedCurve) ballArc =
+      GC_MakeArcOfCircle(onto, ballMid, far).Value();
+  BRepBuilderAPI_MakeWire wire;
+  wire.Add(BRepBuilderAPI_MakeEdge(wallArc).Edge());
+  wire.Add(BRepBuilderAPI_MakeEdge(ballArc).Edge());
+  wire.Add(BRepBuilderAPI_MakeEdge(far, a).Edge());
+  if (!wire.IsDone()) return {};
+  BRepBuilderAPI_MakeFace f(wire.Wire(), Standard_True);
+  return f.IsDone() ? f.Face() : TopoDS_Face();
+}
+
 // One end of a piece: where, which way is out of it along the edge, which way
 // the face it takes runs from the edge, and its section there (null for an
 // arc's piece, and for one that doesn't end square).
@@ -276,9 +363,35 @@ TopoDS_Shape BevelThroughFace(const TopoDS_Shape& body,
     if (a.Distance(b) <= tol) return TopoDS_Shape();
     const gp_Vec t(a, b);
     const gp_Lin line(a, gp_Dir(t));
-    for (const auto& f : faces)
-      if (BRepAdaptor_Surface(f).GetType() != GeomAbs_Plane)
+    const bool flat[2] = {
+        BRepAdaptor_Surface(faces[0]).GetType() == GeomAbs_Plane,
+        BRepAdaptor_Surface(faces[1]).GetType() == GeomAbs_Plane};
+    if (round && flat[0] != flat[1]) {
+      const TopoDS_Face& wall = faces[flat[0] ? 1 : 0];
+      if (BRepAdaptor_Surface(wall).GetType() != GeomAbs_Cylinder)
         return TopoDS_Shape();
+      gp_Pnt far;
+      double contact = 0;
+      const TopoDS_Face section = WallSection(a, b, faces[flat[0] ? 0 : 1],
+                                              wall, d, tol, far, contact);
+      if (section.IsNull()) return TopoDS_Shape();
+      widest = std::max(widest, contact);
+      BRepPrimAPI_MakePrism along(section, t);
+      GProp_GProps g;
+      BRepGProp::SurfaceProperties(section, g);
+      const gp_Pnt middle = g.CentreOfMass().Translated(t * 0.5);
+      BRepClass3d_SolidClassifier inBody(body, middle, tol);
+      middles.push_back({middle, inBody.State() == TopAbs_IN});
+      const bool removes = middles.back().second;
+      (removes ? removed : added).Append(along.Shape());
+      const gp_Vec down = gp_Vec(a, far).Normalized();
+      const gp_Vec out = gp_Vec(line.Direction());
+      ends.push_back({{a, -out, down, section}, removes});
+      ends.push_back(
+          {{b, out, down, TopoDS::Face(along.LastShape())}, removes});
+      continue;
+    }
+    if (!flat[0] || !flat[1]) return TopoDS_Shape();
 
     // How far the bevel reaches across each face.
     double reach[2] = {d, d};
