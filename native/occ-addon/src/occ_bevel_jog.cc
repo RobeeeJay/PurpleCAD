@@ -1,10 +1,12 @@
-// Rounds along edges whose wall steps back by less than the radius.  What
-// Fusion does there depends on which way round the face it comes to the step
-// (with the face on its left).  From the wall set back, the other wall's round
-// runs straight on past the step, and the step and the wall set back get none
-// of their own.  From the other wall, all three get one, as MakeFillet gives
-// them.  Measured at the two mirrored ends of one opening, and in a second
-// one facing the other way.
+// Rounds along edges whose wall steps back by less than the radius, where the
+// step's own corner is rounded too, smaller, in the same fillet.  What Fusion
+// does then depends on which way round the face it comes to the step (with the
+// face on its left).  From the wall set back, the other wall's round runs
+// straight on past the step, and the step and the wall set back get none of
+// their own.  From the other wall, all three get one, as MakeFillet gives them.
+// Measured at the two mirrored ends of one opening, and in a second one facing
+// the other way.  Where the step's corner is left sharp all three get one from
+// either side, at every one of the 15 such steps in two other fillets.
 // For the first, the step is filled in, the filled body rounded, and the
 // filling cut out again.
 #include "occ_core.h"
@@ -244,7 +246,12 @@ TopoDS_Edge ThroughMiddleOf(const TopoDS_Edge& e, const TopoDS_Shape& s) {
 
 TopoDS_Shape FilletPastSteps(const TopoDS_Shape& body,
                              const std::vector<SelectedEdge>& picked, double r,
+                             const std::vector<TopoDS_Edge>& smaller,
                              const BevelWay& fillet) {
+  TopTools_IndexedMapOfShape softened;
+  for (const TopoDS_Edge& e : smaller)
+    TopExp::MapShapes(e, TopAbs_VERTEX, softened);
+  if (softened.IsEmpty()) return {};
   TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
   TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
   TopTools_IndexedDataMapOfShapeListOfShape round;
@@ -268,7 +275,7 @@ TopoDS_Shape FilletPastSteps(const TopoDS_Shape& body,
       for (const TopoDS_Vertex& end : ends) {
         Step step;
         // Only measured with all three picked.
-        if (end.IsNull() ||
+        if (end.IsNull() || !softened.Contains(end) ||
             !StepAt(se.edge, end, top, r, edgeFaces, round, step) ||
             !wanted.Contains(step.side) || !wanted.Contains(step.back) ||
             gone.Contains(step.side) || gone.Contains(step.back))

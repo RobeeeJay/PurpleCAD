@@ -389,13 +389,13 @@ static bool BetweenPlainFaces(const TopoDS_Shape& s,
 }
 
 static int FilletPicked(const TopoDS_Shape& shape,
-                        std::vector<SelectedEdge> picked, double radius) {
-  // Before MakeFillet, which gives the wall set back a round of its own
-  // whichever way round Fusion comes to it.
+                        std::vector<SelectedEdge> picked, double radius,
+                        const std::vector<TopoDS_Edge>& smaller = {}) {
+  // Before MakeFillet, which always gives the wall set back a round of its own.
   {
     TopoDS_Shape s;
     try {
-      s = FilletPastSteps(shape, picked, radius,
+      s = FilletPastSteps(shape, picked, radius, smaller,
                           [&](const TopoDS_Shape& on,
                               const std::vector<SelectedEdge>& es) {
                             const int made = FilletPicked(on, es, radius);
@@ -683,7 +683,8 @@ static int FilletPicked(const TopoDS_Shape& shape,
 // filletShape(id, subGeo, radius) → newShapeId
 // Mirrors filletShapeBy() from operations.js.
 static int FilletOne(const ShapeRecord& rec, const EdgeFaceSpec& spec,
-                     double radius) {
+                     double radius,
+                     const std::vector<TopoDS_Edge>& smaller = {}) {
   if (spec.edges.empty() && spec.faces.empty()) return StoreShape(rec.shape);
   // The picks are matched once, on the body itself, and carried into each
   // retry's copy by what that copy did to them (OCC's history of the unify,
@@ -692,7 +693,7 @@ static int FilletOne(const ShapeRecord& rec, const EdgeFaceSpec& spec,
   // retry filleted the rest without it (RequireAllPicked).
   const auto picked =
       SelectSubGeoEdges(rec.shape, spec, &rec.faces, &rec.edges);
-  return picked.empty() ? 0 : FilletPicked(rec.shape, picked, radius);
+  return picked.empty() ? 0 : FilletPicked(rec.shape, picked, radius, smaller);
 }
 
 Val FilletShape(Js& js) {
@@ -726,7 +727,13 @@ Val FilletShape(Js& js) {
         // Each radius on the body as it was, then all of them together.
         std::vector<TopoDS_Shape> each;
         for (const auto& [spec, radius] : sets) {
-          const int made = FilletOne(rec, spec, radius);
+          std::vector<TopoDS_Edge> smaller;
+          for (const auto& [other, r] : sets)
+            if (r < radius)
+              for (const auto& se : SelectSubGeoEdges(rec.shape, other,
+                                                      &rec.faces, &rec.edges))
+                smaller.push_back(se.edge);
+          const int made = FilletOne(rec, spec, radius, smaller);
           each.push_back(FetchShape(made));
           ReleaseStored(made);
         }

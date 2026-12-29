@@ -1479,18 +1479,28 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   valid, and passed the total's check. Each piece is held to its own volume now.
   No made-up body brings the fault on (126 tried), so it has no test; taking
   the box way on purpose gave the same volumes as the usual one on 78 of them.
-- **Which way round Fusion comes to a step in a wall decides the shape there.**
-  The step is shallower than the radius, and all three edges are picked. With
-  the face on its left, coming from the wall set back, the proud wall's round
-  runs straight on over the step and the other two edges get none; coming the
-  other way, all three get one, which is all OCC ever does. The two mirrored
-  ends of one opening are therefore different in Fusion.
+- **Which way round Fusion comes to a step in a wall decides the shape there,
+  but only where the step's own corner is rounded too, smaller, in the same
+  fillet.** The step is shallower than the radius, and all three edges are
+  picked. With the face on its left, coming from the wall set back, the proud
+  wall's round runs straight on over the step and the other two edges get
+  none; coming the other way, all three get one, which is all OCC ever does.
+  The two mirrored ends of one opening are therefore different in Fusion.
   `FilletPastSteps` (occ_bevel_jog.cc) fills the step, rounds the filled body
   and cuts the filling out. It was first built for both ends, from one end's
   surfaces, and came out as far off as before with the error at the other end:
-  look at EVERY place a new rule applies. Measured on two openings of one
-  design, so it is kept to steps with all three picked; no others were found
-  in 80 designs (`filletPastSteps.test.js`).
+  look at EVERY place a new rule applies.
+  **This note used to leave the corner out of the rule, and the code ran on
+  past sharp steps too, half the material short.** At all 15 sharp steps of
+  that kind in two other fillets of the same design every edge gets its own
+  round, from either side. They were missed because both of those fillets are
+  refused here for other reasons, so nothing compared them, and "no others
+  were found in 80 designs" only meant none among the fillets that build. A
+  capture OCC refuses still has Fusion's answer in its STEP: count those too.
+  Where the wall set back leaves at a slant (112 degrees), Fusion rounds the
+  short edge in some openings and leaves it sharp in others of the same shape
+  to four decimals. What decides that is not known; it isn't local, and it
+  isn't the order the edges are listed in (`filletPastSteps.test.js`).
 - **A fillet that fails can damage the body it was given.** On that wall, a
   refused fillet left three vertices of its INPUT with a tolerance of 27 (270
   mm). Take a body's BREP before an op, not after, when capturing it for a
