@@ -5,9 +5,101 @@
 // the other, and a corner of three different radii is neither.  So the import
 // builds both ways and keeps the nearer (src/three/fusionImport/README.md).
 #include "occ_core.h"
+#include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepTools.hxx>
+#include <Bnd_Box.hxx>
 
 namespace occ {
+
+namespace {
+
+// Points inside a face, and the way out of the solid at each.
+std::vector<std::pair<gp_Pnt, gp_Vec>> PointsIn(const TopoDS_Face& f) {
+  std::vector<std::pair<gp_Pnt, gp_Vec>> points;
+  double u0, u1, v0, v1;
+  BRepTools::UVBounds(f, u0, u1, v0, v1);
+  const Handle(Geom_Surface) on = BRep_Tool::Surface(f);
+  for (const double a : {0.1, 0.5, 0.9})
+    for (const double b : {0.1, 0.5, 0.9}) {
+      const double u = u0 * (1 - a) + u1 * a, v = v0 * (1 - b) + v1 * b;
+      if (BRepClass_FaceClassifier(f, gp_Pnt2d(u, v), 1e-7).State() !=
+          TopAbs_IN)
+        continue;
+      gp_Pnt p;
+      gp_Vec du, dv;
+      on->D1(u, v, p, du, dv);
+      gp_Vec n = du.Crossed(dv);
+      if (n.Magnitude() < 1e-14) continue;
+      n.Normalize();
+      if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
+      points.push_back({p, n});
+    }
+  return points;
+}
+
+// What a bevel changed: a box round the faces `s` has and `body` hasn't.  Not
+// round the new corners: an arc's round reaches far past its two ends.
+struct Change {
+  Bnd_Box box;
+  bool adds = false;  // some of `s` is where `body` has nothing
+};
+
+Change Changed(const TopoDS_Shape& body, const TopoDS_Shape& s) {
+  Change change;
+  std::vector<gp_Pnt> before;
+  TopTools_IndexedMapOfShape corners;
+  TopExp::MapShapes(body, TopAbs_VERTEX, corners);
+  for (int i = 1; i <= corners.Extent(); i++)
+    before.push_back(BRep_Tool::Pnt(TopoDS::Vertex(corners(i))));
+  auto isNew = [&](const TopoDS_Shape& v) {
+    const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(v));
+    return std::none_of(before.begin(), before.end(), [&](const gp_Pnt& q) {
+      return p.SquareDistance(q) < 1e-14;
+    });
+  };
+  BRepClass3d_SolidClassifier in(body);
+  for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+    const TopoDS_Face f = TopoDS::Face(ex.Current());
+    bool touched = false;
+    for (TopExp_Explorer v(f, TopAbs_VERTEX); v.More() && !touched; v.Next())
+      touched = isNew(v.Current());
+    if (!touched) continue;
+    bool made = false;
+    for (const auto& [p, n] : PointsIn(f)) {
+      in.Perform(p, 1e-6);
+      if (in.State() == TopAbs_ON) continue;
+      made = true;
+      if (in.State() == TopAbs_OUT) change.adds = true;
+    }
+    if (made) BRepBndLib::Add(f, change.box);
+  }
+  return change;
+}
+
+// What `s` takes off `body`, worked out in a box round where they differ:
+// OCC gives a cut of two bodies that are nearly the same back as the first
+// one whole, and what they share as nothing at all.
+TopoDS_Shape TakenInBox(const TopoDS_Shape& body, const TopoDS_Shape& s,
+                        Bnd_Box box) {
+  if (box.IsVoid()) return {};
+  // An odd width, so the box's sides miss the body's own faces.
+  box.Enlarge(0.0137 + 0.0173 * std::sqrt(box.SquareExtent()));
+  const TopoDS_Shape round =
+      BRepPrimAPI_MakeBox(box.CornerMin(), box.CornerMax()).Shape();
+  const TopoDS_Shape a =
+      BRepAlgoAPI_Common(BRepBuilderAPI_Copy(body).Shape(), round, CancelRange())
+          .Shape();
+  const TopoDS_Shape b =
+      BRepAlgoAPI_Common(BRepBuilderAPI_Copy(s).Shape(), round, CancelRange())
+          .Shape();
+  if (a.IsNull() || b.IsNull()) return {};
+  return BRepAlgoAPI_Cut(a, b, CancelRange()).Shape();
+}
+
+}  // namespace
 
 TopoDS_Shape BevelsTogether(const TopoDS_Shape& body,
                             const std::vector<TopoDS_Shape>& each,
@@ -24,14 +116,27 @@ TopoDS_Shape BevelsTogether(const TopoDS_Shape& body,
   auto solids = [&](const TopoDS_Shape& s) { return !list(s).IsEmpty(); };
 
   TopoDS_Shape result;
+  struct Taking {
+    TopoDS_Shape shape;
+    double less;
+    Bnd_Box box;
+  };
   std::vector<TopoDS_Shape> fills;
+  std::vector<Taking> taking;
   double most = 0, sum = 0, filled = 0;
+  bool alike = false;
   for (const TopoDS_Shape& s : each) {
     const TopoDS_Shape fill =
         BalancedBoolean(BooleanKind::Cut, list(s), list(body), 1e-7);
-    const double more = !fill.IsNull() && solids(fill)
-                            ? std::abs(AdaptiveVolume(fill, 1e-6))
-                            : 0;
+    double more = !fill.IsNull() && solids(fill)
+                      ? std::abs(AdaptiveVolume(fill, 1e-6))
+                      : 0;
+    if (more > 0.99 * std::abs(AdaptiveVolume(s, 1e-6))) {
+      if (Changed(body, s).adds)
+        throw InvalidBevel("what one radius adds can't be told");
+      alike = true;
+      more = 0;
+    }
     const double less = more + VolumeLost(body, s, 1e-6);
     const bool adds = more > 1e-9 * whole, takes = less > 1e-7 * whole;
     // Which of a cut and a fill goes first where one bevel does both isn't
@@ -44,9 +149,46 @@ TopoDS_Shape BevelsTogether(const TopoDS_Shape& body,
     }
     most = std::max(most, less);
     sum += less;
-    result = result.IsNull() ? s
-                             : BalancedBoolean(BooleanKind::Common,
-                                               list(result), list(s), 1e-7);
+    taking.push_back({s, less, {}});
+  }
+  if (alike) {
+    // The one that changes the most first, and the others taken off it, their
+    // boxes having the less in them.
+    for (Taking& t : taking) t.box = Changed(body, t.shape).box;
+    std::sort(taking.begin(), taking.end(),
+              [](const Taking& a, const Taking& b) {
+                return !a.box.IsVoid() &&
+                       (b.box.IsVoid() ||
+                        a.box.SquareExtent() > b.box.SquareExtent());
+              });
+  }
+  for (const Taking& t : taking) {
+    if (result.IsNull()) {
+      result = t.shape;
+    } else if (alike) {
+      const TopoDS_Shape piece = TakenInBox(body, t.shape, t.box);
+      auto left = [&] {
+        const TopoDS_Shape in =
+            BRepAlgoAPI_Common(BRepBuilderAPI_Copy(result).Shape(),
+                               BRepBuilderAPI_Copy(piece).Shape(),
+                               CancelRange())
+                .Shape();
+        return in.IsNull() ? 0 : std::abs(AdaptiveVolume(in, 1e-6));
+      };
+      // All of what this radius takes has to be in the piece, and none of it
+      // in the body afterwards.
+      if (piece.IsNull() || !solids(piece) ||
+          std::abs(std::abs(AdaptiveVolume(piece, 1e-6)) - t.less) >
+              0.01 * t.less)
+        throw InvalidBevel("the radii don't go together");
+      result =
+          BalancedBoolean(BooleanKind::Cut, list(result), list(piece), 1e-7);
+      if (!result.IsNull() && left() > 0.01 * t.less)
+        throw InvalidBevel("the radii don't go together");
+    } else {
+      result = BalancedBoolean(BooleanKind::Common, list(result),
+                               list(t.shape), 1e-7);
+    }
     if (result.IsNull() || !solids(result))
       throw InvalidBevel("the radii don't go together");
   }

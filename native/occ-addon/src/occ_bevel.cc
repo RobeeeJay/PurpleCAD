@@ -388,22 +388,25 @@ static bool BetweenPlainFaces(const TopoDS_Shape& s,
   return true;
 }
 
-// filletShape(id, subGeo, radius) → newShapeId
-// Mirrors filletShapeBy() from operations.js.
-static int FilletOne(const ShapeRecord& rec, const EdgeFaceSpec& spec,
-                     double radius) {
-  const TopoDS_Shape& shape = rec.shape;
-  if (spec.edges.empty() && spec.faces.empty()) {
-    return StoreShape(shape);
+static int FilletPicked(const TopoDS_Shape& shape,
+                        std::vector<SelectedEdge> picked, double radius) {
+  // Before MakeFillet, which gives the wall set back a round of its own
+  // whichever way round Fusion comes to it.
+  {
+    TopoDS_Shape s;
+    try {
+      s = FilletPastSteps(shape, picked, radius,
+                          [&](const TopoDS_Shape& on,
+                              const std::vector<SelectedEdge>& es) {
+                            const int made = FilletPicked(on, es, radius);
+                            const TopoDS_Shape round = FetchShape(made);
+                            ReleaseStored(made);
+                            return round;
+                          });
+    } catch (const std::exception&) { /* the usual ways */ }
+    if (!s.IsNull()) return StoreShape(s);
   }
 
-  // The picks are matched once, on the body itself, and carried into each
-  // retry's copy by what that copy did to them (OCC's history of the unify,
-  // the split's reshape record).  Matched afresh on a copy, they could miss:
-  // split, an arc no longer passes through both of its stored points, and the
-  // retry filleted the rest without it (RequireAllPicked).
-  auto picked = SelectSubGeoEdges(shape, spec, &rec.faces, &rec.edges);
-  if (picked.empty()) return 0;
   std::vector<TopoDS_Edge> pickedEdges;
   for (const auto& se : picked) pickedEdges.push_back(se.edge);
 
@@ -668,6 +671,21 @@ static int FilletOne(const ShapeRecord& rec, const EdgeFaceSpec& spec,
         "Fillet failed — try a smaller radius, fewer edges, or the whole "
         "face.");
   }
+}
+
+// filletShape(id, subGeo, radius) → newShapeId
+// Mirrors filletShapeBy() from operations.js.
+static int FilletOne(const ShapeRecord& rec, const EdgeFaceSpec& spec,
+                     double radius) {
+  if (spec.edges.empty() && spec.faces.empty()) return StoreShape(rec.shape);
+  // The picks are matched once, on the body itself, and carried into each
+  // retry's copy by what that copy did to them (OCC's history of the unify,
+  // the split's reshape record).  Matched afresh on a copy, they could miss:
+  // split, an arc no longer passes through both of its stored points, and the
+  // retry filleted the rest without it (RequireAllPicked).
+  const auto picked =
+      SelectSubGeoEdges(rec.shape, spec, &rec.faces, &rec.edges);
+  return picked.empty() ? 0 : FilletPicked(rec.shape, picked, radius);
 }
 
 Val FilletShape(Js& js) {

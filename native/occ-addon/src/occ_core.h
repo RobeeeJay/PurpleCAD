@@ -389,6 +389,13 @@ TopoDS_Shape BevelPastHollows(const TopoDS_Shape& body,
                               double size, const char* what,
                               const std::vector<BevelWay>& ways,
                               bool first = false);
+// Rounds that run straight on past a step back in their wall, smaller than the
+// radius, where Fusion's do (occ_bevel_jog.cc); null when there is none, or it
+// can't be filled in.
+// `fillet` rounds the body with its steps filled.
+TopoDS_Shape FilletPastSteps(const TopoDS_Shape& body,
+                             const std::vector<SelectedEdge>& picked, double r,
+                             const BevelWay& fillet);
 // Whether a face neither beside the picks nor at their ends comes nearer them
 // than the bevel reaches.
 bool InTheWayOf(const TopoDS_Shape& body,

@@ -522,6 +522,7 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   `occ_bevel_along.cc` (a round past a notch, hole or post),
   `occ_bevel_ledge.cc` (a round over a ledge narrower than it, of any outline),
   `occ_bevel_sets.cc` (one fillet of several radii),
+  `occ_bevel_jog.cc` (a round past a step back in its wall),
   `occ_bevel_strip.cc` and `occ_bevel_thin.cc` (rounds either side of a face
   too narrow for both),
   `occ_bevel_through.cc` (one that takes a whole face beside its edge),
@@ -1441,6 +1442,28 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   lose the other radii. A slow one is remembered (`RememberedOr`), keyed by the
   radii and matched edges: the Cabinet Key's takes 3.8 s and an import asks for
   it five times.
+  **Two rounded copies of one body can defeat OCC's booleans.** On a chess box
+  a cut of one from the other gave back the first one whole, and what they
+  share came out as nothing, all three bodies being sound. That read as "one
+  radius both cuts and fills" and the fillet was refused. Seen now, what each
+  radius takes is worked out inside a box round the faces it made, and cut from
+  the first (`TakenInBox`). The box was first put round the new CORNERS, which
+  a bore's rim dips far below: most of the second round was left standing,
+  valid, and passed the total's check. Each piece is held to its own volume now.
+  No made-up body brings the fault on (126 tried), so it has no test; taking
+  the box way on purpose gave the same volumes as the usual one on 78 of them.
+- **Which way round Fusion comes to a step in a wall decides the shape there.**
+  The step is shallower than the radius, and all three edges are picked. With
+  the face on its left, coming from the wall set back, the proud wall's round
+  runs straight on over the step and the other two edges get none; coming the
+  other way, all three get one, which is all OCC ever does. The two mirrored
+  ends of one opening are therefore different in Fusion.
+  `FilletPastSteps` (occ_bevel_jog.cc) fills the step, rounds the filled body
+  and cuts the filling out. It was first built for both ends, from one end's
+  surfaces, and came out as far off as before with the error at the other end:
+  look at EVERY place a new rule applies. Measured on two openings of one
+  design, so it is kept to steps with all three picked; no others were found
+  in 80 designs (`filletPastSteps.test.js`).
 - **A fillet that fails can damage the body it was given.** On that wall, a
   refused fillet left three vertices of its INPUT with a tolerance of 27 (270
   mm). Take a body's BREP before an op, not after, when capturing it for a
