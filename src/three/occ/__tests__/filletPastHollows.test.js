@@ -178,3 +178,77 @@ describe("a round along a curved rim with something in its way", () => {
     for (const r of [0.2, 0.3]) check("post", r, (body) => join(body, post()));
   });
 });
+
+// MakeChamfer doesn't refuse these either.  On a straight edge it took up to a
+// third too much beside something standing on the face.
+describe("a chamfer with something in its way", () => {
+  const at = (id, x, z = 0) => occ.transformShape(id, x, 0, z, 0, 0, 0);
+  const bodies = {
+    disc: {
+      make: () => occ.makeCylinder(0, 1, 0.5),
+      pick: { ...edge([1, 0.5, 0], [-1, 0.5, 0]), dir: [0, 0, 1] },
+    },
+    box: {
+      make: () => occ.makeBox(-1, 0, -1, 1, 0.5, 1),
+      pick: { ...edge([1, 0.5, -1], [1, 0.5, 1]), dir: [0, 0, 1] },
+    },
+  };
+  const check = (name, bevel, change) => {
+    for (const [on, { make, pick }] of Object.entries(bodies)) {
+      const made = (id) => bevel(id, { edges: [pick], faces: [] });
+      const body = change(make());
+      const got = volume(made(body)) - volume(body);
+      const want = volume(change(made(make()))) - volume(body);
+      expect(got, `${name} on a ${on}`).toBeCloseTo(want, 5);
+    }
+  };
+  const equal = (d) => (id, picks) => occ.chamferShape(id, picks, d);
+  const pocket = (floor, x, z) => at(occ.makeCylinder(floor, 0.1, 3), x, z);
+
+  it("is whole beside a pocket or a cross hole", () => {
+    check("pocket", equal(0.3), (b) => cut(b, pocket(0.3, 0.82)));
+    check("shallow pocket", equal(0.2), (b) => cut(b, pocket(0.45, 0.87)));
+    check("cross hole", equal(0.2), (b) => cut(b, hole(0.5, 0.39, 0.08)));
+  });
+
+  it("leaves a post or a wall on the face standing", () => {
+    const wall = () => at(occ.makeBox(-0.05, 0.2, -0.1, 0.05, 1, 0.1), 0.87);
+    check("post", equal(0.3), (b) => join(b, pocket(0.2, 0.82)));
+    check("wall", equal(0.2), (b) => join(b, wall()));
+  });
+
+  it("keeps its angle or its two distances past a shallow pocket", () => {
+    const change = (b) => cut(b, pocket(0.45, 0.85));
+    const angled = (id, picks) =>
+      occ.chamferShape(id, picks, 0.15, Math.PI / 3);
+    const two = (id, picks) =>
+      occ.chamferShape(id, picks, 0.1, null, false, 0.25);
+    check("at 60 degrees", angled, change);
+    check("by 0.1 and 0.25", two, change);
+  });
+
+  // Past 5% of a bevel falling in the hollows it was built on a block instead,
+  // which leaves a lip under each pocket's floor.
+  it("takes the floor of every pocket in a row, as a round does", () => {
+    const row = (b) =>
+      [...Array(6)].reduce((id, _, k) => {
+        const turn = (2 * Math.PI * k) / 6;
+        return cut(
+          id,
+          pocket(0.45, 0.87 * Math.cos(turn), 0.87 * Math.sin(turn)),
+        );
+      }, b);
+    for (const [name, bevel] of [
+      [
+        "chamfer",
+        (id) => equal(0.2)(id, { edges: [bodies.disc.pick], faces: [] }),
+      ],
+      ["round", (id) => fillet(id, [bodies.disc.pick], 0.3)],
+    ]) {
+      const body = row(bodies.disc.make());
+      const got = volume(bevel(body)) - volume(body);
+      const want = volume(row(bevel(bodies.disc.make()))) - volume(body);
+      expect(got, name).toBeCloseTo(want, 5);
+    }
+  });
+});

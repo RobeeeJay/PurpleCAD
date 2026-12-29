@@ -381,13 +381,14 @@ TopoDS_Shape BevelInTurn(const TopoDS_Shape& shape,
 // it (occ_block_bevel.cc); null as above, or when one adds material.
 // A bevel with a hole, a slot or a pocket in its way: made with the hollow
 // closed up, and what it took taken off the body (occ_bevel_past.cc).  Null
-// when nothing is in its way, or it would hang over the hollow.  A hollow is
-// looked for within `reach` times the size.
+// when nothing is in its way, or it would hang over the hollow.  Asked
+// `first`, before OCC, it looks for hollows only as far as the bevel goes and
+// lets half the bevel fall in them: what comes after it is silently wrong.
 TopoDS_Shape BevelPastHollows(const TopoDS_Shape& body,
                               const std::vector<SelectedEdge>& picked,
                               double size, const char* what,
                               const std::vector<BevelWay>& ways,
-                              double reach = 1.5);
+                              bool first = false);
 // Whether a face neither beside the picks nor at their ends comes nearer them
 // than the bevel reaches.
 bool InTheWayOf(const TopoDS_Shape& body,
