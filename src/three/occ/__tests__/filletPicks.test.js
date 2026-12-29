@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
+import { windLoopForOcc } from "../../sceneObjects/polygonUtil.js";
 
 const occ = createRequire(import.meta.url)(
   process.env.OCC_ADDON ??
@@ -402,6 +403,39 @@ describe("a pick across several pieces of an edge", () => {
     const taken = (p) => removed(plate, occ.chamferShape(plate, p, 0.1));
     expect(taken(last), "its last piece alone").toBeCloseTo(0.003, 6);
     expect(taken(whole), "the whole edge").toBeCloseTo(0.01, 6);
+  });
+
+  // A quarter disc's round side in two arcs, met 1 degree short of the pick's
+  // middle: 0.017 past the first arc's end, which was near enough for the
+  // first to be taken for the whole of the side.
+  it("takes every piece of a curve whose middle is just past the first", () => {
+    const at = (deg) =>
+      [Math.cos, Math.sin].map((f) => f((deg * Math.PI) / 180));
+    const n = 22;
+    const outline = [{ x: 0, y: 0 }];
+    const add = (deg) => outline.push({ x: at(deg)[0], y: at(deg)[1] });
+    for (let k = 0; k <= n; k++) add(2 * k);
+    for (let k = 1; k <= n; k++) add(44 + (46 * k) / n);
+    const round = { type: "arc", cx: 0, cy: 0, r: 1, count: n };
+    const h = 0.1;
+    const { flat, curves } = windLoopForOcc(
+      outline,
+      [1, 1 + n].map((start) => ({ ...round, start })),
+      true,
+    );
+    const plate = occ.makeExtrude(flat, [], 0, 0, h, curves, []);
+    const p = (deg) => [...at(deg), h];
+    const taken = (picks) =>
+      removed(plate, occ.chamferShape(plate, { edges: picks, faces: [] }, h));
+    const whole = taken(pick(p(0), p(45)).edges);
+    const both = taken([
+      ...pick(p(0), p(22)).edges,
+      ...pick(p(60), p(90)).edges,
+    ]);
+    expect(whole, `both arcs picked apart: ${both}`).toBeCloseTo(both, 9);
+    // The triangle under the edge, turned a quarter of the way round.
+    const want = ((h * h) / 2) * (1 - h / 3) * (Math.PI / 2);
+    expect(both).toBeCloseTo(want, 7);
   });
 
   // A slot-shaped block, 3 x 1 x 0.4, whose rim is two half circles and two

@@ -29,6 +29,10 @@ function selection(edgeSet, toScene) {
         b: point(straight ? e.end : e.mid),
         ends: [point(e.start), point(e.end)],
         ...(e.mid && { mid: point(e.mid) }),
+        // A spline is one edge in Fusion and a run of beziers here, and its
+        // middle can lie on the first of them: start and middle then fit that
+        // one alone.
+        ...(e.curve === "NurbsCurve3D" && e.mid && { spline: true }),
         ...(dir && {
           dir: new THREE.Vector3(...dir).transformDirection(toScene).toArray(),
         }),

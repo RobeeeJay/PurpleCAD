@@ -540,18 +540,22 @@ std::vector<SelectedEdge> SelectSubGeoEdges(
     } else {
       bool close = false;
       for (const auto& [edge, gap] : onCurve) close = close || gap < 1e-3;
-      for (const auto& [edge, gap] : onCurve)
-        if (!close || gap < 1e-3) addEdgeFor(edge);
-      matched = !onCurve.empty();
-    }
-    if (!matched)
-      for (const auto& on :
-           PiecesOfOneRun(edgeFaceMap, pa, pb, [&](const TopoDS_Edge& e) {
-             return ep.hasDir ? faceRunningAlong(e, ep) : faceTouchingEdge(e);
-           })) {
-        addEdge(on.edge, on.refFace);
-        matched = true;
+      // Before the loose ones: the first piece of a short spline is within
+      // 0.05 of the spline's middle too, and was taken for the whole of it.
+      if (!close)
+        for (const auto& on :
+             PiecesOfOneRun(edgeFaceMap, pa, pb, [&](const TopoDS_Edge& e) {
+               return ep.hasDir ? faceRunningAlong(e, ep) : faceTouchingEdge(e);
+             })) {
+          addEdge(on.edge, on.refFace);
+          matched = true;
+        }
+      if (!matched) {
+        for (const auto& [edge, gap] : onCurve)
+          if (!close || gap < 1e-3) addEdgeFor(edge);
+        matched = !onCurve.empty();
       }
+    }
     // Pass 2: tessellation-robust proximity.  If the exact endpoints didn't
     // match (the body was rebuilt at a different resolution — toggling print
     // mode — so every vertex moved), select the OCC edges whose midpoint sits

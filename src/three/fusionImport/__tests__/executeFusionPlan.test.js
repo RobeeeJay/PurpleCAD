@@ -8,7 +8,12 @@ import { ensureOcc } from "../../occ/init.js";
 import { useStore } from "../../../store";
 import { planFromProbe } from "../plan.js";
 import { executeFusionPlan } from "../execute.js";
-import { edgeChains, partialBevel } from "../bodyEdits.js";
+import {
+  edgeChains,
+  localSelection,
+  partialBevel,
+  withFarEnds,
+} from "../bodyEdits.js";
 import { bevelOrders } from "../bevelSets.js";
 import { recalculateTimeline } from "../../regenerateOrchestrator.js";
 import { textRegions } from "../texts.js";
@@ -1706,6 +1711,61 @@ describe("executeFusionPlan", () => {
     expect(v.Left, JSON.stringify(v)).toBeCloseTo(0.5 - round, 9);
     expect(v.Right, JSON.stringify(v)).toBeCloseTo(1 - round, 9);
   }, 60000);
+
+  // A spline is one edge in Fusion and several beziers here.  Its start and
+  // middle can both lie on the first of them, and the rest then stayed sharp;
+  // its end and middle span whatever those two leave.
+  it("picks a spline from both of its ends, and any other edge once", () => {
+    const edge = (curve, mid) => ({
+      type: "adsk::fusion::BRepEdge",
+      curve,
+      start: [0, 1, 0],
+      mid,
+      end: [3, 1, 0],
+    });
+    const fillet = {
+      name: "Fillet1",
+      entityType: "adsk::fusion::FilletFeature",
+      entity: {
+        bodies: { items: [{ type: "adsk::fusion::BRepBody", name: "Left" }] },
+      },
+      inputs: {
+        edgeSets: {
+          items: [
+            {
+              type: "adsk::fusion::ConstantRadiusFilletEdgeSet",
+              radius: { expression: "2 mm", value: 0.2 },
+              edges: {
+                items: [
+                  edge("NurbsCurve3D", [1, 2, 0]),
+                  edge("Arc3D", [1.5, 2, 0]),
+                  edge("Line3D", [1.5, 1, 0]),
+                ],
+              },
+            },
+          ],
+        },
+      },
+    };
+    const step = planFromProbe(twoBlocksProbe([fillet], [0.5, 1])).steps.find(
+      (s) => s.kind === "fillet",
+    );
+    const item = { id: 1, type: "csg", position: { x: 0, y: 0, z: 0 } };
+    const local = localSelection(item, step);
+    expect(local.edges.length, "one pick an edge, for counting").toBe(3);
+    const { edges } = withFarEnds(local);
+    const ends = edges.map((e) => [
+      [e.ax, e.ay, e.az],
+      [e.bx, e.by, e.bz],
+    ]);
+    const [spline, arc, straight] = step.edges;
+    expect(ends).toEqual([
+      [spline.a, spline.mid],
+      [spline.ends[1], spline.mid],
+      [arc.a, arc.mid],
+      [straight.a, straight.ends[1]],
+    ]);
+  });
 
   // One more edge, on a body this import never made, used to send the whole
   // fillet to the first body, and the second stayed sharp without a word.

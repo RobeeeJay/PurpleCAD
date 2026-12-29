@@ -1515,6 +1515,11 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   For the same reason a refused fillet's other ways are given the whole smooth
   run (`WithSmoothNeighbours`), as MakeFillet takes it: a hole near a rounded
   rim used to refuse every one of them.
+  A spline's start and middle can both lie on its FIRST bezier, or the middle
+  so near it that the 0.05 allowance took that one for the whole. The rest
+  stayed sharp, with nothing said. The runs are looked for before the loose
+  matches now, and the import picks a spline a second time from its other end
+  (`withFarEnds`, bodyEdits.js), so between them every piece is named.
 - **The mesher can leave a hole in a face and say nothing**, status flags
   included. Where a face is narrower than its outline's chords are accurate,
   its two sides cross as drawn. It comes and goes with the deviation asked for,
