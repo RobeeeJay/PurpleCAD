@@ -641,6 +641,15 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   needs copies taken first, and `SetNonDestructive`, meant for that, gives
   other (worse) answers. "Shares nothing and is whole" also adds up, so it
   isn't believed where a face had to be lined up (`nearlyFlushBoolean.test.js`).
+  **A join can leave a whole body out, and its volumes still add up.** A part
+  drawn against a curved wall comes from Fusion with its own fit of the curve,
+  0.1 to 4 um off the wall's, and OCC then took 17 of 600 such blocks to be
+  inside the body they stood on: what they shared came out as the whole block,
+  so nothing looked wrong. A body with no face of its own left in a join is
+  looked for by a point well inside it (`LeftOut`), and the join tried again at
+  looser fits, 1e-4 first: that takes the two walls for one. 1e-5 is the worst
+  of them, since it is about the size of the gaps and makes slivers of them.
+  Refused when none works, so the bodies stay apart.
   **Not kept: repairing a valid body's face that a boolean broke.** A slug
   tent's join left a leg it never touched with a wire crossing itself, and
   `ShapeFix_Face` cured it exactly; but over the 201 Fusion designs the same

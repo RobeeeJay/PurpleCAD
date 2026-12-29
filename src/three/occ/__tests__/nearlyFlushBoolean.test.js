@@ -6,9 +6,11 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
+import { windLoopForOcc } from "../../sceneObjects/polygonUtil.js";
 
 const occ = createRequire(import.meta.url)(
-  "../../../../native/occ-addon/build/Release/occ_addon.node",
+  process.env.OCC_ADDON ??
+    "../../../../native/occ-addon/build/Release/occ_addon.node",
 );
 
 beforeAll(async () => {
@@ -142,4 +144,127 @@ describe("a boolean of two bodies whose sides are a hair out of line", () => {
       5,
     );
   });
+});
+
+// A curve point of a cubic [p0, p1, p2, p3].
+const bezierAt = (q, t) => {
+  const m = 1 - t;
+  const w = [m * m * m, 3 * m * m * t, 3 * m * t * t, t * t * t];
+  return [0, 1].map((k) => w.reduce((sum, v, i) => sum + v * q[i][k], 0));
+};
+
+// A block of height `h` between a run of cubics and the corners after it.
+function curvedBlock(cubics, corners, h) {
+  const n = 8;
+  const outline = [];
+  const runs = cubics.map((q) => {
+    const [p0, p1, p2, p3] = q.map(([x, y]) => ({ x, y }));
+    const start = outline.length;
+    for (let k = 0; k < n; k++) outline.push(bezierAt(q, k / n));
+    return { type: "bezier", start, count: n, p0, p1, p2, p3 };
+  });
+  outline.push(cubics.at(-1)[3], ...corners);
+  const { flat, curves } = windLoopForOcc(
+    outline.map(([x, y]) => ({ x, y })),
+    runs,
+    true,
+  );
+  return occ.makeExtrude(flat, [], 0, 0, h, curves, []);
+}
+
+// Fusion's splines are fitted span by span, so a part drawn against a curved
+// wall comes with its own copy of the curve, a fraction of a micron off.
+describe("a block joined to the curved wall it was drawn against", () => {
+  const walls = {
+    "one curve": {
+      wall: [
+        [0, 0],
+        [1.819, -0.156],
+        [3.074, 0.919],
+        [4, 0.439],
+      ],
+      own: [
+        [
+          [1.6869, 0.16263],
+          [2.08166, 0.26059],
+          [2.44116, 0.37821],
+          [2.76975, 0.46081],
+        ],
+      ],
+      tip: [2.25, 0.64],
+      h: 0.6,
+      z: 1,
+    },
+    "two curves": {
+      wall: [
+        [0, 0],
+        [1.9557, -0.292],
+        [3.0857, 0.3286],
+        [4, 0.4713],
+      ],
+      own: [
+        [
+          [1.26529, -0.07211],
+          [1.58697, -0.05922],
+          [1.88112, -0.02278],
+          [2.15258, 0.02588],
+        ],
+        [
+          [2.15258, 0.02588],
+          [2.45144, 0.07949],
+          [2.72287, 0.14792],
+          [2.97351, 0.21603],
+        ],
+      ],
+      tip: [2.24, 0.26],
+      h: 0.7,
+      z: 0.6,
+    },
+    // This one came back with neither body in it.
+    "two short curves": {
+      wall: [
+        [0, 0],
+        [1.13672, 0.54718],
+        [2.51194, 0.92696],
+        [4, 0.32916],
+      ],
+      own: [
+        [
+          [0.88343, 0.36236],
+          [0.92464, 0.37615],
+          [0.966, 0.38947],
+          [1.0077, 0.40235],
+        ],
+        [
+          [1.0077, 0.40235],
+          [1.10475, 0.43232],
+          [1.20302, 0.46004],
+          [1.30245, 0.48507],
+        ],
+      ],
+      tip: [1.02, 0.72],
+      h: 0.48,
+      z: 1.42,
+    },
+  };
+  for (const [name, { wall, own, tip, h, z }] of Object.entries(walls))
+    it(`keeps the block: ${name}`, () => {
+      const corners = [
+        [4, -2],
+        [0, -2],
+      ];
+      const body = curvedBlock([wall], corners, 3);
+      const block = occ.transformShape(
+        curvedBlock(own, [tip], h),
+        0,
+        0,
+        z,
+        0,
+        0,
+        0,
+      );
+      const want = volume(body) + volume(block);
+      const got = volume(occ.booleanOp([body, block], "union"));
+      expect(Math.abs(got - want), `${got} for ${want}`).toBeLessThan(2e-4);
+    });
 });
