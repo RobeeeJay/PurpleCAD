@@ -20,7 +20,7 @@ namespace occ {
 // where that strip would have gone on, 7% bigger than Fusion's.
 static bool RestsOnBody(const TopoDS_Shape& body, const TopoDS_Shape& whole,
                         const TopoDS_Shape& bevelled,
-                        const std::vector<SelectedEdge>& picked) {
+                        const std::vector<SelectedEdge>& picked, int mostOff) {
   // The bevel's own faces: those with a point off the unbevelled body.
   TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
   TopExp::MapShapesAndAncestors(bevelled, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
@@ -54,7 +54,7 @@ static bool RestsOnBody(const TopoDS_Shape& body, const TopoDS_Shape& whole,
       if (off(own.Current(), c.Value(c.FirstParameter() * (1 - k / 10.0) +
                                      c.LastParameter() * k / 10.0)))
         lost++;
-    if (lost > 4) return false;
+    if (lost > mostOff) return false;
   }
   return true;
 }
@@ -170,13 +170,14 @@ TopoDS_Shape BevelPastHollows(const TopoDS_Shape& body,
                               const std::vector<SelectedEdge>& picked,
                               double size, const char* what,
                               const std::vector<BevelWay>& ways,
-                              double reach) {
+                              bool first) {
   TopTools_IndexedDataMapOfShapeListOfShape edgeFaces, cornerFaces;
   TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
   TopExp::MapShapesAndAncestors(body, TopAbs_VERTEX, TopAbs_FACE, cornerFaces);
   TopTools_MapOfShape beside;
   const TopTools_IndexedMapOfShape near =
-      WithinReach(body, picked, edgeFaces, cornerFaces, reach * size, beside);
+      WithinReach(body, picked, edgeFaces, cornerFaces,
+                  (first ? 1 : 1.5) * size, beside);
   if (near.IsEmpty()) return {};
   // All of the hollow: the faces reached from there without crossing those.
   TopTools_IndexedMapOfShape hollow = near;
@@ -209,7 +210,7 @@ TopoDS_Shape BevelPastHollows(const TopoDS_Shape& body,
   if (here.back().edge.IsNull()) return {};
   const TopoDS_Shape bevelled = FirstBevel(ways, whole, here);
   if (bevelled.IsNull()) return {};
-  if (!RestsOnBody(body, whole, bevelled, here)) return {};
+  if (!RestsOnBody(body, whole, bevelled, here, first ? 7 : 4)) return {};
   BRepAlgoAPI_Cut off(whole, bevelled, CancelRange());
   BRepAlgoAPI_Cut on(bevelled, whole, CancelRange());
   if (!off.IsDone() || !on.IsDone()) return {};
@@ -218,7 +219,8 @@ TopoDS_Shape BevelPastHollows(const TopoDS_Shape& body,
   if (!(takes > 0)) return {};
   TopoDS_Shape out = BRepAlgoAPI_Cut(body, off.Shape(), CancelRange()).Shape();
   const double took = VolumeLost(body, out, 1e-6);
-  if (took > takes * (1 + 1e-4) || took < 0.95 * takes) return {};
+  if (took > takes * (1 + 1e-4) || took < (first ? 0.5 : 0.95) * takes)
+    return {};
   if (adds > 1e-6 * takes) {
     const TopoDS_Shape filled =
         BRepAlgoAPI_Fuse(out, on.Shape(), CancelRange()).Shape();

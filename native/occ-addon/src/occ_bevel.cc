@@ -283,6 +283,25 @@ Val ChamferShape(Js& js) {
     }
   };
 
+  // MakeChamfer doesn't refuse a hole or a post within reach: it hands back a
+  // sound solid with the chamfer up to a third off.  So those come first.
+  {
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    const auto rim = WithSmoothNeighbours(pickedOn(shape), edgeFaces);
+    const double reach = std::max(amount, other);
+    if (!rim.empty() && rim.size() <= kMostRebuilt &&
+        InTheWayOf(shape, rim, reach)) {
+      const TopoDS_Shape s = FirstBevel(
+          {[&](const TopoDS_Shape& on, const std::vector<SelectedEdge>& es) {
+             return BevelPastHollows(on, es, reach, "chamfer", ways, true);
+           },
+           ways[2]},
+          shape, rim);
+      if (!s.IsNull()) return js.makeNumber(unnamed(s));
+    }
+  }
+
   try {
     TopoDS_Shape result;
     try {
@@ -625,7 +644,7 @@ static int FilletOne(const ShapeRecord& rec, const EdgeFaceSpec& spec,
         InTheWayOf(shape, rim, radius) && TouchesBoth(shape, rim, radius)) {
       const TopoDS_Shape s = FirstBevel(
           {[&](const TopoDS_Shape& on, const std::vector<SelectedEdge>& es) {
-             return BevelPastHollows(on, es, radius, "fillet", ways, 1);
+             return BevelPastHollows(on, es, radius, "fillet", ways, true);
            },
            ways[2]},
           shape, rim);

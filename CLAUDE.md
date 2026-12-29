@@ -1297,7 +1297,8 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   - What the round ends on has to be there. A lens case's underside is a
     0.4 mm strip beside the edge; the face beyond it was closed as a hollow and
     the round came out 7% bigger than Fusion's. `RestsOnBody` refuses that, and
-    a bevel that loses over 5% of itself to the hollow is refused too.
+    a bevel that loses over 5% of itself to the hollow is refused too (as
+    a last resort; asked first, the limit is half).
   - A limit of half the body's faces, meant to keep refusals quick, threw out
     both magnet doors, whose pocket has more faces than the door around it.
     It's a limit on the count (60) now.
@@ -1315,8 +1316,17 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   closed. Fusion does the same on curves, going by one part: the round beside
   a light box's four holes, on a spline rim, lies 0.0007 mm from its STEP's,
   the same as away from them. Posts on a curved rim weren't measured there;
-  they follow the straight rule. Chamfers still have a milder form of this
-  (`filletPastHollows.test.js`).
+  they follow the straight rule (`filletPastHollows.test.js`).
+  **MakeChamfer does the same, on straight edges as well**: 33% too much beside
+  a wall standing on the face, 27% short past a cross hole. `ChamferShape` asks
+  the same two ways first. Two limits meant for the last resort had to give way
+  there (`first`, in `BevelPastHollows`): with more than 5% of the bevel falling
+  in the hollows, or half its edge lying over them, it declined, and what came
+  next left lips under a row of pockets, 28% off for a chamfer and 4% for a
+  round. Before OCC a refusal isn't the safe answer, since what follows is
+  silently wrong. That Fusion's chamfers leave a post standing is assumed from
+  its rounds: 66 imported designs with chamfers have none to show it (one body
+  moved, by 0.001 mm3).
   **A step all the way round is not a post.** It leaves a face too narrow for
   the round, which rests on that face's far edge (`BevelThroughFace`). Built as
   if the step weren't there it took 52% too much, and the first check of it
