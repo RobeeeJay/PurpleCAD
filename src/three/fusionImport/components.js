@@ -51,6 +51,45 @@ export function builtFrames(steps, frames) {
   return builtIn;
 }
 
+// The moves that keep a body cut from one component and pasted into another
+// with what is built on it: everything in a component is built where Fusion
+// ends up placing it (above), and a hinge pasted into one that a joint later
+// turned stayed where it was drawn, nowhere near the edges of its fillet.
+// Returns them as [index of the paste, move step], and the frame each body
+// ends in.  `steps` have their writes, as for builtFrames.
+export function pastedMoves(steps, frames, toScene) {
+  const inFrame = new Map();
+  const moves = [];
+  steps.forEach((s, k) => {
+    const here = frames.get(s.component) ?? new THREE.Matrix4();
+    for (const [from, to] of s.kind === "paste" ? s.pairs : [])
+      inFrame.set(to, inFrame.get(from) ?? here);
+    for (const w of s.writes ?? [])
+      if (w.startsWith("body:") && !inFrame.has(w.slice(5)))
+        inFrame.set(w.slice(5), here);
+    // Bodies that came from one place go in one step: a pattern's copies are
+    // one body here, and a step for each name would move it more than once.
+    const from = new Map();
+    for (const n of s.kind === "paste" ? s.into : []) {
+      const was = inFrame.get(n);
+      inFrame.set(n, here);
+      if (!was || was.equals(here)) continue;
+      const key = was.elements.join();
+      from.set(key, { was, names: [...(from.get(key)?.names ?? []), n] });
+    }
+    for (const { was, names } of from.values()) {
+      const matrix = toScene
+        .clone()
+        .multiply(here)
+        .multiply(was.clone().invert())
+        .multiply(toScene.clone().invert())
+        .elements.slice();
+      moves.push([k, { kind: "move", name: s.name, bodyNames: names, matrix }]);
+    }
+  });
+  return { moves, endsIn: inFrame };
+}
+
 // Gives pasted bodies their new names (bodySteps.js#pasteStep); returns their
 // ids.  Renamed backwards, so a pattern's copies, one body here, end with the
 // first one's name.
@@ -67,7 +106,7 @@ export function planComponents(
   probe,
   toScene,
   planned,
-  builtIn,
+  endsIn,
   report,
   steps = [],
 ) {
@@ -103,14 +142,14 @@ export function planComponents(
         );
       continue;
     }
-    // From the frame a body was built in to this placing, in the scene.
+    // From the frame a body is in to this placing, in the scene.
     const place = new THREE.Matrix4();
     if (o.transform) place.set(...o.transform);
     const moves = bodyNames.map((n) => {
       const scene = toScene
         .clone()
         .multiply(place)
-        .multiply((builtIn.get(n) ?? new THREE.Matrix4()).clone().invert())
+        .multiply((endsIn.get(n) ?? new THREE.Matrix4()).clone().invert())
         .multiply(toScene.clone().invert());
       const still = new THREE.Matrix4().elements;
       return scene.elements.some((v, i) => Math.abs(v - still[i]) > 1e-12)

@@ -1602,6 +1602,52 @@ describe("components", () => {
     expect(back.toArray().map((v) => +v.toFixed(12) + 0)).toEqual([-1, -3, 2]);
   });
 
+  // A pattern's copies are one body here.  Pasted into a component standing
+  // elsewhere, they move there together: a move for each name would carry the
+  // one body on again and again.
+  it("moves a pattern's copies once when they are pasted into another component", () => {
+    const names = (...list) => ({
+      items: list.map((name) => ({ type: "adsk::fusion::BRepBody", name })),
+    });
+    const probe = withComponents(
+      [
+        ["Part", "p1"],
+        ["Part", "p2"],
+      ],
+      [{ name: "Part:1", component: "Part", transform: moved }],
+    );
+    probe.version = 12;
+    probe.timeline.push(
+      circularPattern("Ring", "Plate", ["c1", "c2"], {
+        count: 3,
+        degrees: 360,
+      }),
+      {
+        name: "CutPasteBodies1",
+        component: "Part",
+        entityType: "adsk::fusion::CutPasteBody",
+        inputs: { sourceBody: names("c1", "c2") },
+        entity: { bodies: names("p1", "p2") },
+      },
+    );
+    const plan = planFromProbe(probe);
+    const steps = plan.steps.filter((s) => s.name === "CutPasteBodies1");
+    expect(
+      steps.map((s) => [s.kind, s.bodyNames]),
+      plan.report.join("\n"),
+    ).toEqual([
+      ["paste", undefined],
+      ["move", ["p1", "p2"]],
+    ]);
+    // Fusion's (1, 2, 3) cm is the scene's (1, 3, -2), and nothing is left to
+    // move at the end.
+    const at = new THREE.Vector3().setFromMatrixPosition(
+      new THREE.Matrix4().fromArray(steps[1].matrix),
+    );
+    expect(at.toArray().map((v) => +v.toFixed(12) + 0)).toEqual([1, 3, -2]);
+    expect(plan.components.map((c) => c.moves)).toEqual([[null, null]]);
+  });
+
   // The importer knows a body by name, so a name two components use stays
   // out of both; a component none of whose bodies are built isn't made, and
   // says so, but one whose bodies are built under shared names says only that.

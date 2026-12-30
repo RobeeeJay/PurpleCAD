@@ -46,6 +46,7 @@ export const facePick = (face, toScene) => ({
   normal: new THREE.Vector3(...face.normal)
     .transformDirection(toScene)
     .toArray(),
+  ...(face.surface === "Plane" && { flat: true }),
 });
 
 // adsk.fusion.FeatureOperations

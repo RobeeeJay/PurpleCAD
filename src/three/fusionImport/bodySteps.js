@@ -23,7 +23,9 @@ function selection(edgeSet, toScene) {
       // a and b pick the edge (a curve by its start and middle).  The ends,
       // middle and curve say which edges run on into each other (edgeChains),
       // and `mm` how long it is, for the alert.  `dir` is the way the edge
-      // runs at b, which an angle chamfer's distance face follows.
+      // runs at b, which an angle chamfer's distance face follows, and
+      // `beside` a point on the face either side, which says whose edge it is
+      // where two bodies share it.
       edges.push({
         a: point(e.start),
         b: point(straight ? e.end : e.mid),
@@ -38,6 +40,7 @@ function selection(edgeSet, toScene) {
         }),
         curve: e.curve,
         mm: (e.length ?? 0) * 10,
+        beside: (e.faces ?? []).map((f) => facePick(f, toScene)),
       });
     } else if (kind(e.type) === "BRepFace") faces.push(facePick(e, toScene));
   }
@@ -323,7 +326,12 @@ export function pasteStep(entry, bodies, patterns, report) {
       k,
       copies.map((n) => renamed.get(n) ?? n),
     );
-  return { kind: "paste", name, pairs };
+  return {
+    kind: "paste",
+    name,
+    pairs,
+    into: made.filter((n) => bodies.has(n)),
+  };
 }
 
 // A Fusion Split by a plane as PurpleCAD's plane-cut Split: one body into

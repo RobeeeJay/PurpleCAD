@@ -15,7 +15,12 @@ import {
   patternStep,
   rectangularPatternSteps,
 } from "./patterns.js";
-import { builtFrames, componentFrames, planComponents } from "./components.js";
+import {
+  builtFrames,
+  componentFrames,
+  pastedMoves,
+  planComponents,
+} from "./components.js";
 import { uniqueNames } from "./uniqueNames.js";
 import {
   worldToScene,
@@ -690,7 +695,14 @@ export function planFromProbe(probe, { up, apart = new Set() } = {}) {
   for (const c of canvases.reverse())
     placeCanvas(c, steps, sketchWorld, toScene, report);
   keepDeletedTriangles(steps);
-  const finished = steps.map((s) => ({ ...s, ...stepIO(s) }));
+  const withIO = (s) => ({ ...s, ...stepIO(s) });
+  const { moves, endsIn } = pastedMoves(steps.map(withIO), frames, toScene);
+  for (const [k, move] of moves.reverse()) {
+    const paste = steps[k];
+    entryOf.set(move, entryOf.get(paste));
+    steps.splice(k + 1, 0, Object.assign(move, { component: paste.component }));
+  }
+  const finished = steps.map(withIO);
   const builtIn = builtFrames(finished, frames);
   // Where Fusion's finished bodies sit, to tell apart the bodies one extrude
   // makes from several separate profiles.  Fusion gives them in their
@@ -717,7 +729,7 @@ export function planFromProbe(probe, { up, apart = new Set() } = {}) {
     probe,
     toScene,
     bodies,
-    builtIn,
+    endsIn,
     report,
     finished,
   );
