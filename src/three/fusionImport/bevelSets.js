@@ -7,6 +7,7 @@ import { waitForSettled } from "../../api/settle.js";
 import { worldBox } from "../cameraControls/extrudeBoolean.js";
 import { tessellateItem } from "../occClient.js";
 import { activePrecision } from "../resolution.js";
+import { MM_PER_UNIT } from "../sceneObjects/dimensions.js";
 import { addBevel, localSelection } from "./bodyEdits.js";
 import { offFusion } from "./check.js";
 
@@ -128,44 +129,72 @@ export async function bodyBox(id) {
   );
 }
 
-// The body in `ids` whose surface a pick lies on, or null when it lies on
-// more than one of them as near as makes no difference.
-async function touched(ids, { edges, faces }) {
+// The bodies in `ids` a pick may be on: one, or several when it is as near one
+// as another.  Two bodies that touch share the edge between them, so where the
+// pick itself is on both, the faces either side of it decide.  `mesh` draws a
+// body.
+async function touched(ids, { edges, faces }, mesh) {
   const { items } = useStore.getState();
+  const beside = edges.flatMap((e) => e.beside ?? []);
+  // How far off a body it is on a point can be: what is straight or flat is
+  // drawn exactly, and anything else only to the drawing's precision.
+  const off = (exact) => (exact ? 1e-4 : activePrecision() / MM_PER_UNIT);
+  const facing = (picks) => (f, k) => ({
+    at: [f.cx, f.cy, f.cz],
+    normal: [f.nx, f.ny, f.nz],
+    off: off(picks[k].flat),
+  });
   const gaps = [];
   for (const id of ids) {
     const item = items.find((i) => i.id === id);
-    const mesh = await drawn(item, items);
-    const local = localSelection(item, { edges, faces });
-    const points = [
-      ...local.edges.flatMap((e) => [
-        [e.ax, e.ay, e.az],
-        [e.bx, e.by, e.bz],
+    const own = localSelection(item, { edges, faces });
+    const next = localSelection(item, { edges: [], faces: beside });
+    const drawing = await mesh(id);
+    gaps.push({
+      id,
+      own: furthest(drawing, [
+        ...own.edges.flatMap((e, k) => {
+          const to = off(edges[k].curve === "Line3D");
+          return [
+            { at: [e.ax, e.ay, e.az], off: to },
+            { at: [e.bx, e.by, e.bz], off: to },
+          ];
+        }),
+        ...own.faces.map(facing(faces)),
       ]),
-      ...local.faces.map((f) => [f.cx, f.cy, f.cz]),
-    ];
-    gaps.push({ id, gap: mesh ? furthest(mesh, points) : Infinity });
+      beside: furthest(drawing, next.faces.map(facing(beside))),
+    });
   }
-  const [near, next] = gaps.sort((a, b) => a.gap - b.gap);
-  return next.gap > 1e-4 && near.gap < next.gap / 2 ? near.id : null;
+  const nearest = (held, by) => {
+    const least = Math.min(...held.map((g) => g[by]));
+    return held.filter((g) => g[by] <= Math.max(1, 2 * least));
+  };
+  return nearest(nearest(gaps, "own"), "beside").map((g) => g.id);
 }
 
-// How far the furthest of `points` is from a mesh.
-function furthest({ positions, indices }, points) {
+// How far the furthest of `points` is from a mesh, against how far it may be
+// (`off`); one with a normal, from the triangles that face its way: a body
+// touching this one there faces back.
+function furthest(mesh, points) {
+  if (!mesh) return Infinity;
+  const { positions, indices } = mesh;
   const corner = (k) =>
     new THREE.Vector3().fromArray(positions, 3 * indices[k]);
-  const at = points.map((p) => new THREE.Vector3(...p));
+  const at = points.map((p) => new THREE.Vector3(...p.at));
+  const normals = points.map((p) => p.normal && new THREE.Vector3(...p.normal));
   const gaps = at.map(() => Infinity);
   const triangle = new THREE.Triangle();
   const foot = new THREE.Vector3();
+  const way = new THREE.Vector3();
   for (let k = 0; k < indices.length; k += 3) {
-    triangle.set(corner(k), corner(k + 1), corner(k + 2));
+    triangle.set(corner(k), corner(k + 1), corner(k + 2)).getNormal(way);
     at.forEach((q, n) => {
+      if (normals[n] && normals[n].dot(way) < 0.5) return;
       const d = triangle.closestPointToPoint(q, foot).distanceTo(q);
       gaps[n] = Math.min(gaps[n], d);
     });
   }
-  return Math.max(...gaps);
+  return Math.max(0, ...gaps.map((d, n) => d / points[n].off));
 }
 
 // A step Fusion ran on several bodies at once, as one step per body: each
@@ -175,43 +204,64 @@ function furthest({ positions, indices }, points) {
 // bodies interlock, and there the pick goes to the body it touches: a
 // keyboard case split along a stepped line lost the rounds of its whole left
 // half, because three of its edges were in both halves' bounds and everything
-// then went to the right one.  Null when a pick is still in several, or in no
-// body; with `strays`, one in no body goes to the first.
-export async function pickParts(step, bodies, strays = false) {
+// then went to the right one.
+//
+// Null when a pick is still in several, or in no body.  With `unsure`, one in
+// no body goes to the first, and one in several to the one of them no other
+// pick is on, since Fusion lists only bodies the step changed: a scanner has
+// the same row of holes in two bodies, and rounds eight on one and six on the
+// other.
+export async function pickParts(step, bodies, unsure = false) {
   const ids = [
     ...new Set((step.bodyNames ?? []).map((n) => bodies.get(n))),
   ].filter((id) => id != null);
   if (ids.length < 2) return [[bodies.get(step.bodyName), step]];
   const boxes = [];
   for (const id of ids) boxes.push((await bodyBox(id))?.expandByScalar(1e-3));
-  const owner = async (points, pick) => {
+  const meshes = new Map();
+  const mesh = async (id) => {
+    const { items } = useStore.getState();
+    if (!meshes.has(id))
+      meshes.set(
+        id,
+        await drawn(
+          items.find((i) => i.id === id),
+          items,
+        ),
+      );
+    return meshes.get(id);
+  };
+  const owners = async (points, pick) => {
     const holds = ids.filter((_, k) =>
       points.every((p) => boxes[k]?.containsPoint(new THREE.Vector3(...p))),
     );
-    if (!holds.length) return strays ? ids[0] : null;
-    return holds.length > 1 ? touched(holds, pick) : holds[0];
+    return holds.length > 1 ? touched(holds, pick, mesh) : holds;
   };
   const edgeOwners = [];
   for (const e of step.edges ?? [])
-    edgeOwners.push(await owner([e.a, e.b], { edges: [e], faces: [] }));
+    edgeOwners.push(await owners([e.a, e.b], { edges: [e], faces: [] }));
   const faceOwners = [];
   for (const f of step.faces)
-    faceOwners.push(await owner([f.point], { edges: [], faces: [f] }));
-  if ([...edgeOwners, ...faceOwners].includes(null)) return null;
+    faceOwners.push(await owners([f.point], { edges: [], faces: [f] }));
+  const all = [...edgeOwners, ...faceOwners];
+  if (!unsure && all.some((o) => o.length !== 1)) return null;
+  const sure = new Set(all.filter((o) => o.length === 1).flat());
+  const ownerOf = (o) => o.find((id) => !sure.has(id)) ?? o[0] ?? ids[0];
   return ids
     .map((id) => [
       id,
       {
         ...step,
-        edges: (step.edges ?? []).filter((_, k) => edgeOwners[k] === id),
-        faces: step.faces.filter((_, k) => faceOwners[k] === id),
+        edges: (step.edges ?? []).filter(
+          (_, k) => ownerOf(edgeOwners[k]) === id,
+        ),
+        faces: step.faces.filter((_, k) => ownerOf(faceOwners[k]) === id),
       },
     ])
     .filter(([, part]) => part.edges.length || part.faces.length);
 }
 
-// A bevel whose picks can't be shared out goes to its first body whole.  One
-// pick on a body the import never made mustn't bring that about: a fillet
+// A bevel is made with every pick, whether or not it is certain whose it is.
+// One pick on a body the import never made mustn't stop the rest: a fillet
 // under three chess pieces left the second sharp, 0.07% out, and said nothing.
-export const bevelParts = async (step, bodies) =>
-  (await pickParts(step, bodies, true)) ?? [[bodies.get(step.bodyName), step]];
+export const bevelParts = (step, bodies) => pickParts(step, bodies, true);

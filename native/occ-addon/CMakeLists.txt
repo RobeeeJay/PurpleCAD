@@ -76,6 +76,8 @@ add_library(occ_core OBJECT
   src/occ_bevel.cc
   src/occ_bevel_along.cc
   src/occ_bevel_ledge.cc
+  src/occ_bevel_jog.cc
+  src/occ_bevel_foot.cc
   src/occ_bevel_strip.cc
   src/occ_bevel_thin.cc
   src/occ_bevel_sets.cc
@@ -84,6 +86,15 @@ add_library(occ_core OBJECT
   src/occ_corner_chamfer.cc
   src/occ_face_end.cc
   src/occ_bevel_past.cc
+  src/occ_bevel_rounds.cc
+  src/occ_bevel_order.cc
+  src/occ_bevel_posts.cc
+  src/occ_bevel_parts.cc
+  src/occ_bevel_places.cc
+  src/occ_bevel_gaps.cc
+  src/occ_bevel_swept.cc
+  src/occ_bevel_join.cc
+  src/occ_bevel_blocks.cc
   src/occ_offset_cells.cc
   src/occ_bevel_check.cc
   src/occ_boolean_check.cc

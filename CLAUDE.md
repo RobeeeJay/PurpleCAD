@@ -519,9 +519,11 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   body sound), `occ_face_end.cc` (a bevel exactly as
   wide as a face), `occ_block_bevel.cc` (a bevel that runs into something),
   `occ_bevel_past.cc` (a bevel with a hollow in its way),
+  `occ_bevel_rounds.cc` (a round that ends where earlier ones meet),
   `occ_bevel_along.cc` (a round past a notch, hole or post),
   `occ_bevel_ledge.cc` (a round over a ledge narrower than it, of any outline),
   `occ_bevel_sets.cc` (one fillet of several radii),
+  `occ_bevel_jog.cc` (a round past a step back in its wall),
   `occ_bevel_strip.cc` and `occ_bevel_thin.cc` (rounds either side of a face
   too narrow for both),
   `occ_bevel_through.cc` (one that takes a whole face beside its edge),
@@ -640,6 +642,15 @@ flat namespace`. 8.0.0 defaulted to arm64, so an upgrade inherits the trap.
   needs copies taken first, and `SetNonDestructive`, meant for that, gives
   other (worse) answers. "Shares nothing and is whole" also adds up, so it
   isn't believed where a face had to be lined up (`nearlyFlushBoolean.test.js`).
+  **A join can leave a whole body out, and its volumes still add up.** A part
+  drawn against a curved wall comes from Fusion with its own fit of the curve,
+  0.1 to 4 um off the wall's, and OCC then took 17 of 600 such blocks to be
+  inside the body they stood on: what they shared came out as the whole block,
+  so nothing looked wrong. A body with no face of its own left in a join is
+  looked for by a point well inside it (`LeftOut`), and the join tried again at
+  looser fits, 1e-4 first: that takes the two walls for one. 1e-5 is the worst
+  of them, since it is about the size of the gaps and makes slivers of them.
+  Refused when none works, so the bodies stay apart.
   **Not kept: repairing a valid body's face that a boolean broke.** A slug
   tent's join left a leg it never touched with a wire crossing itself, and
   `ShapeFix_Face` cured it exactly; but over the 201 Fusion designs the same
@@ -1378,6 +1389,23 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   enclosure's
   corner piece, its side about 15 um shorter than the round, takes the right round
   now, on which a later Offset Faces is refused.
+- **A round that ends where earlier ones meet is all of them made at once, the
+  widest first** (`FilletWithRounds`, occ_bevel_rounds.cc). MakeFillet refuses
+  such a corner at any radius: round two edges of a box, then the third as wide.
+  The earlier rounds are taken off near the picks (`BRepAlgoAPI_Defeaturing`),
+  every edge there rounded again, and the difference that makes done to the
+  body. It goes BEFORE MakeFillet, which does build the corner where a wall
+  curves, of patches up to 3.5% of the radius off; over 66 Fusion designs, the 35
+  fillets both could make came out the same to 1e-13. Fusion's picks carry on
+  along the crease between two such rounds and across one as wide as the pick.
+  Neither edge is there once the rounds are off, so those picks are left out.
+  Traps: take the difference on a copy, since the two bodies share every face no
+  round touched and OCC put a fifth of one corner in neither; and measure how
+  near an edge is to a solid's SHELL, because asked about the solid
+  `BRepExtrema_DistShapeShape` first looks whether the edge is inside it, and
+  read 0 for one 0.6 away. Refused where the ball meets an inside round smaller
+  than itself: Fusion makes a patch there whose shape isn't known
+  (`filletEarlierRounds.test.js`).
 - **A round past a notch, a hole, a pocket or a post runs the whole line as if
   none of them were there**, in Fusion: the full quarter strip, less what is
   already missing, with a post left standing. It crosses a notch to the edge
@@ -1399,6 +1427,27 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   where MakeFillet had been going all the way round, 0.7% off Fusion. Counting
   matches with Fusion didn't show it, since the case was a miss before and
   after; compare each case with the build before as well.
+- **A fillet OCC refuses whole is made in parts** (`occ_bevel_parts.cc`): the
+  picks are cut through either side of whatever stops it
+  (`occ_bevel_places.cc`), each place is rounded on a piece of the body, and the
+  pieces are put back (`occ_bevel_join.cc`). Rounds past holes and notches along
+  curved rims are swept (`occ_bevel_swept.cc`), and ribs and posts in the way are
+  left standing (`occ_bevel_posts.cc`). Measured on 3,064 made-up walls and 759
+  rims against the plain body rounded: `main` had 272 walls and 74 rims wrong
+  without a word, now 3 and none. One of the 3 is new (a hole and a dip in one
+  round, 3.8% light, refused before) and not solved.
+  - A ball thicker than a wall whose far side was rounded earlier is refused:
+    there is no place for it to roll, and `main`'s crease along a smooth line was
+    never measured in Fusion.
+  - `LostWhatStood` (occ_bevel_check.cc) refuses a round that made a post
+    vanish. A strip of wall an earlier round had left, taken by one running on
+    along it, looks the same at the foot, so all of it has to be gone as far in
+    as a round goes. Step along the wall, not square to the post: on a wall that
+    slopes away the square step lands in the air. And ask about the wall 0.1% of
+    the radius down: at 1% the round's own thin end reads as wall still there.
+  - `BevelThroughFace` measures a face by its edges, so it must also check the
+    face is one width (`OneWidth`): a crescent ledge has corners only at its
+    tips, passed for a full ring, and was filled 58% too much.
 - **The far edge a wide round rests on needn't be straight, and then the round
   hangs lower where the ledge narrows.** A cabinet key's shaft stands on six
   lobes, each leaving a crescent 1.3 mm wide under a 3 mm round; OCC refused
@@ -1441,6 +1490,38 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   lose the other radii. A slow one is remembered (`RememberedOr`), keyed by the
   radii and matched edges: the Cabinet Key's takes 3.8 s and an import asks for
   it five times.
+  **Two rounded copies of one body can defeat OCC's booleans.** On a chess box
+  a cut of one from the other gave back the first one whole, and what they
+  share came out as nothing, all three bodies being sound. That read as "one
+  radius both cuts and fills" and the fillet was refused. Seen now, what each
+  radius takes is worked out inside a box round the faces it made, and cut from
+  the first (`TakenInBox`). The box was first put round the new CORNERS, which
+  a bore's rim dips far below: most of the second round was left standing,
+  valid, and passed the total's check. Each piece is held to its own volume now.
+  No made-up body brings the fault on (126 tried), so it has no test; taking
+  the box way on purpose gave the same volumes as the usual one on 78 of them.
+- **Which way round Fusion comes to a step in a wall decides the shape there,
+  but only where the step's own corner is rounded too, smaller, in the same
+  fillet.** The step is shallower than the radius, and all three edges are
+  picked. With the face on its left, coming from the wall set back, the proud
+  wall's round runs straight on over the step and the other two edges get
+  none; coming the other way, all three get one, which is all OCC ever does.
+  The two mirrored ends of one opening are therefore different in Fusion.
+  `FilletPastSteps` (occ_bevel_jog.cc) fills the step, rounds the filled body
+  and cuts the filling out. It was first built for both ends, from one end's
+  surfaces, and came out as far off as before with the error at the other end:
+  look at EVERY place a new rule applies.
+  **This note used to leave the corner out of the rule, and the code ran on
+  past sharp steps too, half the material short.** At all 15 sharp steps of
+  that kind in two other fillets of the same design every edge gets its own
+  round, from either side. They were missed because both of those fillets are
+  refused here for other reasons, so nothing compared them, and "no others
+  were found in 80 designs" only meant none among the fillets that build. A
+  capture OCC refuses still has Fusion's answer in its STEP: count those too.
+  Where the wall set back leaves at a slant (112 degrees), Fusion rounds the
+  short edge in some openings and leaves it sharp in others of the same shape
+  to four decimals. What decides that is not known; it isn't local, and it
+  isn't the order the edges are listed in (`filletPastSteps.test.js`).
 - **A fillet that fails can damage the body it was given.** On that wall, a
   refused fillet left three vertices of its INPUT with a tolerance of 27 (270
   mm). Take a body's BREP before an op, not after, when capturing it for a
@@ -1492,6 +1573,11 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   For the same reason a refused fillet's other ways are given the whole smooth
   run (`WithSmoothNeighbours`), as MakeFillet takes it: a hole near a rounded
   rim used to refuse every one of them.
+  A spline's start and middle can both lie on its FIRST bezier, or the middle
+  so near it that the 0.05 allowance took that one for the whole. The rest
+  stayed sharp, with nothing said. The runs are looked for before the loose
+  matches now, and the import picks a spline a second time from its other end
+  (`withFarEnds`, bodyEdits.js), so between them every piece is named.
 - **The mesher can leave a hole in a face and say nothing**, status flags
   included. Where a face is narrower than its outline's chords are accurate,
   its two sides cross as drawn. It comes and goes with the deviation asked for,
@@ -1995,6 +2081,11 @@ Established landmines (each was a real bug — extend this list, never shrink it
   every geometric test: they share an anchor and a centroid, and once grown 4 %
   a ring's stored area is nearer its neighbour's -- Extruded 5 in
   `recalc-overload.pcad` took the inner ring twice (`profileLoopShapes.test.js`).
+  A profile without `loopShapes` still goes by distance, then area, and the
+  distances have to tie within a real length (1 um): compared squared, to 1e-9,
+  the solver's rounding of 1e-9 between shared centres decided it, and a change
+  of 5e-9 in the outlines' corners turned the project box's lid ridge into the
+  ring round it.  It showed only as a later push/pull being refused.
   Older documents get `loopShapes` at load (`backfillLoopShapes`) only where the
   sketch still has exactly one region matching the stored outline.
 
@@ -2016,6 +2107,17 @@ Established landmines (each was a real bug — extend this list, never shrink it
   only since the upgrade has the profiles under it pinned back to facets
   (`curves2D: null`, never upgraded again) and the pass re-run
   (`upgradeProfileCurves.test.js`). Keep `null` distinct from `undefined`.
+  **A curve has to end ON its corner.** The region finder joins ends up to
+  1e-4 apart, OCC won't run a curve to a corner that isn't on it, and
+  `BuildCurveWire` then built the wall as flat facets and said nothing: 23
+  sketches in the Fusion dumps had such walls, and later fillets were refused
+  along them. `settledPieces` (loopPieces.js) moves the corner onto the curves
+  that meet there, and a bezier's end to the corner with the direction it
+  leaves in kept. Arcs that only touch have no point on both, so there the
+  corner's tolerance covers the gap instead. Tell which way round a corner the
+  curves leave (`arrangementFaces`) from the pieces as they were DRAWN: from
+  the moved ones, a spline leaving a line at a hair's angle crossed over it
+  and the outline was lost.
   Cogs and text carry runs too: a cog's root, fillet and tip arcs, built
   fresh from its parameters -- NOT its involute flanks, which stay segments:
   as a B-spline through the samples (run type `interp`, still in the addon)
@@ -2430,7 +2532,10 @@ sources are picked) that reuses the creation UI.
   each other (a spline drawn twice) divide only where one ends on the other:
   halving them took every piece's end for a crossing, each copy came out as
   288 pieces, and a Fusion bookmark went past the 2500-segment limit
-  (`searchLoops`) and lost every region. And a loop inside
+  (`searchLoops`) and lost every region. Two that cross at a slight angle just
+  short of where one of them ENDS on the other meet once, at that end
+  (`runTogether`): taken as two meetings, a lamp shade's blades each had an
+  edge 1.1 um long, which no fillet would run along. And a loop inside
   another is its HOLE only when strictly inside, or when it meets the outline
   at ONE place and shares no edge with it (a disc sitting on an arc leaves
   the rest one piece, pinched there, which is Fusion's profile): the parts

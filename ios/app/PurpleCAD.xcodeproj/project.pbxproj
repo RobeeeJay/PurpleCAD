@@ -23,6 +23,7 @@
 		E5D07D1B3509906C5B358C92 /* occ_bevel.cc in Sources */ = {isa = PBXBuildFile; fileRef = 2B4E837FC106B3D0732E51F3 /* occ_bevel.cc */; };
 		EAE1C0E3C86EA9226FBB1D21 /* occ_bevel_along.cc in Sources */ = {isa = PBXBuildFile; fileRef = 48786C49F0AB615C43B8EA3F /* occ_bevel_along.cc */; };
 		7963761D457AFCD1D4E866BF /* occ_bevel_ledge.cc in Sources */ = {isa = PBXBuildFile; fileRef = F7A03E20BB2D7F1A9D062EDE /* occ_bevel_ledge.cc */; };
+		9E57C4FAEEEFDE83AB418F56 /* occ_bevel_jog.cc in Sources */ = {isa = PBXBuildFile; fileRef = F06C07EE42EADA9F91E83763 /* occ_bevel_jog.cc */; };
 		43902672B4BAA031FE52FFC4 /* occ_bevel_strip.cc in Sources */ = {isa = PBXBuildFile; fileRef = 898F7DDC7C4642BCFF83AFBC /* occ_bevel_strip.cc */; };
 		1A4F12468DA85E74A9A1FDCE /* occ_bevel_thin.cc in Sources */ = {isa = PBXBuildFile; fileRef = 99672A21B67DBD73D9348B0C /* occ_bevel_thin.cc */; };
 		80925F53CF17360D18CC2D10 /* occ_bevel_sets.cc in Sources */ = {isa = PBXBuildFile; fileRef = 4F971A2BAD3F4A1342CF9BEB /* occ_bevel_sets.cc */; };
@@ -31,6 +32,7 @@
 		A0A2CA6CC3D37659B3F2E049 /* occ_corner_chamfer.cc in Sources */ = {isa = PBXBuildFile; fileRef = CA07603821B075433B286AB7 /* occ_corner_chamfer.cc */; };
 		2161A53787933BCA943B4CAC /* occ_face_end.cc in Sources */ = {isa = PBXBuildFile; fileRef = CF5534D64696A406BE7EDD52 /* occ_face_end.cc */; };
 		3AA4AC47CB864887B7F1AC26 /* occ_bevel_past.cc in Sources */ = {isa = PBXBuildFile; fileRef = 7443F5B4E1B95D1E7ACFE258 /* occ_bevel_past.cc */; };
+		F0C6B87DA45D0E503580949E /* occ_bevel_rounds.cc in Sources */ = {isa = PBXBuildFile; fileRef = BD70883A0545F04CD9F33C35 /* occ_bevel_rounds.cc */; };
 		8FD7865E3B6DB76EA364CCAC /* occ_offset_cells.cc in Sources */ = {isa = PBXBuildFile; fileRef = 766BBD0372D8E47FDE853A98 /* occ_offset_cells.cc */; };
 		41438466A8DB46FD65C217F9 /* occ_bevel_check.cc in Sources */ = {isa = PBXBuildFile; fileRef = A658550348FED4BCCFBAA26D /* occ_bevel_check.cc */; };
 		22167397A50035AF9FC292B9 /* occ_boolean_check.cc in Sources */ = {isa = PBXBuildFile; fileRef = F25A311ECC6496F6952B949B /* occ_boolean_check.cc */; };
@@ -67,6 +69,7 @@
 		2B4E837FC106B3D0732E51F3 /* occ_bevel.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel.cc"; path = "../../native/occ-addon/src/occ_bevel.cc"; sourceTree = "SOURCE_ROOT"; };
 		48786C49F0AB615C43B8EA3F /* occ_bevel_along.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel_along.cc"; path = "../../native/occ-addon/src/occ_bevel_along.cc"; sourceTree = "SOURCE_ROOT"; };
 		F7A03E20BB2D7F1A9D062EDE /* occ_bevel_ledge.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel_ledge.cc"; path = "../../native/occ-addon/src/occ_bevel_ledge.cc"; sourceTree = "SOURCE_ROOT"; };
+		F06C07EE42EADA9F91E83763 /* occ_bevel_jog.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel_jog.cc"; path = "../../native/occ-addon/src/occ_bevel_jog.cc"; sourceTree = "SOURCE_ROOT"; };
 		898F7DDC7C4642BCFF83AFBC /* occ_bevel_strip.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel_strip.cc"; path = "../../native/occ-addon/src/occ_bevel_strip.cc"; sourceTree = "SOURCE_ROOT"; };
 		99672A21B67DBD73D9348B0C /* occ_bevel_thin.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel_thin.cc"; path = "../../native/occ-addon/src/occ_bevel_thin.cc"; sourceTree = "SOURCE_ROOT"; };
 		4F971A2BAD3F4A1342CF9BEB /* occ_bevel_sets.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel_sets.cc"; path = "../../native/occ-addon/src/occ_bevel_sets.cc"; sourceTree = "SOURCE_ROOT"; };
@@ -75,6 +78,7 @@
 		CA07603821B075433B286AB7 /* occ_corner_chamfer.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_corner_chamfer.cc"; path = "../../native/occ-addon/src/occ_corner_chamfer.cc"; sourceTree = "SOURCE_ROOT"; };
 		CF5534D64696A406BE7EDD52 /* occ_face_end.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_face_end.cc"; path = "../../native/occ-addon/src/occ_face_end.cc"; sourceTree = "SOURCE_ROOT"; };
 		7443F5B4E1B95D1E7ACFE258 /* occ_bevel_past.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel_past.cc"; path = "../../native/occ-addon/src/occ_bevel_past.cc"; sourceTree = "SOURCE_ROOT"; };
+		BD70883A0545F04CD9F33C35 /* occ_bevel_rounds.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel_rounds.cc"; path = "../../native/occ-addon/src/occ_bevel_rounds.cc"; sourceTree = "SOURCE_ROOT"; };
 		766BBD0372D8E47FDE853A98 /* occ_offset_cells.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_offset_cells.cc"; path = "../../native/occ-addon/src/occ_offset_cells.cc"; sourceTree = "SOURCE_ROOT"; };
 		A658550348FED4BCCFBAA26D /* occ_bevel_check.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_bevel_check.cc"; path = "../../native/occ-addon/src/occ_bevel_check.cc"; sourceTree = "SOURCE_ROOT"; };
 		F25A311ECC6496F6952B949B /* occ_boolean_check.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "occ_boolean_check.cc"; path = "../../native/occ-addon/src/occ_boolean_check.cc"; sourceTree = "SOURCE_ROOT"; };
@@ -127,6 +131,7 @@
 				2B4E837FC106B3D0732E51F3 /* occ_bevel.cc */,
 				48786C49F0AB615C43B8EA3F /* occ_bevel_along.cc */,
 				F7A03E20BB2D7F1A9D062EDE /* occ_bevel_ledge.cc */,
+				F06C07EE42EADA9F91E83763 /* occ_bevel_jog.cc */,
 				898F7DDC7C4642BCFF83AFBC /* occ_bevel_strip.cc */,
 				99672A21B67DBD73D9348B0C /* occ_bevel_thin.cc */,
 				4F971A2BAD3F4A1342CF9BEB /* occ_bevel_sets.cc */,
@@ -135,6 +140,7 @@
 				CA07603821B075433B286AB7 /* occ_corner_chamfer.cc */,
 				CF5534D64696A406BE7EDD52 /* occ_face_end.cc */,
 				7443F5B4E1B95D1E7ACFE258 /* occ_bevel_past.cc */,
+				BD70883A0545F04CD9F33C35 /* occ_bevel_rounds.cc */,
 				766BBD0372D8E47FDE853A98 /* occ_offset_cells.cc */,
 				A658550348FED4BCCFBAA26D /* occ_bevel_check.cc */,
 				F25A311ECC6496F6952B949B /* occ_boolean_check.cc */,
@@ -207,6 +213,7 @@
 				E5D07D1B3509906C5B358C92 /* occ_bevel.cc in Sources */,
 				EAE1C0E3C86EA9226FBB1D21 /* occ_bevel_along.cc in Sources */,
 				7963761D457AFCD1D4E866BF /* occ_bevel_ledge.cc in Sources */,
+				9E57C4FAEEEFDE83AB418F56 /* occ_bevel_jog.cc in Sources */,
 				43902672B4BAA031FE52FFC4 /* occ_bevel_strip.cc in Sources */,
 				1A4F12468DA85E74A9A1FDCE /* occ_bevel_thin.cc in Sources */,
 				80925F53CF17360D18CC2D10 /* occ_bevel_sets.cc in Sources */,
@@ -215,6 +222,7 @@
 				A0A2CA6CC3D37659B3F2E049 /* occ_corner_chamfer.cc in Sources */,
 				2161A53787933BCA943B4CAC /* occ_face_end.cc in Sources */,
 				3AA4AC47CB864887B7F1AC26 /* occ_bevel_past.cc in Sources */,
+				F0C6B87DA45D0E503580949E /* occ_bevel_rounds.cc in Sources */,
 				8FD7865E3B6DB76EA364CCAC /* occ_offset_cells.cc in Sources */,
 				41438466A8DB46FD65C217F9 /* occ_bevel_check.cc in Sources */,
 				22167397A50035AF9FC292B9 /* occ_boolean_check.cc in Sources */,

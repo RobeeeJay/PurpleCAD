@@ -11,7 +11,8 @@ import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
 
 const occ = createRequire(import.meta.url)(
-  "../../../../native/occ-addon/build/Release/occ_addon.node",
+  process.env.OCC_ADDON ??
+    "../../../../native/occ-addon/build/Release/occ_addon.node",
 );
 beforeAll(async () => {
   await ensureOcc();
@@ -894,5 +895,92 @@ describe("both edges of a tab as thick as its two rounds", () => {
   // The joins' tolerance read as the round taking too much.
   it("takes them when it is 1.5% short", () => {
     expect(rounded(0.0985) / both).toBeCloseTo(1, 2);
+  });
+});
+
+// The piece a whole face goes with ended square at the edge's own end, and past
+// it, where the other face runs on or falls short, left a wedge or took one.
+describe("a bevel as wide as the face, whose end slopes", () => {
+  const prism = (outline, z0, z1) =>
+    occ.transformShape(
+      occ.makeExtrude(new Float64Array(outline.flat()), [], 0, 0, z1 - z0),
+      ...[0, 0, z0],
+      ...[0, 0, 0],
+    );
+  const w = 0.4;
+  const top = { ax: 0, ay: 0, az: w, bx: length, by: 0, bz: w };
+  // A plate w thick whose far end is `slope` longer for every one it goes back.
+  const plateWith = (slope) =>
+    prism(
+      [
+        [0, 0],
+        [length, 0],
+        [length + 2 * slope, 2],
+        [0, 2],
+      ],
+      0,
+      w,
+    );
+  // What is taken where it goes `deep` into the plate at y, that far back.
+  const over = (deep, slope) => {
+    const n = 20000;
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+      const y = ((i + 0.5) * w) / n;
+      sum += (deep(y) * (length + slope * y) * w) / n;
+    }
+    return sum;
+  };
+  const chamfered = (y) => w - y;
+  const rounded = (y) => w - Math.sqrt(w * w - (w - y) ** 2);
+
+  it.each([0.5, -0.5])("follows an end that slopes by %s", (slope) => {
+    const body = () => plateWith(slope);
+    const picks = pick([top]);
+    const left = (id) => volume(body()) - volume(id);
+    near(
+      left(occ.chamferShape(body(), picks, w)),
+      over(chamfered, slope),
+      "chamfer",
+    );
+    const round = left(occ.filletShape(body(), picks, w));
+    const want = over(rounded, slope);
+    expect(
+      Math.abs(round - want) / want,
+      `round ${round}, worked out ${want}`,
+    ).toBeLessThan(2e-6);
+  });
+
+  it("fills a step out to an end that slopes", () => {
+    const h = 0.5;
+    const back = 1;
+    const plate = prism(
+      [
+        [0, 0],
+        [length, 0],
+        [length + 1, 2],
+        [0, 2],
+      ],
+      0,
+      h,
+    );
+    const step = prism(
+      [
+        [0, back],
+        [length + 0.5, back],
+        [length + 1, 2],
+        [0, 2],
+      ],
+      h,
+      h + w,
+    );
+    const body = occ.booleanOp([plate, step], "union");
+    const before = volume(body);
+    const foot = { ax: 0, ay: back, az: h, bx: length + 0.5, by: back, bz: h };
+    const got = occ.chamferShape(body, pick([foot]), w);
+    // The fill starts at y = back - w, where the plate is longer by half that,
+    // and is as high as it has gone on from there.
+    const want = over((y) => y, 0.5) + (0.5 * (back - w) * w * w) / 2;
+    near(volume(got) - before, want, "fill");
   });
 });

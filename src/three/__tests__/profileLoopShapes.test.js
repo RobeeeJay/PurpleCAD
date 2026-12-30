@@ -25,6 +25,52 @@ const ring = (r) =>
 const maxRadius = (poly) => Math.max(...poly.map((p) => Math.hypot(p.x, p.y)));
 
 describe("re-finding a profile after its sketch is edited", () => {
+  // The solver leaves shapes that share a centre a few 1e-9 apart.  Taken for a
+  // real difference in distance, that rounding picked the ring: a lid's ridge
+  // came out as the ring round it, and nothing said so.
+  it.each([
+    ["left", -1],
+    ["right", 1],
+  ])("tells concentric rings apart with the outer a hair %s", (_, way) => {
+    const rect = (inset, by) => {
+      const [x0, y0, x1, y1] = [inset + by, inset, 6 - inset + by, 4 - inset];
+      const at = [
+        [x0, y0],
+        [x1, y0],
+        [x1, y1],
+        [x0, y1],
+      ];
+      return at.map(([x, y], k) => {
+        const [x2, y2] = at[(k + 1) % 4];
+        return { type: "line", x1: x, y1: y, x2, y2 };
+      });
+    };
+    const corners = (lines) => lines.map((l) => ({ x: l.x1, y: l.y1 }));
+    const shapes = [
+      ...rect(0, way * 3e-7),
+      ...rect(0.4, 0),
+      ...rect(0.55, -way * 3e-7),
+    ];
+    const live = extrudeWithLivePolygon(
+      {
+        id: 122,
+        type: "extrude",
+        profile: {
+          type: "sketchLoop",
+          sketchId: 130,
+          // Clicked off the rings' shared centre.
+          profileCentroid: { x: 4.5, y: 3 },
+          polygon2D: corners(rect(0.4, 0)),
+          holes: [corners(rect(0.55, 0))],
+        },
+      },
+      [{ id: 130, type: "sketch", shapes }],
+      null,
+    );
+    expect(polyArea(live.profile.polygon2D)).toBeCloseTo(5.2 * 3.2, 4);
+    expect(polyArea(live.profile.holes[0])).toBeCloseTo(4.9 * 2.9, 4);
+  });
+
   it("keeps the outer of two concentric rings when they grow", () => {
     const before = ring([0.197, 0.401, 0.553]);
     const outer = regionsWithShapes(before, 32, null).find(

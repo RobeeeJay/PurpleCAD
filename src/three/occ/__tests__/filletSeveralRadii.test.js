@@ -8,7 +8,8 @@ import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
 
 const occ = createRequire(import.meta.url)(
-  "../../../../native/occ-addon/build/Release/occ_addon.node",
+  process.env.OCC_ADDON ??
+    "../../../../native/occ-addon/build/Release/occ_addon.node",
 );
 beforeAll(async () => {
   await ensureOcc();
@@ -92,6 +93,33 @@ describe("a fillet with several radii", () => {
     ]);
     expect(volume(got) - before).toBeCloseTo(
       (1 - Math.PI / 4) * 4 * (0.3 ** 2 - 0.4 ** 2),
+      6,
+    );
+  });
+
+  // A stair of three treads.  0.4 goes off two of its outside edges and into
+  // one of its corners, 0.3 off the last edge and into the other corner.
+  it("lets one radius both cut and fill", () => {
+    const stair = occ.booleanOp(
+      [
+        occ.makeBox(0, 0, 0, 4, 2, 6),
+        occ.makeBox(0, 0, 0, 4, 4, 4),
+        occ.makeBox(0, 0, 0, 4, 6, 2),
+      ],
+      "union",
+    );
+    const before = volume(stair);
+    const along = (...lines) => ({
+      edges: lines.flatMap(([y, z]) => pick([0, y, z], [4, y, z]).edges),
+      faces: [],
+    });
+    const got = fillet(stair, [
+      { subGeo: along([2, 6], [4, 4], [2, 4]), amount: 0.4 },
+      { subGeo: along([6, 2], [4, 2]), amount: 0.3 },
+    ]);
+    // One outside edge of 0.4 more than the corners fill.
+    expect(volume(got) - before).toBeCloseTo(
+      -(1 - Math.PI / 4) * 4 * 0.4 ** 2,
       6,
     );
   });

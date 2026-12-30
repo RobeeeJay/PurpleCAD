@@ -390,12 +390,7 @@ TopoDS_Shape FilletOnLedge(const TopoDS_Shape& body,
   if (made.IsNull()) return {};
   const double got = -VolumeLost(body, made, 1e-6);
   if (std::abs(got - due) > 1e-3 * due) return {};
-  const TopoDS_Shape one = UnifyWithinATurn(made).shape;
-  try {
-    return RequireValidBevel(one, "fillet", body, true);
-  } catch (const InvalidBevel&) {
-    return RequireValidBevel(made, "fillet", body, true);
-  }
+  return RequireMergedBevel(made, "fillet", body, true);
 }
 
 }  // namespace occ

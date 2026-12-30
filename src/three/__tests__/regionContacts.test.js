@@ -227,6 +227,30 @@ describe("curves that end on or cross other curves", () => {
     expectRegion(shapes, archArea - lens);
   });
 
+  // Straight beziers, so the numbers are plain: one along the x axis, the
+  // other a line crossing it at 8 degrees and joined 1e-4 past the crossing,
+  // 1.4e-5 above the axis.  Counted as both, the crossing and the joint left
+  // an edge 1e-4 long in the regions either side.
+  it("a crossing just short of a bezier's end is one contact, at the end", () => {
+    const seg = (x0, y0, x1, y1) => ({
+      type: "bezier",
+      p0: { x: x0, y: y0 },
+      p1: { x: x0 + (x1 - x0) / 3, y: y0 + (y1 - y0) / 3 },
+      p2: { x: x0 + (2 * (x1 - x0)) / 3, y: y0 + (2 * (y1 - y0)) / 3 },
+      p3: { x: x1, y: y1 },
+    });
+    const slope = Math.tan((8 * Math.PI) / 180);
+    const axis = seg(-1, 0, 1, 0);
+    const crossing = (past) => seg(-1, -slope, past, past * slope);
+    const near = bezierBezierContacts(axis, crossing(1e-4), 1e-4);
+    expect(near.a.map((c) => c.x)).toEqual([1e-4]);
+    expect(near.b).toEqual([]);
+    // 0.01 past, the end is 1.4e-3 off the axis: a crossing and nothing else.
+    const far = bezierBezierContacts(axis, crossing(0.01), 1e-4);
+    expect(far.a.map((c) => +c.x.toFixed(9) + 0)).toEqual([0]);
+    expect(far.b.length).toBe(1);
+  });
+
   it("a line ending partway along a bezier divides the bezier", () => {
     // A post from the base up to the arch's top halves the arch.
     const shapes = [
@@ -367,5 +391,122 @@ describe("loops nested inside a concave outline", () => {
         found.some((a) => Math.abs(a - area) < 1e-9),
         `no region of area ${area}; found ${found.map((a) => a.toFixed(4))}`,
       ).toBe(true);
+  });
+});
+
+// Curves are joined where their ends come within 1e-4, and a corner used to be
+// the end of only one of them.  OCC won't run a curve to a corner that isn't
+// on it, and built it as flat facets instead: 23 Fusion sketches had them.
+describe("curves whose ends only nearly meet", () => {
+  const seg = (x1, y1, x2, y2) => ({ type: "line", x1, y1, x2, y2 });
+  const gap = 5e-5;
+  const missed = (loop, run) => {
+    const n = loop.length;
+    const [a, b] = [loop[run.start % n], loop[(run.start + run.count) % n]];
+    const to = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+    if (run.type === "arc")
+      return Math.max(
+        ...[a, b].map((p) => Math.abs(to(p, { x: run.cx, y: run.cy }) - run.r)),
+      );
+    return Math.min(
+      Math.max(to(a, run.p0), to(b, run.p3)),
+      Math.max(to(a, run.p3), to(b, run.p0)),
+    );
+  };
+  // Every curve's ends on the outline's own corners, and at least one curve.
+  const expectCorners = (shapes) => {
+    const regions = regionsWithShapes(shapes, 32, 0.001);
+    const off = regions.flatMap((r) =>
+      r.curves.outer.map((run) => missed(r.polygon, run)),
+    );
+    expect(off.length).toBeGreaterThan(0);
+    expect(Math.max(...off), `ends off their corners: ${off}`).toBeLessThan(
+      1e-12,
+    );
+    return regions;
+  };
+  const spline = (p0, p1, p2, p3) => {
+    const [a, b, c, d] = [p0, p1, p2, p3].map(([x, y]) => ({ x, y }));
+    return { type: "bezier", p0: a, p1: b, p2: c, p3: d };
+  };
+
+  it("brings a spline's end to the line it stops short of", () => {
+    const shapes = [
+      seg(-2, 0, 2, 0),
+      spline([-0.5, gap], [-0.5, 1], [0.5, 1], [0.5, -gap]),
+    ];
+    // The line passes through both corners and stays straight.
+    for (const r of expectCorners(shapes))
+      for (const run of r.curves.outer)
+        for (const at of [run.start, run.start + run.count])
+          expect(r.polygon[at % r.polygon.length].y).toBe(0);
+  });
+
+  it("keeps the direction the spline leaves in", () => {
+    const [r] = expectCorners([
+      seg(-2, 0, 2, 0),
+      spline([-0.5, gap], [-0.3, 1], [0.5, 1], [0.5, 0]),
+    ]);
+    const { p0, p1, p2, p3 } = r.curves.outer[0];
+    const [end, handle] = p0.x < p3.x ? [p0, p1] : [p3, p2];
+    expect(end.y).toBe(0);
+    expect((handle.y - end.y) / (handle.x - end.x)).toBeCloseTo(
+      (1 - gap) / 0.2,
+      9,
+    );
+  });
+
+  it("brings lines to the arc they stop short of, not the arc to them", () => {
+    const y = Math.sqrt(1 - 0.36);
+    const shapes = [
+      { type: "arc", cx: 0, cy: 0, r: 1, startAngle: 0.2, endAngle: 2.9 },
+      seg(-0.6, y + gap, -0.6, 2),
+      seg(-0.6, 2, 0.6, 2),
+      seg(0.6, 2, 0.6, y - gap),
+    ];
+    for (const r of expectCorners(shapes))
+      for (const run of r.curves.outer)
+        expect([run.cx, run.cy, run.r]).toEqual([0, 0, 1]);
+  });
+
+  it("puts the corner of an arc and a line passing it on both", () => {
+    const off = Math.sin(0.3) - gap;
+    const ends = { startAngle: 0.3, endAngle: Math.PI - 0.3 };
+    const shapes = [
+      seg(-3, off, 3, off),
+      { type: "arc", cx: 0, cy: 0, r: 1, ...ends },
+    ];
+    for (const r of expectCorners(shapes))
+      for (const run of r.curves.outer)
+        for (const at of [run.start, run.start + run.count])
+          expect(r.polygon[at % r.polygon.length].y).toBeCloseTo(off, 14);
+  });
+
+  // A spline that leaves the line it carries on from at so slight an angle
+  // that its first joint, 0.2 along, is 0.7 um off the line.  Told which way
+  // round the joint the curves leave from their moved ends, the walk round the
+  // faces crossed over there and the outline was lost.  The grid only makes
+  // the sketch one whose regions are found by that walk.
+  it("still finds an outline whose spline leaves a line at a hair's angle", () => {
+    const top = 5;
+    const shapes = [
+      seg(0, 0, 0, top),
+      seg(0, top, 2, top),
+      seg(1.7, top, 2.3, top),
+      spline([2, top], [2.07, top], [2.14, 5.0001], [2.2, 4.99993]),
+      spline([2.2, 4.99993], [2.26, 4.99979], [2.33, 4.9994], [2.4, 4.998]),
+      seg(2.4, 4.998, 2.4, 0),
+      seg(2.4, 0, 0, 0),
+    ];
+    for (let k = 0; k < 6; k++)
+      shapes.push(seg(100, k, 105, k), seg(100 + k, 0, 100 + k, 5));
+    const areas = regionsWithShapes(shapes, 32, 0.001).map((r) =>
+      Math.abs(polyArea(r.polygon)),
+    );
+    const want = 2.4 * top;
+    expect(
+      areas.some((a) => Math.abs(a - want) < 1e-3),
+      `no region of ${want}; found ${areas.map((a) => a.toFixed(4))}`,
+    ).toBe(true);
   });
 });

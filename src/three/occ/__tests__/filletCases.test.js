@@ -8,7 +8,8 @@ import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
 
 const occ = createRequire(import.meta.url)(
-  "../../../../native/occ-addon/build/Release/occ_addon.node",
+  process.env.OCC_ADDON ??
+    "../../../../native/occ-addon/build/Release/occ_addon.node",
 );
 const { blocks } = JSON.parse(
   readFileSync(
@@ -128,4 +129,52 @@ describe("the fillet blocks Fusion is asked about", () => {
           ).toBeLessThan(1e-4);
         }
       });
+});
+
+const named = (name) => blocks.find((b) => b.name === name);
+
+// The volume Fusion's own round changed the block by, in mm3.  Ways of rounding
+// a body a piece at a time were tried that got these wrong and said nothing: a
+// boss that stands wholly on the round goes with it, and a round taller than
+// its side rests on the foot below.
+describe("rounds that take what is in their way", () => {
+  it.each([
+    ["round boss beside", 7, -248.00891],
+    ["square boss beside", 7, -258.3098],
+    ["short side, foot below", 2.5, -24.63714],
+    ["short side, foot below", 4, -40.29449],
+  ])("%s, radius %s, comes out as Fusion's", (name, r, fusion) => {
+    const block = named(name);
+    const body = build(block, null);
+    const picks = block.stages[0].flatMap((s) => s.picks);
+    const moved = mm3(fillet(body, picks, r)) - mm3(body);
+    expect(moved, `radius ${r}, in mm3`).toBeCloseTo(fusion, 3);
+  });
+});
+
+// OCC writes into the body it is given even when it then refuses the round:
+// surfaces swapped, tolerances grown a thousandfold.  The body is still the
+// user's, and what is made on it next went wrong for it.
+describe("a refused fillet", () => {
+  it.each([
+    ["peg rim", 6],
+    ["blind hole floor", 32],
+    ["rounded uprights, then top", 12],
+  ])("leaves the body as it was: %s, radius %s", (name, r) => {
+    const { stages, ...block } = named(name);
+    let body = build(block, null);
+    for (const [step] of stages.slice(0, -1))
+      body = fillet(body, step.picks, step.r);
+    // Written out, but for the flags that only say what has been looked at.
+    const written = () =>
+      occ
+        .shapeToBrep(body)
+        .split("\n")
+        .filter((line) => !/^[01]{7}$/.test(line.trim()))
+        .join("\n");
+    const before = written();
+    const picks = stages.at(-1).flatMap((s) => s.picks);
+    expect(() => fillet(body, picks, r)).toThrow();
+    expect(written() === before, "the body changed").toBe(true);
+  });
 });

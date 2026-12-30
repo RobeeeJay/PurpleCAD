@@ -179,6 +179,192 @@ describe("a round along a curved rim with something in its way", () => {
   });
 });
 
+// Straight edges that meet at a corner.  With a hole beside one of them
+// MakeFillet handed back a round 0.4 to 1.7% light, and with a small boss 5%;
+// with a post or a notch it mostly refused.
+describe("rounds that meet at a corner with something beside one of them", () => {
+  const whole = () => occ.makeBox(0, 0, -2, 4, 3, 0);
+  const [bottom, top, left, right] = [
+    edge([0, 0, 0], [4, 0, 0]),
+    edge([0, 3, 0], [4, 3, 0]),
+    edge([0, 0, 0], [0, 3, 0]),
+    edge([4, 0, 0], [4, 3, 0]),
+  ];
+  const upright = (x, y) => edge([x, y, 0], [x, y, -2]);
+  const picked = {
+    "three edges at a corner": [bottom, left, upright(0, 0)],
+    "the rim": [bottom, top, left, right],
+    "the rim and the uprights": [
+      ...[bottom, top, left, right],
+      ...[upright(0, 0), upright(4, 0), upright(0, 3), upright(4, 3)],
+    ],
+  };
+  const drilled = (b) => cut(b, hole(2, 0.35, 0.25));
+  const crossed = (b) => {
+    const drill = occ.makeCylinder(-1, 0.25, 5);
+    return cut(b, occ.transformShape(drill, 2, 0, -0.35, 0, 0, 0));
+  };
+  const posted = (b) => join(b, occ.makeBox(1.5, 0.12, -0.5, 2.5, 0.8, 0.6));
+  const things = {
+    "a hole": [drilled],
+    "a hole through the side": [crossed],
+    "a pocket": [(b) => cut(b, occ.makeBox(1.5, 0.12, -0.3, 2.5, 0.8, 1))],
+    "a post": [posted],
+    // Parts the bottom edge in two.
+    "a notch": [
+      (b) => cut(b, occ.makeBox(1.5, -1, -3, 2.5, 0.15, 1)),
+      1.5,
+      2.5,
+    ],
+    "a rib": [
+      (b) => join(b, occ.makeBox(1.5, -0.4, -2, 1.9, 0.8, 0.5)),
+      1.5,
+      1.9,
+    ],
+  };
+  const around = (edges, from, to) =>
+    edges.flatMap((e) =>
+      e === bottom && from
+        ? [edge([0, 0, 0], [from, 0, 0]), edge([to, 0, 0], [4, 0, 0])]
+        : [e],
+    );
+  const taken = (body, edges, r) =>
+    volume(body) - volume(fillet(body, edges, r));
+
+  it.each(Object.entries(things))("takes the same past %s", (_, thing) => {
+    const [change, from, to] = thing;
+    for (const [name, edges] of Object.entries(picked))
+      for (const r of [0.2, 0.3]) {
+        const body = change(whole());
+        const want = volume(body) - volume(change(fillet(whole(), edges, r)));
+        expect(
+          taken(body, around(edges, from, to), r),
+          `${name}, radius ${r}`,
+        ).toBeCloseTo(want, 6);
+      }
+  });
+
+  // The boss stands wholly on what the round takes, and goes with it.  Beside
+  // the hole it was closed up as part of the hollow, and left in the air.
+  it("takes a small boss along with it, by itself or beside a hole", () => {
+    const boss = (b) => join(b, occ.makeBox(3, 0.05, -0.5, 3.2, 0.15, 0.3));
+    const bossVolume = 0.2 * 0.1 * 0.3;
+    for (const [name, change] of [
+      ["by itself", (b) => b],
+      ["beside a hole", drilled],
+    ])
+      for (const edges of [
+        picked["three edges at a corner"],
+        picked["the rim"],
+      ])
+        for (const r of [0.2, 0.3]) {
+          const flat = change(whole());
+          const want = volume(flat) - volume(change(fillet(whole(), edges, r)));
+          expect(
+            taken(boss(change(whole())), edges, r),
+            `${name}, ${edges.length} edges, radius ${r}`,
+          ).toBeCloseTo(want + bossVolume, 6);
+        }
+  });
+
+  // Both within the round's reach.  The hole was closed up with the post, and
+  // the post cut down with the rest.
+  it("leaves a post standing beside a hole", () => {
+    const change = (b) =>
+      join(drilled(b), occ.makeBox(2.8, 0.12, -0.5, 3.3, 0.8, 0.6));
+    for (const [name, edges] of Object.entries(picked)) {
+      const body = change(whole());
+      const want = volume(body) - volume(change(fillet(whole(), edges, 0.2)));
+      expect(taken(body, edges, 0.2), name).toBeCloseTo(want, 6);
+    }
+  });
+});
+
+// A plate with rounded corners and its whole rim picked, one smooth run of
+// lines and arcs.  One shallow notch in a side was enough to have it refused by
+// every way there was: the corner on each side of the notch was made without
+// the other.
+describe("the whole rim of a plate with notches, holes and a rib", () => {
+  const c = 0.7;
+  const plate = () =>
+    [
+      [c, c],
+      [4 - c, c],
+      [c, 3 - c],
+      [4 - c, 3 - c],
+    ].reduce(
+      (b, [x, y]) => {
+        const corner = occ.makeCylinder(-1, c, 1);
+        return join(b, occ.transformShape(corner, x, y, 0, Math.PI / 2, 0, 0));
+      },
+      join(
+        occ.makeBox(c, 0, -1, 4 - c, 3, 0),
+        occ.makeBox(0, c, -1, 4, 3 - c, 0),
+      ),
+    );
+  const box = (...sides) => occ.makeBox(...sides);
+  const changes = {
+    side: (b) => cut(b, box(3.9, 1.2, -2, 5, 1.7, 1)),
+    front: (b) => cut(b, box(1.8, -1, -2, 2.1, 0.12, 1)),
+    back: (b) => cut(b, box(1.5, 2.95, -2, 2.6, 4, 1)),
+    top: (b) => cut(b, box(-1, 1.3, -0.12, 1, 1.6, 1)),
+    hole: (b) => cut(b, hole(2.6, 0.15, 0.1)),
+    post: (b) => join(b, box(1.2, 0.05, -0.5, 1.4, 0.8, 0.6)),
+    pocket: (b) => cut(b, box(0.1, 1.2, -0.3, 0.5, 1.5, 1)),
+    rib: (b) => join(b, box(1, -0.3, -1, 1.4, 0.6, 0.5)),
+  };
+  // Every edge of the rim, as the body has them now.
+  const rimOf = (body) => {
+    const drawn = occ.tessellate(
+      occ.shapeFromBrep(occ.shapeToBrep(body)),
+      0.01,
+      0.2,
+    );
+    const at = (i) => [0, 1, 2].map((k) => drawn.positions[3 * i + k]);
+    const onRim = ([x, y, z]) => {
+      const inX = Math.min(Math.max(x, c), 4 - c);
+      const inY = Math.min(Math.max(y, c), 3 - c);
+      const off = Math.hypot(x - inX, y - inY);
+      const side = Math.max(Math.abs(x - 2) - 2, Math.abs(y - 1.5) - 1.5);
+      return (
+        Math.abs(z) < 1e-6 &&
+        (x !== inX && y !== inY
+          ? Math.abs(off - c) < 2e-3
+          : Math.abs(side) < 1e-6)
+      );
+    };
+    const edges = [];
+    for (let k = 0; k < drawn.edges.length; k += 2) {
+      const [a, b] = [at(drawn.edges[k]), at(drawn.edges[k + 1])];
+      const middle = a.map((v, i) => (v + b[i]) / 2);
+      if ([a, middle, b].every(onRim)) edges.push(edge(a, b));
+    }
+    return edges;
+  };
+
+  it.each([
+    [["side"]],
+    [["top"]],
+    [["side", "hole"]],
+    [["side", "back", "hole", "rib"]],
+    [["side", "back", "post", "pocket"]],
+    [["side", "front", "back", "top", "hole", "rib", "pocket"]],
+  ])(
+    "is rounded past %s",
+    (names) => {
+      const change = (b) => names.reduce((id, name) => changes[name](id), b);
+      for (const r of [0.2, 0.08]) {
+        const body = change(plate());
+        const rounded = fillet(plate(), [edge([c, 0, 0], [4 - c, 0, 0])], r);
+        const want = volume(body) - volume(change(rounded));
+        const got = volume(body) - volume(fillet(body, rimOf(body), r));
+        expect(got, `radius ${r}`).toBeCloseTo(want, 6);
+      }
+    },
+    60000,
+  );
+});
+
 // MakeChamfer doesn't refuse these either.  On a straight edge it took up to a
 // third too much beside something standing on the face.
 describe("a chamfer with something in its way", () => {

@@ -349,10 +349,8 @@ std::vector<TopoDS_Shape> OffsetCells(const TopoDS_Shape& body,
   return out;
 }
 
-// How much material `after` has lost of `before` inside `room`, not a number
-// when that can't be cut out.  Taken over a whole body the difference drowns
-// in how well its volume can be worked out: a speaker's back lost what it
-// should to 1e-5 and measured 0.3% short.
+}  // namespace
+
 double LostWithin(const Bnd_Box& room, const TopoDS_Shape& before,
                   const TopoDS_Shape& after, double want) {
   const gp_Pnt a = room.CornerMin(), b = room.CornerMax();
@@ -372,8 +370,6 @@ double LostWithin(const Bnd_Box& room, const TopoDS_Shape& before,
   }
   return v[0] - v[1];
 }
-
-}  // namespace
 
 // The faces offset by taking away, or adding, those pieces; null when they
 // can't be told or the boolean didn't move just them.

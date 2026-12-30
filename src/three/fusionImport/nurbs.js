@@ -95,6 +95,88 @@ const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 const SAMPLES = 32;
 const MAX_DEPTH = 12;
+// A piece this many times shorter than the one beside it is joined to it.
+const SHORT = 20;
+
+const bezierVelocity = (q, s) => {
+  const m = 1 - s;
+  return [0, 1, 2].map(
+    (i) =>
+      3 *
+      (m * m * (q[1][i] - q[0][i]) +
+        2 * m * s * (q[2][i] - q[1][i]) +
+        s * s * (q[3][i] - q[2][i])),
+  );
+};
+const minus = (a, b) => a.map((v, i) => v - b[i]);
+const bezierLength = (q) => {
+  let length = 0;
+  for (let k = 0; k < SAMPLES; k++)
+    length += dist(
+      bezierPoint(q, k / SAMPLES),
+      bezierPoint(q, (k + 1) / SAMPLES),
+    );
+  return length;
+};
+
+// How far `p` is from a cubic.
+function gapTo(q, p) {
+  const d = (t) => dist(bezierPoint(q, t), p);
+  let best = 0;
+  for (let k = 1; k <= SAMPLES; k++)
+    if (d(k / SAMPLES) < d(best)) best = k / SAMPLES;
+  let lo = Math.max(0, best - 1 / SAMPLES);
+  let hi = Math.min(1, best + 1 / SAMPLES);
+  for (let k = 0; k < 40; k++) {
+    const m1 = lo + (hi - lo) / 3;
+    const m2 = hi - (hi - lo) / 3;
+    if (d(m1) <= d(m2)) hi = m2;
+    else lo = m1;
+  }
+  return d((lo + hi) / 2);
+}
+
+// Two cubics that run smoothly on into each other as one with the same ends
+// and end directions; null when they turn a corner between them, or the one
+// strays from either by more than `tolerance`.
+function joined(a, b, tolerance) {
+  const [u, v] = [minus(a[3], a[2]), minus(b[1], b[0])];
+  const [lu, lv] = [Math.hypot(...u), Math.hypot(...v)];
+  if (
+    !lu ||
+    !lv ||
+    dist(
+      u.map((x) => x / lu),
+      v.map((x) => x / lv),
+    ) > 1e-3
+  )
+    return null;
+  // The longer one, from its far end to the joint, run on past the joint by
+  // the parameter it takes to cover the other's length at the speed it has
+  // there.
+  const first = bezierLength(a) > bezierLength(b);
+  const main = first ? a : [...b].reverse();
+  const end = 1 + bezierLength(first ? b : a) / (3 * dist(main[2], main[3]));
+  const speed = Math.hypot(...bezierVelocity(main, end));
+  const toward = (from, to, length) => {
+    const d = minus(to, from);
+    const l = Math.hypot(...d);
+    return from.map((x, k) => x + (d[k] * length) / l);
+  };
+  const near = dist(main[0], main[1]) * end;
+  const far = (speed * end) / 3;
+  const q = [
+    a[0],
+    toward(a[0], a[1], first ? near : far),
+    toward(b[3], b[2], first ? far : near),
+    b[3],
+  ];
+  let gap = 0;
+  for (const old of [a, b])
+    for (let k = 0; k <= SAMPLES; k++)
+      gap = Math.max(gap, gapTo(q, bezierPoint(old, k / SAMPLES)));
+  return gap <= tolerance ? { q, gap } : null;
+}
 
 // The curve as cubic beziers [[p0, p1, p2, p3], ...] (points [x, y, z]),
 // within `tolerance` (curve units) at SAMPLES points per cubic, and the
@@ -115,7 +197,7 @@ export function nurbsToCubics(curve, tolerance) {
     (k) => k === lo || k === hi || (k > lo && k < hi && count.get(k) >= p),
   );
   const cubics = [];
-  let maxDeviation = 0;
+  const off = [];
   const fit = (a, b, depth) => {
     const p0 = nurbsPoint(curve, a);
     const p3 = nurbsPoint(curve, b);
@@ -148,10 +230,28 @@ export function nurbsToCubics(curve, tolerance) {
       fit(m, b, depth + 1);
       return;
     }
-    maxDeviation = Math.max(maxDeviation, worst);
     cubics.push(q);
+    off.push(worst);
   };
   for (let i = 0; i + 1 < breaks.length; i++) fit(breaks[i], breaks[i + 1], 0);
+  // Some of Fusion's splines have a knot a hair from the next: a scanner's
+  // reflector had edges 1 to 13 um long here, and no fillet would run along
+  // them.  A piece that short goes into the one beside it.
+  for (let i = 0; i < cubics.length; i++) {
+    const length = bezierLength(cubics[i]);
+    for (const k of [i - 1, i]) {
+      const other = cubics[k === i ? i + 1 : k];
+      if (!other || length > bezierLength(other) / SHORT) continue;
+      const spare = tolerance - Math.max(off[k], off[k + 1]);
+      const one = joined(cubics[k], cubics[k + 1], spare);
+      if (!one) continue;
+      cubics.splice(k, 2, one.q);
+      off.splice(k, 2, one.gap + Math.max(off[k], off[k + 1]));
+      i = k - 1;
+      break;
+    }
+  }
+  const maxDeviation = Math.max(0, ...off);
   // Neighbouring cubics share their joint exactly, so the sketch's loop finder
   // sees one connected chain rather than near-misses.
   for (let i = 1; i < cubics.length; i++) cubics[i][0] = cubics[i - 1][3];

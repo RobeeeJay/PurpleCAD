@@ -19,6 +19,7 @@ import {
   ellipseCurveContacts,
   bezierEllipseContacts,
 } from "./loopIntersect.js";
+import { ellipsePoint } from "./polygonUtil.js";
 
 // The pieces `solidEntries` ({ shape, origIdx }) divide each other into, the
 // points each shape was divided at (`splitPts`, per shape after rects become
@@ -326,4 +327,143 @@ export function dividePieces(solidEntries, EPS) {
     splitCircleOrigIdxs,
     splitEllipseOrigIdxs,
   };
+}
+
+// How far `p` is off a line or conic, to first order, and the unit direction
+// that distance grows in.
+function offCurve(sh, p) {
+  if (sh.type === "line") {
+    const dx = sh.x2 - sh.x1,
+      dy = sh.y2 - sh.y1;
+    const len = Math.hypot(dx, dy);
+    const d = ((p.x - sh.x1) * dy - (p.y - sh.y1) * dx) / len;
+    return { d, nx: dy / len, ny: -dx / len };
+  }
+  const dx = p.x - sh.cx,
+    dy = p.y - sh.cy;
+  if (sh.type === "arc") {
+    const len = Math.hypot(dx, dy);
+    return { d: len - sh.r, nx: dx / len, ny: dy / len };
+  }
+  const cos = Math.cos(sh.rotation),
+    sin = Math.sin(sh.rotation);
+  const u = (dx * cos + dy * sin) / sh.rx ** 2,
+    v = (dy * cos - dx * sin) / sh.ry ** 2;
+  const len = Math.hypot(u, v);
+  const f = (u * sh.rx) ** 2 + (v * sh.ry) ** 2 - 1;
+  return {
+    d: f / (2 * len),
+    nx: (u * cos - v * sin) / len,
+    ny: (u * sin + v * cos) / len,
+  };
+}
+
+// The point near `p` where two curves cross, or null when they only touch
+// there or cross further than `reach` away.
+function crossingNear(a, b, p, reach) {
+  let q = p;
+  for (let k = 0; k < 8; k++) {
+    const f = offCurve(a, q),
+      g = offCurve(b, q);
+    const det = f.nx * g.ny - f.ny * g.nx;
+    if (Math.abs(det) < 0.01) return null;
+    q = {
+      x: q.x + (g.d * f.ny - f.d * g.ny) / det,
+      y: q.y + (f.d * g.nx - g.d * f.nx) / det,
+    };
+  }
+  return Math.hypot(q.x - p.x, q.y - p.y) <= reach ? q : null;
+}
+
+const pieceEnds = (sh) => {
+  if (sh.type === "line")
+    return [
+      { x: sh.x1, y: sh.y1 },
+      { x: sh.x2, y: sh.y2 },
+    ];
+  if (sh.type === "bezier") return [sh.p0, sh.p3];
+  const at =
+    sh.type === "arc"
+      ? (a) => ({
+          x: sh.cx + sh.r * Math.cos(a),
+          y: sh.cy + sh.r * Math.sin(a),
+        })
+      : (a) => ellipsePoint(sh, a);
+  return [at(sh.startAngle), at(sh.endAngle)];
+};
+
+// A piece with one of its ends at `p`: a bezier's handle goes with its end, so
+// it leaves in the direction it did, and an arc keeps its circle.
+function endedAt(sh, atStart, p) {
+  if (sh.type === "line")
+    return atStart ? { ...sh, x1: p.x, y1: p.y } : { ...sh, x2: p.x, y2: p.y };
+  if (sh.type === "bezier") {
+    const [end, handle] = atStart ? ["p0", "p1"] : ["p3", "p2"];
+    const dx = p.x - sh[end].x,
+      dy = p.y - sh[end].y;
+    return {
+      ...sh,
+      [end]: { x: p.x, y: p.y },
+      [handle]: { x: sh[handle].x + dx, y: sh[handle].y + dy },
+    };
+  }
+  const key = atStart ? "startAngle" : "endAngle";
+  const dx = p.x - sh.cx,
+    dy = p.y - sh.cy;
+  let to = Math.atan2(dy, dx);
+  if (sh.type === "ellipseArc") {
+    const cos = Math.cos(sh.rotation),
+      sin = Math.sin(sh.rotation);
+    to = Math.atan2(
+      (dy * cos - dx * sin) / sh.ry,
+      (dx * cos + dy * sin) / sh.rx,
+    );
+  }
+  const turn = normalizeAngle(to - sh[key] + Math.PI) - Math.PI;
+  return { ...sh, [key]: sh[key] + turn };
+}
+
+// The pieces with one end at each node.  A node takes in ends up to EPS apart,
+// and a region's corner used to be the end of whichever piece it went on
+// along, so the piece before it stopped up to that far short.  OCC won't run a
+// curve to a corner that isn't on it, and the addon then built the whole curve
+// as its samples, in flat facets: 253 curves of 18 of the 201 Fusion designs,
+// walls that no fillet would run along.  A straight line passing through stays
+// straight and an arc on its circle; the ends of lines and beziers come to
+// them.  Two arcs that only touch are left as they are.
+//
+// For drawing the outlines, not for finding them: which way round a node its
+// curves leave is read off the pieces as they were.  Moved, a spline leaving
+// a line at a hair's angle changed sides, and three sketches lost their main
+// outline.
+export function settledPieces(subEntries, shapeNodes, nodes, EPS) {
+  const settled = subEntries.map((e) => e.shape);
+  const at = nodes.map(() => []);
+  shapeNodes.forEach((sn, si) => {
+    if (!sn || sn.a === sn.b) return;
+    const [a, b] = pieceEnds(settled[si]);
+    at[sn.a].push({ si, atStart: true, p: a });
+    at[sn.b].push({ si, atStart: false, p: b });
+  });
+  for (const ends of at) {
+    const apart = (e) => Math.hypot(e.p.x - ends[0].p.x, e.p.y - ends[0].p.y);
+    if (ends.every((e) => apart(e) < 1e-9)) continue;
+    const lineOf = (e) => subEntries[e.si].line;
+    const through = ends.filter(
+      (e, k) =>
+        lineOf(e) != null && ends.findIndex((o) => lineOf(o) === lineOf(e)) < k,
+    );
+    const conics = ends.filter((e) => /arc$/i.test(settled[e.si].type));
+    const fixed = [...through, ...conics];
+    let p = (fixed[0] ?? ends[0]).p;
+    for (const other of fixed.slice(1)) {
+      const [a, b] = [fixed[0], other].map((e) => subEntries[e.si].shape);
+      const both = crossingNear(a, b, p, 2 * EPS);
+      if (!both) continue;
+      p = both;
+      break;
+    }
+    for (const e of ends) settled[e.si] = endedAt(settled[e.si], e.atStart, p);
+  }
+  return settled;
 }

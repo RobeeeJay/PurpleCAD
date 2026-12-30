@@ -294,6 +294,21 @@ static TopoDS_Wire BuildCurveWire(const double* pts, size_t n, double cx,
     V[i] = BRepBuilderAPI_MakeVertex(P(i)).Vertex();
     if (vtol && (*vtol)[i] > 0) BRep_Builder().UpdateVertex(V[i], (*vtol)[i]);
   }
+  // Two arcs that only touch have no one point on both, so the corner between
+  // them can be off one by as much as the region finder joins ends over
+  // (1e-4): the arc is built to it at that tolerance.  Any other curve's ends
+  // come exactly on its corners (settledPieces, loopPieces.js).
+  for (size_t r = 0; r < nRuns; r++) {
+    const double* q = runs + r * kCurveRunWidth;
+    if (q[2] != 1) continue;
+    const size_t start = static_cast<size_t>(q[0]);
+    for (const size_t i : {start % n, (start + static_cast<size_t>(q[1])) % n}) {
+      const double off =
+          std::abs(P(i).Distance(gp_Pnt(q[3] - cx, q[4] - cy, 0)) - q[5]);
+      if (off > Precision::Confusion() && off < 1.1e-4)
+        BRep_Builder().UpdateVertex(V[i], off * 1.01);
+    }
+  }
   // Start where an edge changes owner, so no run is cut in two.
   size_t s0 = 0;
   for (size_t i = 0; i < n; i++)

@@ -190,6 +190,7 @@ static TopoDS_Shape BuildBoolean(const std::string& op,
     } else {
       throw std::runtime_error("unknown boolean operation: " + op);
     }
+    if (result.IsNull()) return result;
   }
 
   if (op == "union" && !result.IsNull() && LostABody(result, in))

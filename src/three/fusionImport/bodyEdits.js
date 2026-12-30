@@ -47,19 +47,19 @@ export function localSelection(item, step) {
     )
     .invert();
   const at = (p) => new THREE.Vector3(...p).applyMatrix4(inv);
-  const edges = step.edges.map(({ a, b, dir }) => {
+  const pick = (a, b) => {
     const pa = at(a);
     const pb = at(b);
+    return { ax: pa.x, ay: pa.y, az: pa.z, bx: pb.x, by: pb.y, bz: pb.z };
+  };
+  const edges = step.edges.map(({ a, b, dir, spline, ends }) => {
+    const along = dir && {
+      dir: new THREE.Vector3(...dir).transformDirection(inv).toArray(),
+    };
     return {
-      ax: pa.x,
-      ay: pa.y,
-      az: pa.z,
-      bx: pb.x,
-      by: pb.y,
-      bz: pb.z,
-      ...(dir && {
-        dir: new THREE.Vector3(...dir).transformDirection(inv).toArray(),
-      }),
+      ...pick(a, b),
+      ...along,
+      ...(spline && { far: { ...pick(ends[1], b), ...along } }),
     };
   });
   const faces = step.faces.map(({ point, normal }) => {
@@ -69,6 +69,14 @@ export function localSelection(item, step) {
   });
   return { itemId: item.id, edges, faces };
 }
+
+// A selection as the bevel takes it: a spline is picked a second time from its
+// other end, so that whichever of its beziers holds the middle, the rest of
+// them lie between that and one of the ends.
+export const withFarEnds = (picks) => ({
+  ...picks,
+  edges: picks.edges.flatMap(({ far, ...e }) => (far ? [e, far] : [e])),
+});
 
 // The direction an edge leaves one of its ends (0 its start, 1 its end) in,
 // into the edge: exact for a line and an arc (the circle through its start,
@@ -200,7 +208,7 @@ export async function addBevel(step, itemId, whole = false) {
     return {
       amount: set.size,
       subGeo: {
-        edges: picks.edges,
+        edges: withFarEnds(picks).edges,
         faces: picks.faces.map((x) => ({ ...x, onFace: true })),
       },
     };
@@ -222,7 +230,7 @@ export async function addBevel(step, itemId, whole = false) {
     withCommitGuard(() =>
       chamferOrFilletItem({
         source,
-        subGeo: picked,
+        subGeo: withFarEnds(picked),
         amount,
         angleRad,
         fusionAngle: angleRad != null,
@@ -284,7 +292,7 @@ export async function addBevel(step, itemId, whole = false) {
     item,
     source,
     result,
-    picked,
+    withFarEnds(picked),
     {
       kind: "chamfer",
       amount,

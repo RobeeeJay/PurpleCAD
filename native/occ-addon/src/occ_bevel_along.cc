@@ -20,16 +20,18 @@ namespace occ {
 
 namespace {
 
-// A straight outside edge between two flat faces square to each other.
+// A straight outside edge between two flat faces.
 struct Corner {
   TopoDS_Edge edge;
   gp_Pnt a, b;
-  gp_Dir along;   // a to b
-  gp_Dir out[2];  // the faces' outward normals
+  gp_Dir along;    // a to b
+  gp_Dir out[2];   // the faces' outward normals
+  gp_Dir into[2];  // across each face from the edge
+  double reach;    // how far across them the ball touches
 };
 
 bool CornerOf(const TopoDS_Edge& edge, const TopTools_ListOfShape& faces,
-              Corner& c) {
+              double r, bool square, Corner& c) {
   if (faces.Extent() != 2 || BRep_Tool::Degenerated(edge)) return false;
   const BRepAdaptor_Curve curve(edge);
   if (curve.GetType() != GeomAbs_Line) return false;
@@ -49,15 +51,35 @@ bool CornerOf(const TopoDS_Edge& edge, const TopTools_ListOfShape& faces,
     if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
     c.out[i++] = n;
   }
-  return std::abs(c.out[0].Dot(c.out[1])) < 1e-7;
+  const double turn = c.out[0].Angle(c.out[1]);
+  if (square ? std::abs(turn - M_PI / 2) > 1e-7 : turn < 0.1 || turn > 2.9)
+    return false;
+  c.reach = r * std::tan(turn / 2);
+  for (int k = 0; k < 2; k++)
+    c.into[k] = gp_Vec(c.out[k]) * c.out[k].Dot(c.out[1 - k]) -
+                gp_Vec(c.out[1 - k]);
+  return true;
 }
 
 // One round: the picked edge, and those in line with it that it runs on to.
 struct Run {
   gp_Pnt at;  // the corner's line, measured along from here
-  gp_Dir along, out[2];
+  gp_Dir along, out[2], into[2];
+  double reach = 0;
   double from = 0, to = 0;
   std::vector<TopoDS_Edge> edges;
+  // The walls it ends against, and how far past either end to reach them.
+  std::vector<gp_Pln> walls;
+  double past[2] = {0, 0};
+
+  gp_Pnt On(double t, double across0, double across1) const {
+    return at.Translated(gp_Vec(along) * t + gp_Vec(into[0]) * across0 +
+                         gp_Vec(into[1]) * across1);
+  }
+  // The middle of the ball, touching both faces.
+  gp_Pnt Centre(double t, double r) const {
+    return On(t, reach, 0).Translated(gp_Vec(out[0]) * -r);
+  }
 };
 
 class Body {
@@ -70,11 +92,15 @@ class Body {
   // Whether the round's ball touches face `i` at `t` along the line: body
   // just inside where it would, and none just outside.
   bool Touches(const Run& run, double t, int i) {
-    const gp_Pnt p =
-        run.at.Translated(gp_Vec(run.along) * t -
-                          gp_Vec(run.out[1 - i]) * (r_ * (1 - 1e-4)));
+    const gp_Pnt p = Contact(run, t, i);
     const gp_Vec n = gp_Vec(run.out[i]) * (1e-3 * r_);
     return Holds(p.Translated(-n)) && !Holds(p.Translated(n));
+  }
+  // Whether something stands on face `i` there instead.
+  bool Under(const Run& run, double t, int i) {
+    const gp_Pnt p = Contact(run, t, i);
+    const gp_Vec n = gp_Vec(run.out[i]) * (1e-3 * r_);
+    return Holds(p.Translated(-n)) && Holds(p.Translated(n));
   }
   // Whether the line itself, just inside the corner, is body at `t`.
   bool OnLine(const Run& run, double t) {
@@ -84,13 +110,18 @@ class Body {
   }
 
  private:
+  gp_Pnt Contact(const Run& run, double t, int i) const {
+    const double across = run.reach * (1 - 1e-4);
+    return run.On(t, i ? 0 : across, i ? across : 0);
+  }
   BRepClass3d_SolidClassifier in_;
   double r_;
 };
 
 // Every edge of the body in line with `c`, between the same two planes.
 std::vector<Corner> InLine(
-    const Corner& c, const TopTools_IndexedDataMapOfShapeListOfShape& edges) {
+    const Corner& c, const TopTools_IndexedDataMapOfShapeListOfShape& edges,
+    double r, bool square) {
   std::vector<Corner> found;
   const gp_Lin line(c.a, c.along);
   for (int i = 1; i <= edges.Extent(); i++) {
@@ -102,7 +133,7 @@ std::vector<Corner> InLine(
         line.Distance(BRep_Tool::Pnt(v1)) > 1e-6)
       continue;
     Corner d;
-    if (!CornerOf(e, edges(i), d)) continue;
+    if (!CornerOf(e, edges(i), r, square, d)) continue;
     const bool same = d.out[0].IsEqual(c.out[0], 1e-7) &&
                       d.out[1].IsEqual(c.out[1], 1e-7);
     const bool swapped = d.out[0].IsEqual(c.out[1], 1e-7) &&
@@ -112,52 +143,38 @@ std::vector<Corner> InLine(
   return found;
 }
 
-// What stands on face `i` within the round's reach, carried down through it so
-// it can be left out of what the round takes.  Null when nothing does; false
-// when it doesn't rise straight, where how far down it goes isn't known.
+// What stands on face `i` within the round's reach, to be left out of what the
+// round takes.
 bool Standing(const TopoDS_Shape& body, const Run& run, int i, double r,
               TopoDS_Shape& kept) {
-  const gp_Dir up = run.out[i], aside = run.out[1 - i];
-  auto over = [&](double high) {
-    const gp_Pnt corner =
-        run.at.Translated(gp_Vec(run.along) * run.from - gp_Vec(aside) * r);
-    const gp_Ax2 frame(corner, up, run.along);
-    // The frame's Y runs across the face one way or the other.
-    const bool toward = frame.YDirection().Dot(aside) > 0;
-    const gp_Pnt start =
-        toward ? corner : corner.Translated(gp_Vec(aside) * r);
-    const TopoDS_Shape box =
-        BRepPrimAPI_MakeBox(gp_Ax2(start, up, run.along), run.to - run.from, r,
-                            high)
-            .Shape();
-    return BRepAlgoAPI_Common(body, box, CancelRange()).Shape();
+  const gp_Pnt corner = run.On(run.from, i ? 0 : run.reach, i ? run.reach : 0);
+  // The round goes this far down under the face: twice its radius under a
+  // knife's edge.
+  const double deep = r * (1 - run.out[0].Dot(run.out[1]));
+  // On past the far side of what the round takes of the face, or its ends.
+  auto footed = [&](const std::vector<TopoDS_Face>& feet) {
+    for (const TopoDS_Face& f : feet)
+      for (TopExp_Explorer v(f, TopAbs_VERTEX); v.More(); v.Next()) {
+        const gp_Vec to(corner, BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
+        const double on = to.Dot(gp_Vec(run.along));
+        if (to.Dot(gp_Vec(run.into[i])) > -1e-7 || on < 1e-7 ||
+            on > run.to - run.from - 1e-7)
+          return true;
+      }
+    return false;
   };
-  const TopoDS_Shape low = over(0.25 * r);
-  const double v = low.IsNull() ? 0 : AdaptiveVolume(low, 1e-6);
-  if (v < 1e-9 * r * r * (run.to - run.from)) return true;
-  const TopoDS_Shape high = over(0.5 * r);
-  if (std::abs(AdaptiveVolume(high, 1e-6) - 2 * v) > 1e-4 * v) return false;
-  // Twice its height down is past the round's side.
-  TopoDS_Shape down;
-  for (const double k : {0.5, 1.0}) {
-    gp_Trsf move;
-    move.SetTranslation(gp_Vec(up) * (-k * r));
-    const TopoDS_Shape part =
-        BRepBuilderAPI_Transform(high, move, true).Shape();
-    down = down.IsNull()
-               ? part
-               : BRepAlgoAPI_Fuse(down, part, CancelRange()).Shape();
-  }
-  kept = down;
-  return !kept.IsNull();
+  return StandingOn(body, corner, gp_Vec(run.along) * (run.to - run.from),
+                    gp_Vec(run.into[i]) * -run.reach, run.out[i],
+                    std::max(r, deep), footed, kept);
 }
 
-// The square less a quarter disc, along the whole of the run.
+// The corner less what the ball leaves of it, along the whole of the run.
 TopoDS_Shape Strip(const Run& run, double r) {
-  const gp_Pnt o = run.at.Translated(gp_Vec(run.along) * run.from);
-  const gp_Vec in0 = gp_Vec(run.out[0]) * -r, in1 = gp_Vec(run.out[1]) * -r;
-  const gp_Pnt p0 = o.Translated(in0), p1 = o.Translated(in1);
-  const gp_Pnt centre = o.Translated(in0 + in1);
+  const double from = run.from - run.past[0], to = run.to + run.past[1];
+  const gp_Pnt o = run.On(from, 0, 0);
+  const gp_Pnt p0 = run.On(from, 0, run.reach);
+  const gp_Pnt p1 = run.On(from, run.reach, 0);
+  const gp_Pnt centre = run.Centre(from, r);
   const gp_Pnt mid =
       centre.Translated(gp_Vec(centre, o).Normalized() * r);
   const Handle(Geom_TrimmedCurve) arc =
@@ -169,17 +186,36 @@ TopoDS_Shape Strip(const Run& run, double r) {
   if (!wire.IsDone()) return {};
   BRepBuilderAPI_MakeFace section(wire.Wire(), true);
   if (!section.IsDone()) return {};
-  return BRepPrimAPI_MakePrism(section.Face(),
-                               gp_Vec(run.along) * (run.to - run.from))
-      .Shape();
+  TopoDS_Shape strip =
+      BRepPrimAPI_MakePrism(section.Face(), gp_Vec(run.along) * (to - from))
+          .Shape();
+  // No further than the walls it ends against.
+  for (const gp_Pln& wall : run.walls) {
+    const double size = 4 * (to - from + run.reach);
+    const gp_Pnt mid = run.On((run.from + run.to) / 2, 0, 0);
+    gp_Ax2 at(wall.Location(), wall.Axis().Direction());
+    if (gp_Vec(mid, at.Location()).Dot(gp_Vec(at.Direction())) < 0)
+      at = gp_Ax2(at.Location(), at.Direction().Reversed(), at.XDirection());
+    const gp_Pnt foot = mid.Translated(
+        gp_Vec(at.Direction()) *
+        gp_Vec(mid, at.Location()).Dot(gp_Vec(at.Direction())));
+    at.SetLocation(foot.Translated(gp_Vec(at.XDirection()) * (-size / 2) +
+                                   gp_Vec(at.YDirection()) * (-size / 2)));
+    strip = BRepAlgoAPI_Cut(strip,
+                            BRepPrimAPI_MakeBox(at, size, size, size).Shape(),
+                            CancelRange())
+                .Shape();
+    if (strip.IsNull()) return {};
+  }
+  return strip;
 }
 
 // Whether something other than the two faces beside each edge comes nearer it
 // than the round reaches.
 bool InTheWay(const TopoDS_Shape& body, const std::vector<Corner>& picked,
-              const TopTools_IndexedDataMapOfShapeListOfShape& edges,
-              double r) {
+              const TopTools_IndexedDataMapOfShapeListOfShape& edges) {
   for (const Corner& c : picked) {
+    const double r = c.reach;
     Bnd_Box near;
     near.Add(c.a);
     near.Add(c.b);
@@ -229,6 +265,31 @@ bool RunsOn(const Run& run,
   return false;
 }
 
+// Points of the round's section at `t`, spread over what it takes, and close
+// along the ball: past a step nearly as deep as the round, only the sliver
+// between ball and wall is left of it.
+std::vector<gp_Pnt> InSection(const Run& run, double t, double r) {
+  std::vector<gp_Pnt> out;
+  const gp_Pnt centre = run.Centre(t, r);
+  const double half = std::atan(run.reach / r);
+  for (int i = 0; i < 2; i++) {
+    const gp_Vec to(centre, run.On(t, i ? 0 : run.reach, i ? run.reach : 0));
+    const gp_Vec side = gp_Vec(run.into[i]).Reversed();
+    for (const double k : {0.05, 0.1, 0.2, 0.4, 0.7}) {
+      const gp_Vec way = to / r * std::cos(k * half) + side * std::sin(k * half);
+      const double face = r / std::cos(k * half);
+      for (const double deep : {0.1, 0.5, 0.9})
+        out.push_back(centre.Translated(way * (r + (face - r) * deep)));
+    }
+  }
+  for (const double u : {0.02, 0.3, 0.6, 0.95})
+    for (const double w : {0.02, 0.3, 0.6, 0.95}) {
+      const gp_Pnt p = run.On(t, u * run.reach, w * run.reach);
+      if (u + w < 1 && p.Distance(centre) >= r) out.push_back(p);
+    }
+  return out;
+}
+
 // Whether the body ends at `t`, where the round stops: nothing of it beyond,
 // over the round's section.  Past a step rising there the round's end isn't
 // this builder's to shape.
@@ -236,14 +297,48 @@ bool EndsAt(const Run& run, double t, double way, double r, Body& in) {
   // Under a notch what is left of the section is a sliver along the face.
   for (int f = 0; f < 2; f++)
     if (in.Touches(run, t + way * 1e-3 * r, f)) return false;
-  const gp_Pnt end = run.at.Translated(gp_Vec(run.along) * t);
-  for (const double u : {0.02, 0.3, 0.6, 0.95})
-    for (const double w : {0.02, 0.3, 0.6, 0.95}) {
-      if (std::hypot(1 - u, 1 - w) < 1) continue;
-      if (in.Holds(end.Translated(gp_Vec(run.along) * (way * 1e-3 * r) -
-                                  gp_Vec(run.out[0]) * (u * r) -
-                                  gp_Vec(run.out[1]) * (w * r))))
-        return false;
+  for (const gp_Pnt& p : InSection(run, t + way * 1e-3 * r, r))
+    if (in.Holds(p)) return false;
+  return true;
+}
+
+// The flat wall that stands across the end of the run at `t`, above both faces
+// and as wide as the round: the round stops there.
+bool WallAt(const TopoDS_Shape& body, const Run& run, double t, double way,
+            double r, Body& in, gp_Pln& wall) {
+  const gp_Pnt end = run.On(t, 0, 0);
+  bool found = false;
+  for (TopExp_Explorer f(body, TopAbs_FACE); f.More() && !found; f.Next()) {
+    const BRepAdaptor_Surface s(TopoDS::Face(f.Current()));
+    if (s.GetType() != GeomAbs_Plane || s.Plane().Distance(end) > 1e-7)
+      continue;
+    gp_Dir n = s.Plane().Axis().Direction();
+    if (!s.Plane().Direct()) n.Reverse();
+    if (f.Current().Orientation() == TopAbs_REVERSED) n.Reverse();
+    // It faces back along the run, and not too much askew.
+    if (-way * n.Dot(run.along) < 0.3) continue;
+    BRepExtrema_DistShapeShape gap(BRepBuilderAPI_MakeVertex(end).Vertex(),
+                                   f.Current());
+    if (!gap.IsDone() || gap.Value() > 1e-7) continue;
+    wall = s.Plane();
+    found = true;
+  }
+  if (!found) return false;
+  // Just behind it, over the section and a little more: body everywhere.
+  auto behind = [&](const gp_Pnt& p) {
+    const gp_Vec n(wall.Axis().Direction());
+    const double lean = n.Dot(gp_Vec(run.along));
+    const double on = gp_Vec(p, wall.Location()).Dot(n) / lean;
+    return p.Translated(gp_Vec(run.along) * (on + way * 1e-3 * r));
+  };
+  for (const gp_Pnt& p : InSection(run, t, r))
+    if (!in.Holds(behind(p))) return false;
+  for (int i = 0; i < 2; i++)
+    for (const double k : {0.02, 0.3, 0.6, 0.95, 1.05}) {
+      const double across = k * run.reach;
+      const gp_Pnt p = run.On(t, i ? 0 : across, i ? across : 0)
+                           .Translated(gp_Vec(run.out[i]) * (1e-3 * r));
+      if (!in.Holds(behind(p))) return false;
     }
   return true;
 }
@@ -265,12 +360,12 @@ Gap Across(const Run& run, double t0, double t1, Body& in) {
 
 // Where along the line, beyond the run, the body has corners within reach.
 std::vector<double> CornersBeyond(const TopoDS_Shape& body, const Run& run,
-                                  double r, bool last) {
+                                  bool last) {
   std::vector<double> at;
   const gp_Lin line(run.at, run.along);
   for (TopExp_Explorer v(body, TopAbs_VERTEX); v.More(); v.Next()) {
     const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(v.Current()));
-    if (line.Distance(p) > 1.5 * r) continue;
+    if (line.Distance(p) > 1.5 * run.reach) continue;
     const double t = gp_Vec(run.at, p).Dot(gp_Vec(run.along));
     if (last ? t > run.to + 1e-6 : t < run.from - 1e-6) at.push_back(t);
   }
@@ -281,25 +376,32 @@ std::vector<double> CornersBeyond(const TopoDS_Shape& body, const Run& run,
 
 // How much further the round goes over an end that slopes away from the edge's
 // end point, until it has run out of the body; none when the end isn't one flat
-// face doing that.
-double OverSlope(const TopoDS_Shape& body, const Run& run, double t, double way,
-                 double r) {
+// face doing that.  Under a step the face has no corner at that point, only one
+// within the round's reach.
+double OverSlope(const TopoDS_Shape& body, const Run& run, double t,
+                 double way) {
   const gp_Pnt end = run.at.Translated(gp_Vec(run.along) * t);
   double furthest = 0;
   for (TopExp_Explorer f(body, TopAbs_FACE); f.More(); f.Next()) {
-    bool here = false;
-    for (TopExp_Explorer v(f.Current(), TopAbs_VERTEX); v.More(); v.Next())
-      here = here || BRep_Tool::Pnt(TopoDS::Vertex(v.Current()))
-                             .Distance(end) < 1e-7;
-    if (!here) continue;
+    double off = RealLast();
+    for (TopExp_Explorer v(f.Current(), TopAbs_VERTEX); v.More(); v.Next()) {
+      const gp_Vec to(end, BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
+      if (std::abs(to.Dot(gp_Vec(run.along))) < 1e-7)
+        off = std::min(off, to.Magnitude());
+    }
+    if (off > 1.5 * run.reach) continue;
     const BRepAdaptor_Surface s(TopoDS::Face(f.Current()));
     if (s.GetType() != GeomAbs_Plane) return 0;
+    if (s.Plane().Distance(end) > 1e-7) continue;
     const gp_Dir n = s.Plane().Axis().Direction();
     const double lean = n.Dot(run.along);
     if (std::abs(lean) < 1e-7) continue;  // one of the two beside the edge
-    if (furthest > 1e-7) return 0;
-    for (const gp_Dir& out : run.out)
-      furthest = std::max(furthest, way * r * n.Dot(out) / lean);
+    double on = 0;
+    for (const gp_Dir& into : run.into)
+      on = std::max(on, -way * run.reach * n.Dot(into) / lean);
+    // Two faces can share one plane, one above the other.
+    if (furthest > 1e-7 && std::abs(on - furthest) > 1e-7) return 0;
+    furthest = std::max(furthest, on);
   }
   return furthest;
 }
@@ -307,7 +409,8 @@ double OverSlope(const TopoDS_Shape& body, const Run& run, double t, double way,
 }  // namespace
 
 TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
-                         const std::vector<SelectedEdge>& picked, double r) {
+                         const std::vector<SelectedEdge>& picked, double r,
+                         bool square) {
   if (picked.empty() || picked.size() > 100) return {};
   TopTools_IndexedDataMapOfShapeListOfShape edges;
   TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edges);
@@ -315,11 +418,11 @@ TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
   for (const auto& se : picked) {
     Corner c;
     if (!edges.Contains(se.edge) ||
-        !CornerOf(se.edge, edges.FindFromKey(se.edge), c))
+        !CornerOf(se.edge, edges.FindFromKey(se.edge), r, square, c))
       return {};
     corners.push_back(c);
   }
-  if (!InTheWay(body, corners, edges, r)) return {};
+  if (square && !InTheWay(body, corners, edges)) return {};
 
   Body in(body, r);
   std::vector<Run> runs;
@@ -328,7 +431,8 @@ TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
     for (const Run& run : runs)
       for (const TopoDS_Edge& e : run.edges) had = had || e.IsSame(c.edge);
     if (had) continue;
-    Run run{c.a, c.along, {c.out[0], c.out[1]}, 0, c.a.Distance(c.b), {c.edge}};
+    Run run{c.a, c.along, {c.out[0], c.out[1]}, {c.into[0], c.into[1]},
+            c.reach, 0, c.a.Distance(c.b), {c.edge}};
     // An outside edge has no body beyond both its faces.
     if (!in.OnLine(run, run.to / 2)) return {};
     struct Stretch {
@@ -336,7 +440,7 @@ TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
       TopoDS_Edge edge;
     };
     std::vector<Stretch> line;
-    for (const Corner& d : InLine(c, edges)) {
+    for (const Corner& d : InLine(c, edges, r, square)) {
       const double s = gp_Vec(c.a, d.a).Dot(gp_Vec(c.along));
       const double t = gp_Vec(c.a, d.b).Dot(gp_Vec(c.along));
       line.push_back({std::min(s, t), std::max(s, t), d.edge});
@@ -370,29 +474,53 @@ TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
     for (const bool last : {false, true}) {
       double& end = last ? run.to : run.from;
       const int way = last ? 1 : -1;
-      for (const double t : CornersBeyond(body, run, r, last)) {
+      gp_Pln wall;
+      if (!square && WallAt(body, run, end, way, r, in, wall)) {
+        // Askew, it is met further on, or not so far, away from the edge.
+        const gp_Vec n(wall.Axis().Direction());
+        double on = 0;
+        for (const gp_Dir& into : run.into)
+          on = std::max(on, -way * run.reach * n.Dot(gp_Vec(into)) /
+                                n.Dot(gp_Vec(run.along)));
+        run.past[last] = on + r;
+        run.walls.push_back(wall);
+        continue;
+      }
+      for (const double t : CornersBeyond(body, run, last)) {
         if (EndsAt(run, end, way, r, in)) break;
         if (std::abs(t - end) < 1e-6) continue;
         if (Across(run, end, t, in) != Gap::kGoesOn) break;
         end = t;
       }
       if (EndsAt(run, end, way, r, in)) continue;
-      const double on = OverSlope(body, run, end, way, r);
-      for (const double t : CornersBeyond(body, run, r, last))
+      const double on = OverSlope(body, run, end, way);
+      for (const double t : CornersBeyond(body, run, last))
         if (std::abs(t - end) < on - 1e-6) return {};
       end += way * on;
     }
-    if (!EndsAt(run, run.from, -1, r, in) || !EndsAt(run, run.to, 1, r, in))
+    if ((run.past[0] == 0 && !EndsAt(run, run.from, -1, r, in)) ||
+        (run.past[1] == 0 && !EndsAt(run, run.to, 1, r, in)))
       return {};
     // A face too short for the round has it rest on that face's edge instead
-    // (BevelThroughFace).
-    int touched[2] = {0, 0};
+    // (BevelThroughFace).  Under a post the face is there, when it's there on
+    // both sides of it.
     const int n = 40;
-    for (int k = 0; k < n; k++) {
-      const double t = run.from + (run.to - run.from) * (k + 0.5) / n;
-      for (int f = 0; f < 2; f++) touched[f] += in.Touches(run, t, f);
+    for (int f = 0; f < 2; f++) {
+      int touched = 0, under = 0;
+      bool wall = false;
+      for (int k = 0; k < n; k++) {
+        const double t = run.from + (run.to - run.from) * (k + 0.5) / n;
+        if (in.Touches(run, t, f)) {
+          touched += 1 + under;
+          under = 0;
+          wall = true;
+        } else {
+          wall = wall && in.Under(run, t, f);
+          under = wall ? under + 1 : 0;
+        }
+      }
+      if (touched < n / 2) return {};
     }
-    if (std::min(touched[0], touched[1]) < n / 2) return {};
     runs.push_back(run);
   }
 
@@ -414,7 +542,9 @@ TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
       for (const TopoDS_Edge& e : runs[j].edges) of[1].push_back({e, {}});
       for (size_t k = 0; k < 4; k++)
         meet = meet || ends[2 * i + k / 2].Distance(ends[2 * j + k % 2]) < 1e-6;
-      if (!meet && RunTogether(body, of[0], of[1], r)) return {};
+      if (!meet &&
+          RunTogether(body, of[0], of[1], (runs[i].reach + runs[j].reach) / 2))
+        return {};
     }
 
   TopoDS_Shape cur = body;
@@ -438,12 +568,12 @@ TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
     if (next.IsNull() ||
         std::abs(VolumeLost(cur, next, 1e-6) - due) >
             BevelSlack(cur, AdaptiveVolume(body, 1e-3), due,
-                       2 * r * (run.to - run.from)))
+                       2 * run.reach * (run.to - run.from)))
       return {};
     cur = next;
   }
   try {
-    return RequireValidBevel(UnifyWithinATurn(cur).shape, "fillet", body);
+    return RequireMergedBevel(cur, "fillet", body);
   } catch (const InvalidBevel&) {
     return RequireValidBevel(cur, "fillet", body);
   }
