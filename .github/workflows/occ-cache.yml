@@ -1,0 +1,28 @@
+name: OCC cache
+
+# Keeps a built OCC in main's cache for every PR to read. A cache saved by a PR
+# is visible to that PR alone, so without this each new PR spent 22-28 minutes
+# building the same library.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/actions/occ-mac/action.yml
+      - .github/workflows/occ-cache.yml
+  # GitHub deletes a cache nothing has read for 7 days; a restore counts.
+  schedule:
+    - cron: "17 4 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: occ-cache-${{ github.ref }}
+
+jobs:
+  occ:
+    runs-on: macos-15  # the same image as addon-build.yml, which reads this
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/occ-mac

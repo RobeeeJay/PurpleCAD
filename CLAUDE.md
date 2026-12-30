@@ -488,8 +488,14 @@ args)`.
   `~/occ-8.0-arm64` (8.0.0), then `~/occ-arm64` (7.9.0) and finally system
   Homebrew paths — the
   same source builds against any of them, so an un-upgraded machine keeps
-  working. Bump the CI cache key and the Containerfile's clone tag together
-  with this path or they silently keep building the old version.
+  working. Bump `.github/actions/occ-mac/action.yml`, `release.yml` and the
+  Containerfile's clone tag together with this path or they silently keep
+  building the old version (the PR check now refuses an addon linked to
+  another one).
+- **A PR reads only its own GitHub caches and main's.** The PR check used to
+  be the only workflow that built OCC, so every PR built it again (22-28
+  minutes) and left a copy no other PR could use. `occ-cache.yml` builds it on
+  main; both go through `.github/actions/occ-mac`, so their keys match.
 - **Pin `-DCMAKE_OSX_ARCHITECTURES=arm64` when building OCC on macOS.** 8.0.1's
   CMake picks x86_64 by default on an arm64 Mac (it lays the build out under
   `mac64/clang/`), and the failure is quiet: the addon still LINKS -- ld only
