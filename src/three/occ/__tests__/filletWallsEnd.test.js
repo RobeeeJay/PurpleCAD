@@ -5,6 +5,7 @@
 // MakeFillet called several of these done with half the round missing.
 
 import { describe, it, expect, beforeAll } from "vitest";
+import { readFileSync } from "fs";
 import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
 
@@ -97,4 +98,24 @@ it("never loses a post standing partly on the round", () => {
     0.09 * 0.07 * 0.1,
     7,
   );
+});
+
+// An earlier round had used up all but a thin strip of the wall this one runs on
+// along.  Taking that strip was read as something that stood there being lost,
+// and the round was refused.
+it("takes the last strip of a wall it runs on along", () => {
+  const { brep, edges, r } = JSON.parse(
+    readFileSync(
+      new URL(
+        "../../../../test-files/fillet-along-worn-wall.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  const body = occ.shapeFromBrep(brep);
+  const before = volume(body);
+  const got = round(body, edges, r);
+  expect(got, "refused").toBeGreaterThan(0);
+  expect(before - volume(got), "what the round took").toBeCloseTo(1.1337e-4, 7);
 });
