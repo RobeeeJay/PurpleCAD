@@ -1,0 +1,68 @@
+name: OCC for macOS arm64
+description: Restore OpenCASCADE 8.0.2 from the cache, or build and cache it
+
+# Shared by addon-build.yml (each PR) and occ-cache.yml (main), so both compute
+# the same cache key: a PR can read only its own caches and main's.
+runs:
+  using: composite
+  steps:
+    - name: Install cmake + ninja
+      shell: bash
+      run: brew install cmake ninja
+
+    # Keyed on this file too, so a changed build flag never meets an old build.
+    # The version matches the FIRST path native/occ-addon/CMakeLists.txt looks
+    # in: CI on another version than local dev can't catch a regression in it.
+    - name: Restore OCC
+      id: cache-occ
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/occ-8.0.2-arm64
+        key: occ-8.0.2-arm64-${{ runner.os }}-${{ hashFiles('.github/actions/occ-mac/action.yml') }}
+
+    - name: Build and install OCC
+      if: steps.cache-occ.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # Org is Open-Cascade-SAS: a wrong repo makes git prompt for
+        # credentials, which fails headless with "could not read Username".
+        git clone --depth 1 --branch V8_0_2 \
+          https://github.com/Open-Cascade-SAS/OCCT.git "$RUNNER_TEMP/occt"
+        # 8.0.0 folded the old DETools module into DataExchange (its
+        # TKDESTEP/TKDESTL/TKDEIGES toolkits, which the addon links), so there
+        # is no BUILD_MODULE_DETools flag any more.
+        cmake -S "$RUNNER_TEMP/occt" -B "$RUNNER_TEMP/occt-build" \
+          -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_OSX_ARCHITECTURES=arm64 \
+          -DCMAKE_INSTALL_PREFIX="$HOME/occ-8.0.2-arm64" \
+          -DBUILD_MODULE_FoundationClasses=ON \
+          -DBUILD_MODULE_ModelingData=ON \
+          -DBUILD_MODULE_ModelingAlgorithms=ON \
+          -DBUILD_MODULE_DataExchange=ON \
+          -DBUILD_MODULE_Visualization=OFF \
+          -DBUILD_MODULE_Draw=OFF \
+          -DBUILD_MODULE_ApplicationFramework=OFF \
+          -DUSE_FREETYPE=OFF \
+          -DUSE_TK=OFF \
+          -DUSE_OPENGL=OFF
+        cmake --build "$RUNNER_TEMP/occt-build" --parallel "$(sysctl -n hw.logicalcpu)"
+        cmake --install "$RUNNER_TEMP/occt-build"
+
+    # Before the save, so a wrong build is never cached.
+    - name: Check OCC is 8.0.2 for arm64
+      shell: bash
+      run: |
+        header="$HOME/occ-8.0.2-arm64/include/opencascade/Standard_Version.hxx"
+        grep '^#define OCC_VERSION_COMPLETE' "$header"
+        grep -q '^#define OCC_VERSION_COMPLETE *"8\.0\.2"' "$header"
+        lipo -archs "$HOME/occ-8.0.2-arm64/lib/libTKernel.8.0.2.dylib" | grep -w arm64
+
+    # Saved as soon as it is built: a plain actions/cache saves only when the
+    # whole job succeeds, so a failing test threw the build away.
+    - name: Save OCC
+      if: steps.cache-occ.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/occ-8.0.2-arm64
+        key: ${{ steps.cache-occ.outputs.cache-primary-key }}

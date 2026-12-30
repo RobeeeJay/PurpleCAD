@@ -31,54 +31,10 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
-      - name: Install cmake + ninja
-        run: brew install cmake ninja
-
-      - name: Cache OCC arm64 build
-        id: cache-occ
-        uses: actions/cache@v4
-        with:
-          path: ~/occ-8.0.2-arm64
-          # Cache key includes OCC version.  Bump the version string to
-          # invalidate and rebuild (takes ~12 min on first run).  Matches the
-          # primary dev target in CLAUDE.md (native/occ-addon/CMakeLists.txt
-          # looks here FIRST) — CI must build against the SAME version local
-          # dev uses, or it can never catch an 8.0-specific regression (e.g.
-          # the removed TopTools_ListIteratorOfListOfShape.hxx header).
-          key: occ-8.0.2-arm64-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Clone OCC source
-        if: steps.cache-occ.outputs.cache-hit != 'true'
-        run: |
-          # Org is Open-Cascade-SAS — a wrong/nonexistent repo makes git prompt
-          # for credentials (private-repo fallback), which fails headless with
-          # "could not read Username ... Device not configured".
-          git clone --depth 1 --branch V8_0_2 \
-            https://github.com/Open-Cascade-SAS/OCCT.git /tmp/occt
-
-      - name: Build and install OCC
-        if: steps.cache-occ.outputs.cache-hit != 'true'
-        run: |
-          # 8.0.0 folded the old DETools module into DataExchange (its
-          # TKDESTEP/TKDESTL/TKDEIGES toolkits, which the addon links) — no
-          # separate BUILD_MODULE_DETools flag exists any more here.
-          cmake -S /tmp/occt -B /tmp/occt-build \
-            -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_INSTALL_PREFIX=$HOME/occ-8.0.2-arm64 \
-            -DBUILD_MODULE_FoundationClasses=ON \
-            -DBUILD_MODULE_ModelingData=ON \
-            -DBUILD_MODULE_ModelingAlgorithms=ON \
-            -DBUILD_MODULE_DataExchange=ON \
-            -DBUILD_MODULE_Visualization=OFF \
-            -DBUILD_MODULE_Draw=OFF \
-            -DBUILD_MODULE_ApplicationFramework=OFF \
-            -DUSE_FREETYPE=OFF \
-            -DUSE_TK=OFF \
-            -DUSE_OPENGL=OFF
-          cmake --build /tmp/occt-build --parallel $(sysctl -n hw.logicalcpu)
-          cmake --install /tmp/occt-build
+      # Normally read from the cache occ-cache.yml keeps on main; built here
+      # only when the build itself has changed.
+      - name: OCC 8.0.2
+        uses: ./.github/actions/occ-mac
 
       - name: Install npm dependencies
         run: npm ci
@@ -92,6 +48,13 @@ jobs:
 
       - name: Build addon
         run: npm run addon:build
+
+      # CMakeLists falls back to older versions it finds, without failing.
+      - name: Check the addon is linked to OCC 8.0.2
+        run: |
+          otool -L native/occ-addon/build/Release/occ_addon.node | grep libTKernel
+          otool -L native/occ-addon/build/Release/occ_addon.node |
+            grep -q 'libTKernel.*current version 8\.0\.2)'
 
       - name: Test addon
         run: npm run addon:test
