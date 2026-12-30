@@ -290,14 +290,17 @@ export function extrudeWithLivePolygon(item, allItems, precision) {
     // tiebreaker.  Area-alone fallback once mismatched a glyph whose centroid
     // (in its counter) stopped landing inside its own re-simplified loop to a
     // same-area letter elsewhere in the word — collapsing the real one.
-    const dist2 = (g) => {
+    // Concentric shapes come out of the solver a hair apart, so within 1 um
+    // they are as near as each other: rounding once chose the ring.
+    const kSameDistance = 1e-4;
+    const dist = (g) => {
       const c = polyCentroid(g.polygon);
-      return (c.x - pc.x) ** 2 + (c.y - pc.y) ** 2;
+      return Math.hypot(c.x - pc.x, c.y - pc.y);
     };
     match = pool.reduce((best, g) => {
-      const dg = dist2(g),
-        db = dist2(best);
-      if (Math.abs(dg - db) > 1e-9) return dg < db ? g : best;
+      const dg = dist(g),
+        db = dist(best);
+      if (Math.abs(dg - db) > kSameDistance) return dg < db ? g : best;
       const ag = Math.abs(polyArea(g.polygon) - storedArea);
       const ab = Math.abs(polyArea(best.polygon) - storedArea);
       return ag < ab ? g : best;

@@ -2081,6 +2081,11 @@ Established landmines (each was a real bug — extend this list, never shrink it
   every geometric test: they share an anchor and a centroid, and once grown 4 %
   a ring's stored area is nearer its neighbour's -- Extruded 5 in
   `recalc-overload.pcad` took the inner ring twice (`profileLoopShapes.test.js`).
+  A profile without `loopShapes` still goes by distance, then area, and the
+  distances have to tie within a real length (1 um): compared squared, to 1e-9,
+  the solver's rounding of 1e-9 between shared centres decided it, and a change
+  of 5e-9 in the outlines' corners turned the project box's lid ridge into the
+  ring round it.  It showed only as a later push/pull being refused.
   Older documents get `loopShapes` at load (`backfillLoopShapes`) only where the
   sketch still has exactly one region matching the stored outline.
 
