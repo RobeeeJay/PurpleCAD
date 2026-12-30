@@ -93,6 +93,52 @@ static double CurveGap(const TopoDS_Edge& edge, const Vec3d& posA,
   return std::max(PointGap(edge, posA), PointGap(edge, posB));
 }
 
+static bool NormalAtEdge(const TopoDS_Face& face, const TopoDS_Edge& edge,
+                         gp_Dir& out);
+
+// An edge and every sharp one it runs on into, end after end, over faces of
+// any shape: OCC cuts a round face at its seam, so a thread's crest is one edge
+// in Fusion and one to a turn here.  Where two carry on from an end there is no
+// telling which is meant, and the run stops.
+static std::vector<SelectedEdge> RunOverSeams(
+    const SelectedEdge& start,
+    const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces) {
+  const auto sharp = [&](const TopoDS_Edge& e) {
+    const TopTools_ListOfShape& sides = edgeFaces.FindFromKey(e);
+    gp_Dir n, m;
+    return sides.Extent() == 2 && !sides.First().IsSame(sides.Last()) &&
+           NormalAtEdge(TopoDS::Face(sides.First()), e, n) &&
+           NormalAtEdge(TopoDS::Face(sides.Last()), e, m) && n.Angle(m) > 1e-2;
+  };
+  std::vector<SelectedEdge> run{start};
+  TopTools_IndexedMapOfShape have;
+  have.Add(start.edge);
+  for (size_t k = 0; k < run.size(); k++) {
+    const SelectedEdge from = run[k];
+    for (TopExp_Explorer v(from.edge, TopAbs_VERTEX); v.More(); v.Next()) {
+      const TopoDS_Vertex at = TopoDS::Vertex(v.Current());
+      TopTools_IndexedMapOfShape on;
+      TopoDS_Face ref;
+      for (const TopoDS_Shape& f : edgeFaces.FindFromKey(from.edge))
+        for (TopExp_Explorer e(f, TopAbs_EDGE); e.More(); e.Next()) {
+          const TopoDS_Edge next = TopoDS::Edge(e.Current());
+          if (next.IsSame(from.edge) || on.Contains(next) ||
+              BRep_Tool::Degenerated(next) ||
+              AngleAt(from.edge, next, at) < M_PI - 0.01 || !sharp(next))
+            continue;
+          on.Add(next);
+          // Its distance is on the same side as its neighbour's.
+          for (const TopoDS_Shape& g : edgeFaces.FindFromKey(next))
+            if (g.IsSame(f) == from.refFace.IsSame(f)) ref = TopoDS::Face(g);
+        }
+      if (on.Extent() != 1 || have.Contains(on(1))) continue;
+      have.Add(on(1));
+      run.push_back({TopoDS::Edge(on(1)), ref});
+    }
+  }
+  return run;
+}
+
 // The pieces of a picked edge this body has in several: those of a smooth run
 // that both points lie on.  A Fusion spline is one edge there and dozens of
 // beziers here, picked by its start and middle, so the whole run is taken; a
@@ -106,11 +152,15 @@ static std::vector<SelectedEdge> PiecesOfOneRun(
   for (int k = 1; k <= edgeFaces.Extent(); k++) {
     const TopoDS_Edge edge = TopoDS::Edge(edgeFaces.FindKey(k));
     if (BRep_Tool::Degenerated(edge) || PointGap(edge, b) > 1e-3) continue;
-    const auto run = WithSmoothNeighbours({{edge, refFaceOf(edge)}}, edgeFaces);
-    bool reaches = false;
-    for (const auto& on : run)
-      reaches = reaches || (!on.edge.IsSame(edge) && PointGap(on.edge, a) < 1e-3);
-    if (!reaches) continue;
+    const SelectedEdge start{edge, refFaceOf(edge)};
+    const auto reaches = [&](const std::vector<SelectedEdge>& run) {
+      for (const auto& on : run)
+        if (!on.edge.IsSame(edge) && PointGap(on.edge, a) < 1e-3) return true;
+      return false;
+    };
+    auto run = WithSmoothNeighbours({start}, edgeFaces);
+    if (!reaches(run)) run = RunOverSeams(start, edgeFaces);
+    if (!reaches(run)) continue;
     std::vector<SelectedEdge> between;
     double length = 0;
     for (const auto& on : run) {

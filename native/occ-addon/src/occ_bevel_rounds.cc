@@ -359,7 +359,8 @@ TopoDS_Shape RoundAll(const TopoDS_Shape& sharp,
     BRepFilletAPI_MakeFillet mk(made, ChFi3d_Rational);
     for (int i = 1; i <= with.Extent(); i++) mk.Add(size, TopoDS::Edge(with(i)));
     mk.Build(CancelRange());
-    if (!mk.IsDone()) return {};
+    if (!mk.IsDone() || !GoesOneWay(made, mk.Shape(), RoundedBy(mk), size))
+      return {};
     const TopTools_ListOfShape one =
         Solids(RequireValidBevel(mk.Shape(), "fillet", made, true));
     if (one.Extent() != 1) return {};

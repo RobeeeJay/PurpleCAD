@@ -10,7 +10,8 @@ import { createRequire } from "module";
 import { ensureOcc } from "../init.js";
 
 const occ = createRequire(import.meta.url)(
-  "../../../../native/occ-addon/build/Release/occ_addon.node",
+  process.env.OCC_ADDON ??
+    "../../../../native/occ-addon/build/Release/occ_addon.node",
 );
 beforeAll(async () => {
   await ensureOcc();
@@ -145,6 +146,76 @@ describe("where the round comes to an end", () => {
         hole(),
       );
     matchesStrip(make, 0.5, [edge(0, L)], "sloping end");
+  });
+
+  const fine = (id) => occ.shapeVolume(id, 1e-9);
+  // The block's far end leaning back, all but `tools`.  Cut in two goes, its
+  // upper `high` first, the end is two faces in one plane.
+  const leaning = (degrees, high, ...tools) => {
+    const beyond = (z0, z1) =>
+      occ.transformShape(
+        box(0, -9, z0, 9, 9, z1),
+        ...[L, 0, 0],
+        ...[0, 0, (-degrees * Math.PI) / 180],
+      );
+    const long = occ.booleanOp([block(), box(L, 0, -2, L + 4, 2, 0)], "union");
+    const upper = cut(long, beyond(-high, 1), ...tools);
+    return high < 2 ? cut(upper, beyond(-3, -high)) : upper;
+  };
+  const takesStrip = (make, r, edges, what) => {
+    const got = round(make(), r, ...edges);
+    expect(got, `${what} was refused`).toBeGreaterThan(0);
+    const strips = strip(r, -1, L + 4);
+    near(
+      fine(make()) - fine(got),
+      fine(occ.booleanOp([make(), strips], "intersection")),
+      what,
+    );
+  };
+
+  // The top is lower for the last stretch, by less than the round, so the round
+  // runs on under it to the end, and a sliver of it past that.
+  it("runs on under a step to an end that slopes", () => {
+    const step = () => box(L - 1, -1, -0.2, L + 5, 3, 1);
+    takesStrip(
+      () => leaning(30, 2, step()),
+      0.3,
+      [edge(0, L - 1)],
+      "step before a slope",
+    );
+  });
+
+  // Both rims of a bar whose far end slopes in two pieces, its near rim running
+  // up to a notch.  Where neither MakeFillet nor the straight way took them,
+  // the round was made on a clean block, which ends square where the pick does:
+  // the edge past the notch stayed sharp, and nothing said so.
+  it.each([
+    ["a notch", (bar) => cut(bar, box(2, 1.9, -1, 2.5, 3, 1)), 2, 0],
+    // A post with all of its foot on what the round takes goes with it.
+    [
+      "a small post",
+      (bar) => occ.booleanOp([bar, box(2, 1.8, -0.5, 2.6, 1.95, 0.6)], "union"),
+      L - 1,
+      0.6 * 0.15 * 0.6,
+    ],
+  ])("runs past a notch with %s on the other rim", (what, change, to, gone) => {
+    const r = 0.3;
+    const make = () => change(leaning(30, 0.2, box(1, -1, -0.2, 1.5, 0.5, 1)));
+    const other = { ax: 0, ay: 2, az: 0, bx: to, by: 2, bz: 0 };
+    const got = round(make(), r, edge(0, 1), other);
+    expect(got, `${what} was refused`).toBeGreaterThan(0);
+    const front = strip(r, -1, L + 4);
+    const back = occ.transformShape(
+      strip(r, -1, L + 4),
+      ...[L + 3, 2, 0],
+      ...[0, 0, Math.PI],
+    );
+    const under = occ.booleanOp([front, back], "union");
+    near(
+      fine(make()) - fine(got),
+      fine(occ.booleanOp([make(), under], "intersection")) + gone,
+      what,
+    );
   });
 
   it("leaves an edge with nothing in its way to the plain fillet", () => {

@@ -332,7 +332,7 @@ TopoDS_Shape FilletPastSteps(const TopoDS_Shape& body,
   const double lost = whole - AdaptiveVolume(result, 1e-6);
   if (lost > off + slack || lost < off - added - slack) return {};
   try {
-    return RequireValidBevel(UnifyWithinATurn(result).shape, "fillet", body);
+    return RequireMergedBevel(result, "fillet", body);
   } catch (const InvalidBevel&) {
     return RequireValidBevel(result, "fillet", body);
   }

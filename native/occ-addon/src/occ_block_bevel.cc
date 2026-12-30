@@ -90,9 +90,8 @@ std::vector<Rim> RimsOf(
   return rims;
 }
 
-// The angle between two edges at the vertex they share: none where the outline
-// folds back on itself, a straight angle where it runs on.  A right angle when
-// they don't meet there.
+}  // namespace
+
 double AngleAt(const TopoDS_Edge& a, const TopoDS_Edge& b,
               const TopoDS_Vertex& at) {
   gp_Vec away[2];
@@ -110,7 +109,6 @@ double AngleAt(const TopoDS_Edge& a, const TopoDS_Edge& b,
   return away[0].Angle(away[1]);
 }
 
-}  // namespace
 
 // The picks and every edge that runs smoothly on from one round a flat face.
 // MakeChamfer takes those along by itself, and one pick on a rounded plate's
@@ -188,6 +186,45 @@ bool PlainByOutline(const TopoDS_Edge& edge, const TopoDS_Face& wall,
         return false;
   }
   return true;
+}
+
+// Whether some of `e` is nearer `edge` than `size`, beside it and not off its
+// ends.
+bool Beside(const TopoDS_Edge& e, const TopoDS_Edge& edge, double size) {
+  auto near = [&](const TopoDS_Shape& s) {
+    BRepExtrema_DistShapeShape gap(s, edge);
+    return gap.IsDone() && gap.Value() < size * (1 - 1e-6) &&
+           gap.SupportTypeShape2(1) == BRepExtrema_IsOnEdge;
+  };
+  if (near(e)) return true;
+  const BRepAdaptor_Curve c(e);
+  const double u0 = c.FirstParameter(), u1 = c.LastParameter();
+  for (int k = 0; k <= 8; k++)
+    if (near(BRepBuilderAPI_MakeVertex(c.Value(u0 + (u1 - u0) * k / 8))
+                 .Vertex()))
+      return true;
+  return false;
+}
+
+// Whether `face` has an edge that turns as `turn` says beside `edge`, nearer it
+// than `size`: -1, something stands on it there; 0, it runs smoothly on into
+// the next face.
+bool TurnsBeside(const TopoDS_Face& face, const TopoDS_Edge& edge, double size,
+                 int turn,
+                 const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces) {
+  Bnd_Box near;
+  BRepBndLib::Add(edge, near);
+  near.Enlarge(size);
+  for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge e = TopoDS::Edge(ex.Current());
+    Bnd_Box box;
+    BRepBndLib::Add(e, box);
+    if (!e.IsSame(edge) && !near.IsOut(box) &&
+        edgeFaces.FindFromKey(e).Extent() == 2 &&
+        TurnOf(e, edgeFaces) == turn && Beside(e, edge, size))
+      return true;
+  }
+  return false;
 }
 
 // The outward normal of `wall` at `u` along its edge; no length where it has
@@ -275,6 +312,35 @@ bool IsInside(const TopoDS_Shape& body, const Rim& rim, double size,
   return false;
 }
 
+// Whether something stands on the rim's face with the whole of its foot within
+// `size` of the picks.  A round takes that along with it, in Fusion.
+bool StandsWithin(const Rim& rim, double size,
+                  const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces) {
+  BRep_Builder bb;
+  TopoDS_Compound picks;
+  bb.MakeCompound(picks);
+  for (const auto& se : rim.edges) bb.Add(picks, se.edge);
+  for (TopExp_Explorer w(rim.face, TopAbs_WIRE); w.More(); w.Next()) {
+    if (w.Current().IsSame(rim.loop)) continue;
+    TopExp_Explorer e(w.Current(), TopAbs_EDGE);
+    if (!e.More() || TurnOf(TopoDS::Edge(e.Current()), edgeFaces) >= 0)
+      continue;
+    bool within = true;
+    for (; e.More() && within; e.Next()) {
+      const BRepAdaptor_Curve c(TopoDS::Edge(e.Current()));
+      for (const double t : {0.0, 0.25, 0.5, 0.75}) {
+        const gp_Pnt p = c.Value(c.FirstParameter() * (1 - t) +
+                                 c.LastParameter() * t);
+        BRepExtrema_DistShapeShape gap(
+            BRepBuilderAPI_MakeVertex(p).Vertex(), picks);
+        within = within && gap.IsDone() && gap.Value() < size * (1 - 1e-6);
+      }
+    }
+    if (within) return true;
+  }
+  return false;
+}
+
 // What the bevel takes off the body along one rim; null when it can't be
 // told.  `inAir`: some of it lies beyond a side shorter than the bevel.
 // `fills`: the walls rise out of the face, and it is what the bevel adds.
@@ -304,6 +370,8 @@ TopoDS_Shape RimPiece(
       if (!f.IsSame(rim.face)) {
         const TopoDS_Face side = TopoDS::Face(f);
         if (PlainByOutline(se.edge, side, up, size)) continue;
+        // WallBelow looks at points, and a narrow boss fits between two.
+        if (TurnsBeside(side, se.edge, size, -1, edgeFaces)) return {};
         const Wall wall = WallBelow(se.edge, side, up, size, in);
         if (wall == Wall::kOther) return {};
         inAir = inAir || wall == Wall::kShort;
@@ -484,12 +552,7 @@ TopoDS_Shape CutAway(const TopoDS_Shape& body, const std::vector<Piece>& pieces,
   // A corner held together by a tolerance of over 10 um hides a gap: an air
   // filter's came out 0.11 mm wide, on a body that passed every other check.
   if (Loosest(raw) > std::max(1e-3, 2 * Loosest(body))) return {};
-  try {
-    return RequireValidBevel(
-        UnifyWithinATurn(BRepBuilderAPI_Copy(raw).Shape()).shape, what, body);
-  } catch (const InvalidBevel&) {
-    return RequireValidBevel(raw, what, body);
-  }
+  return RequireMergedBevel(raw, what, body);
 }
 
 }  // namespace
@@ -528,6 +591,11 @@ TopoDS_Shape BevelOnBlock(
     piece.shape =
         RimPiece(body, rim, size, edgeFaces, bevel, piece.inAir, piece.fills);
     if (piece.shape.IsNull() || (piece.fills && piece.inAir)) return {};
+    if (IsRound(what) && StandsWithin(rim, size, edgeFaces)) return {};
+    // The block ends where the face does, and the ball rolls on over the next.
+    if (IsRound(what))
+      for (const auto& se : rim.edges)
+        if (TurnsBeside(rim.face, se.edge, size, 0, edgeFaces)) return {};
     // A chamfer runs out of a side shorter than it.  A round doesn't: Fusion's
     // rests on that side's far edge (BevelThroughFace).
     if (IsRound(what) && piece.inAir) return {};
@@ -541,8 +609,11 @@ TopoDS_Shape FirstBevel(const std::vector<BevelWay>& ways,
                         const TopoDS_Shape& body,
                         const std::vector<SelectedEdge>& edges) {
   for (const auto& way : ways) {
+    AsItWas was(body);
     try {
-      const TopoDS_Shape s = way(body, edges);
+      // A fault in one way isn't the end of the others.
+      OCC_CATCH_SIGNALS
+      const TopoDS_Shape s = was.Made(way(body, edges));
       if (!s.IsNull()) return s;
     } catch (const std::exception&) { /* the next way */ }
   }

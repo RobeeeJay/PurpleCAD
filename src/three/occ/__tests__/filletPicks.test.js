@@ -472,4 +472,40 @@ describe("a pick across several pieces of an edge", () => {
       expect(got, `hole of ${size} at ${x}, ${z}`).toBeCloseTo(want, 6);
     }
   });
+
+  // A hole across a rod where the rod's face meets itself: the rim there is two
+  // edges, and the pick's points one on each.  Matched to neither, it was left
+  // sharp, and the same pick on the far side rounded.
+  it("takes the rim of a hole drilled where a round face closes on itself", () => {
+    const [R, r] = [1, 0.3];
+    const rod = () => {
+      const drill = occ.makeCylinder(-3, r, 6);
+      const across = occ.transformShape(drill, 0, 0, 0, Math.PI / 2, 0, 0);
+      return occ.booleanOp([occ.makeCylinder(-2, R, 4), across], "difference");
+    };
+    const rim = (side, degrees) => {
+      const [a, b] = [Math.cos, Math.sin].map(
+        (f) => r * f((degrees * Math.PI) / 180),
+      );
+      return [b, a, side * Math.sqrt(R * R - b * b)];
+    };
+    const taken = (side, from, to) => {
+      const body = rod();
+      const picked = pick(rim(side, from), rim(side, to));
+      const got = occ.filletShape(body, picked, 0.05);
+      return got ? removed(body, got) : 0;
+    };
+    const plain = taken(-1, 60, 290);
+    expect(plain).toBeGreaterThan(2 * Math.PI * r * perLength(0.05));
+    for (const side of [1, -1])
+      for (const [from, to] of [
+        [60, 290],
+        [30, 210],
+        [120, 300],
+      ])
+        expect(
+          taken(side, from, to),
+          `side ${side}, points at ${from} and ${to} degrees`,
+        ).toBeCloseTo(plain, 6);
+  });
 });

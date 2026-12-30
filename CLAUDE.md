@@ -1427,6 +1427,27 @@ Range` into `sew.Perform(range)` does NOT make sewing abortable. It was the
   where MakeFillet had been going all the way round, 0.7% off Fusion. Counting
   matches with Fusion didn't show it, since the case was a miss before and
   after; compare each case with the build before as well.
+- **A fillet OCC refuses whole is made in parts** (`occ_bevel_parts.cc`): the
+  picks are cut through either side of whatever stops it
+  (`occ_bevel_places.cc`), each place is rounded on a piece of the body, and the
+  pieces are put back (`occ_bevel_join.cc`). Rounds past holes and notches along
+  curved rims are swept (`occ_bevel_swept.cc`), and ribs and posts in the way are
+  left standing (`occ_bevel_posts.cc`). Measured on 3,064 made-up walls and 759
+  rims against the plain body rounded: `main` had 272 walls and 74 rims wrong
+  without a word, now 3 and none. One of the 3 is new (a hole and a dip in one
+  round, 3.8% light, refused before) and not solved.
+  - A ball thicker than a wall whose far side was rounded earlier is refused:
+    there is no place for it to roll, and `main`'s crease along a smooth line was
+    never measured in Fusion.
+  - `LostWhatStood` (occ_bevel_check.cc) refuses a round that made a post
+    vanish. A strip of wall an earlier round had left, taken by one running on
+    along it, looks the same at the foot, so all of it has to be gone as far in
+    as a round goes. Step along the wall, not square to the post: on a wall that
+    slopes away the square step lands in the air. And ask about the wall 0.1% of
+    the radius down: at 1% the round's own thin end reads as wall still there.
+  - `BevelThroughFace` measures a face by its edges, so it must also check the
+    face is one width (`OneWidth`): a crescent ledge has corners only at its
+    tips, passed for a full ring, and was filled 58% too much.
 - **The far edge a wide round rests on needn't be straight, and then the round
   hangs lower where the ledge narrows.** A cabinet key's shaft stands on six
   lobes, each leaving a crescent 1.3 mm wide under a 3 mm round; OCC refused

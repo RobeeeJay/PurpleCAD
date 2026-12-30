@@ -17,6 +17,7 @@ beforeAll(async () => {
 const volume = (id) => occ.shapeVolume(id, 1e-9);
 const box = (...at) => occ.makeBox(...at);
 const cut = (...ids) => occ.booleanOp(ids, "difference");
+const join = (...ids) => occ.booleanOp(ids, "union");
 const shared = (...ids) => occ.booleanOp(ids, "intersection");
 const edge = ([ax, ay, az], [bx, by, bz]) => ({ ax, ay, az, bx, by, bz });
 const round = (body, r, ...edges) =>
@@ -104,5 +105,38 @@ describe("a round that ends where earlier ones meet", () => {
     const got = round(round(side(), r, up, along), r, rim(0.5));
     const want = volume(round(side(), r, up, along, rim(Math.asin(2 / 2.5))));
     expect(volume(got), `all at once is ${want}`).toBeCloseTo(want, 6);
+  });
+
+  // An L whose short leg an earlier round has taken the whole underside of.  The
+  // edges either side of the L's inside corner are picked, one beside the flat
+  // underside and the other beside that round, which run into each other
+  // smoothly there.  MakeFillet refuses the two together.
+  it("does so at an inside corner between a flat face and an earlier round", () => {
+    const [R, r] = [0.5, 0.1];
+    const long = () => box(-2, -1, 0, 2, 0, 3);
+    const outer = edge([2, -1, 0], [2, 1, 0]);
+    const besideFlat = edge([-2, 0, 0], [1.5, 0, 0]);
+    const besideRound = edge([1.5, 0, 0], [1.5, 1, 0]);
+    const make = () =>
+      round(
+        round(join(long(), box(1.5, 0, 0, 2, 1, 3)), R, outer),
+        r,
+        besideFlat,
+        besideRound,
+      );
+    // Each arm of the L by itself, rounded right along.
+    const want = () =>
+      volume(
+        join(
+          round(round(long(), R, edge([2, -1, 0], [2, 0, 0])), r, besideFlat),
+          round(
+            round(box(1.5, -1, 0, 2, 1, 3), R, outer),
+            r,
+            edge([1.5, -1, 0], [1.5, 1, 0]),
+          ),
+        ),
+      );
+    expect(volume(make()), `arm by arm is ${want()}`).toBeCloseTo(want(), 7);
+    expectSound(make, [1, -0.5, -1, 1.8, 0.5, 1], "joined over the corner");
   });
 });

@@ -8,14 +8,12 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
+#include <BRepClass_FaceClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <TopTools_MapOfShape.hxx>
-#include <BRepPrimAPI_MakeHalfSpace.hxx>
-#include <BRepPrimAPI_MakeRevol.hxx>
-#include <GC_MakeArcOfCircle.hxx>
-#include <Geom_TrimmedCurve.hxx>
+#include <numeric>
 
 namespace occ {
 
@@ -214,7 +212,9 @@ double LengthOf(const TopoDS_Edge& e) {
   return g.Mass();
 }
 
-// Whether an edge runs along another, or part of it.
+
+}  // namespace
+
 bool Along(const TopoDS_Edge& e, const TopoDS_Edge& other) {
   const BRepAdaptor_Curve c(e);
   for (const double t : {0.1, 0.5, 0.85}) {
@@ -226,8 +226,6 @@ bool Along(const TopoDS_Edge& e, const TopoDS_Edge& other) {
   }
   return true;
 }
-
-}  // namespace
 
 std::vector<Left> StillSharp(const TopoDS_Shape& body,
                              const std::vector<TopoDS_Edge>& picks) {
@@ -287,24 +285,71 @@ double Across(const TopoDS_Edge& from, const TopoDS_Edge& to) {
   return least;
 }
 
-namespace {
-
 TopoDS_Shape RoundPlain(const TopoDS_Shape& body,
-                        const std::vector<TopoDS_Edge>& edges, double r) {
+                        const std::vector<TopoDS_Edge>& edges, double r,
+                        std::unique_ptr<BRepFilletAPI_MakeFillet>* last) {
+  AsItWas was(body);
   try {
     // Trying runs OCC can't make is the plan here, and one can fault: without
     // this the fault ends the whole op, not the try.
     OCC_CATCH_SIGNALS
-    BRepFilletAPI_MakeFillet mk(body, ChFi3d_Rational);
-    for (const auto& e : edges) mk.Add(r, e);
-    mk.Build(CancelRange());
-    if (!mk.IsDone()) return {};
-    return RequireValidBevel(mk.Shape(), "fillet", body, true);
+    auto mk = std::make_unique<BRepFilletAPI_MakeFillet>(body, ChFi3d_Rational);
+    for (const auto& e : edges) mk->Add(r, e);
+    mk->Build(CancelRange());
+    const TopoDS_Shape made = mk->IsDone() ? mk->Shape() : TopoDS_Shape();
+    const std::vector<TopoDS_Edge> all = RoundedBy(*mk);
+    if (last) *last = std::move(mk);
+    if (made.IsNull()) return {};
+    const TopoDS_Shape sound = RequireValidBevel(made, "fillet", body, true);
+    if (!GoesOneWay(body, sound, all, r)) return {};
+    return was.Made(sound);
   } catch (const Standard_Failure&) {
     return {};
   } catch (const InvalidBevel&) {
     return {};
   }
+}
+
+// MakeFillet's surfaces are rational, and fitting one can fail where a
+// polynomial one, fitted closer to the ball, comes out: along an edge of a
+// spline face, or a short piece of a run cut off at a slant.  It walks a run
+// both ways from the first edge it is given, too, and started from an edge at
+// the end of one it can miss that end.  Either can also stop a round short
+// behind a flat of its own, and call it done.
+TopoDS_Shape RoundOtherwise(const TopoDS_Shape& body,
+                            const std::vector<TopoDS_Edge>& edges, double r) {
+  std::vector<TopoDS_Edge> middles;
+  bool longer = false;
+  {
+    BRepFilletAPI_MakeFillet runs(body, ChFi3d_Rational);
+    for (const auto& e : edges) runs.Add(r, e);
+    for (int i = 1; i <= runs.NbContours(); i++) {
+      const int n = runs.NbEdges(i);
+      middles.push_back(runs.Edge(i, (n + 1) / 2));
+      longer = longer || n > 2;
+    }
+  }
+  for (const auto& [polynomial, fromMiddle] :
+       {std::pair{true, false}, {true, true}, {false, true}}) {
+    if (fromMiddle && !longer) continue;
+    if (CancelRequested()) return {};
+    AsItWas was(body);
+    try {
+      OCC_CATCH_SIGNALS
+      BRepFilletAPI_MakeFillet mk(
+          body, polynomial ? ChFi3d_Polynomial : ChFi3d_Rational);
+      if (polynomial) mk.SetParams(1e-2, 1e-4, 1e-5, 1e-5, 1e-5, 1e-3);
+      for (const auto& e : fromMiddle ? middles : edges) mk.Add(r, e);
+      mk.Build(CancelRange());
+      if (!mk.IsDone() || !RollsTrue(body, mk.Shape(), r, 0.1) ||
+          !GoesOneWay(body, mk.Shape(), RoundedBy(mk), r))
+        continue;
+      return was.Made(RequireValidBevel(mk.Shape(), "fillet", body, true));
+    } catch (const Standard_Failure&) {
+    } catch (const InvalidBevel&) {
+    }
+  }
+  return {};
 }
 
 // All of these at once, or failing that one chain after another, each on the
@@ -353,185 +398,6 @@ TopoDS_Shape RoundRuns(const TopoDS_Shape& body,
                                                                 : TopoDS_Shape();
 }
 
-// An inside corner whose rims stop at it: a rib's foot, say, where the floor
-// goes on past the rib.  Rounded with the corner, such a rim ends in an arc
-// that runs flat into the floor, which OCC can't make at any size.
-struct Foot {
-  TopoDS_Edge edge;
-  gp_Pnt at;               // one end of it
-  gp_Vec along, na, nb;    // to its other end, and its faces' ways out
-  double length;
-  // At each end: the picked rim that stops there, if one does, and the way out
-  // of the face that goes on past it.
-  TopoDS_Edge rim[2];
-  gp_Vec floor[2];
-};
-
-// Whether the corner is a foot, between flat faces and square to both ends.
-bool IsFoot(const TopoDS_Shape& body, const Left& l,
-            const TopTools_IndexedMapOfShape& picked, Foot& out) {
-  const BRepAdaptor_Curve c(l.edge);
-  if (c.GetType() != GeomAbs_Line ||
-      BRepAdaptor_Surface(l.a).GetType() != GeomAbs_Plane ||
-      BRepAdaptor_Surface(l.b).GetType() != GeomAbs_Plane)
-    return false;
-  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces, cornerEdges;
-  TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
-  TopExp::MapShapesAndAncestors(body, TopAbs_VERTEX, TopAbs_EDGE, cornerEdges);
-  TopoDS_Vertex v[2];
-  TopExp::Vertices(l.edge, v[0], v[1]);
-  if (v[0].IsNull() || v[1].IsNull()) return false;
-  const gp_Pnt p = BRep_Tool::Pnt(v[0]), q = BRep_Tool::Pnt(v[1]);
-  out = Foot{l.edge, p, gp_Vec(p, q).Normalized(), OutOf(l.a, p),
-             OutOf(l.b, p), p.Distance(q)};
-  bool foot = false;
-  for (int k = 0; k < 2; k++) {
-    int rims = 0;
-    TopTools_MapOfShape seen;  // an edge is listed once for each of its faces
-    for (const TopoDS_Shape& e : cornerEdges.FindFromKey(v[k])) {
-      if (e.IsSame(l.edge) || !picked.Contains(e) || !seen.Add(e)) continue;
-      const TopTools_ListOfShape& fs = edgeFaces.FindFromKey(e);
-      if (fs.Extent() != 2) return false;
-      const bool onA = fs.First().IsSame(l.a) || fs.Last().IsSame(l.a);
-      const bool onB = fs.First().IsSame(l.b) || fs.Last().IsSame(l.b);
-      if (onA == onB) return false;
-      const TopoDS_Face top = Beyond(fs, onA ? l.a : l.b);
-      if (top.IsNull() ||
-          std::abs(OutOf(top, k ? q : p).Dot(out.along) - (k ? 1 : -1)) > 1e-6)
-        return false;
-      rims++;
-      // Where the rim goes on round the corner as well, OCC runs along it.
-      bool goesOn = false;
-      const TopoDS_Shape side = onA ? l.b : l.a;
-      for (const TopoDS_Shape& o : cornerEdges.FindFromKey(v[k])) {
-        if (o.IsSame(l.edge) || o.IsSame(e)) continue;
-        bool tops = false, sides = false;
-        for (const TopoDS_Shape& f : edgeFaces.FindFromKey(o)) {
-          tops = tops || f.IsSame(top);
-          sides = sides || f.IsSame(side);
-        }
-        if (!tops || !sides) continue;
-        for (const Left& at : StillSharp(body, {TopoDS::Edge(o)}))
-          goesOn = goesOn || at.turn > 0;
-      }
-      if (goesOn) continue;
-      out.rim[k] = TopoDS::Edge(e);
-      out.floor[k] = onA ? out.nb : out.na;
-      foot = true;
-    }
-    if (rims > 1) return false;
-  }
-  return foot;
-}
-
-// The corner's round, its rims rounded too, down to a radius into the body:
-// what to add to the body whose rims were rounded with the corner sharp.
-TopoDS_Shape FootPiece(const TopoDS_Shape& body, const Foot& f, double r) {
-  const double cosTurn = f.na.Dot(f.nb);
-  if (cosTurn < -0.4) return {};
-  const TopoDS_Shape filled = RoundPlain(body, {f.edge}, r);
-  if (filled.IsNull()) return {};
-  const gp_Pnt axis =
-      f.at.Translated((f.na + f.nb) * (r / (1 + cosTurn)));
-  // From one face's foot of the round to the other's.
-  gp_Vec from = f.na.Reversed();
-  gp_Dir turn(from.Crossed(f.nb.Reversed()));
-  const double angle = f.na.Angle(f.nb);
-  auto at = [&](double out, double up) {
-    return axis.Translated(from * out + f.along * up);
-  };
-  auto turned = [&](const TopoDS_Wire& w) {
-    return BRepPrimAPI_MakeRevol(BRepBuilderAPI_MakeFace(w, true).Face(),
-                                 gp_Ax1(axis, turn), angle)
-        .Shape();
-  };
-  BRepBuilderAPI_MakePolygon all(at(r, 0), at(2 * r, 0), at(2 * r, f.length),
-                                 at(r, f.length), true);
-  TopoDS_Shape piece =
-      BRepAlgoAPI_Common(filled, turned(all.Wire()), CancelRange()).Shape();
-  for (int k = 0; k < 2 && !piece.IsNull(); k++) {
-    if (f.rim[k].IsNull()) continue;
-    const double end = k ? f.length : 0, in = k ? -r : r;
-    // The straight round also took the wedge between the turned one and the
-    // floor, where the top is flat out to the floor.
-    const gp_Vec& floorOut = f.floor[k];
-    const gp_Vec& side = floorOut.IsEqual(f.nb, 1e-9, 1e-9) ? f.na : f.nb;
-    const gp_Vec up = f.along * end;
-    const gp_Pnt touch = axis.Translated(side * -r + up);
-    const gp_Pnt corner = f.at.Translated(up);
-    gp_Vec down = f.along.Crossed(floorOut);
-    down *= -r / down.Dot(side);
-    BRepBuilderAPI_MakePolygon wedge(touch, touch.Translated(side * -r),
-                                     corner.Translated(down), corner, true);
-    const TopoDS_Shape flat =
-        BRepAlgoAPI_Common(
-            filled,
-            BRepPrimAPI_MakePrism(
-                BRepBuilderAPI_MakeFace(wedge.Wire(), true).Face(),
-                f.along * in)
-                .Shape(),
-            CancelRange())
-            .Shape();
-    piece = BRepAlgoAPI_Fuse(piece, flat, CancelRange()).Shape();
-    const gp_Pnt a = at(r, end), b = at(2 * r, end), c = at(r, end + in);
-    const double h = r * (1 - std::sqrt(0.5));
-    const gp_Pnt mid = at(r + h, end + (k ? -h : h));
-    BRepBuilderAPI_MakeWire w(
-        BRepBuilderAPI_MakeEdge(a, b).Edge(),
-        BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(b, mid, c).Value()).Edge(),
-        BRepBuilderAPI_MakeEdge(c, a).Edge());
-    if (!w.IsDone()) return {};
-    // The floor's own body stays, however near the round comes to it.
-    const gp_Pln floor(f.at, gp_Dir(f.floor[k]));
-    const TopoDS_Shape above =
-        BRepPrimAPI_MakeHalfSpace(BRepBuilderAPI_MakeFace(floor).Face(),
-                                  f.at.Translated(f.floor[k] * r))
-            .Solid();
-    const TopoDS_Shape off =
-        BRepAlgoAPI_Common(turned(w.Wire()), above, CancelRange()).Shape();
-    piece = BRepAlgoAPI_Cut(piece, off, CancelRange()).Shape();
-  }
-  return piece;
-}
-
-// `rounded`, made with every foot's corner sharp, with those corners added:
-// their rims rounded at the ends named in `at`, and left sharp at the others.
-TopoDS_Shape WithFeet(const TopoDS_Shape& rounded, const TopoDS_Shape& sharp,
-                      const TopoDS_Shape& base, const std::vector<Foot>& at,
-                      const std::vector<Foot>& feet, double r) {
-  TopTools_ListOfShape pieces, onto;
-  double most = 0;
-  for (Foot foot : feet) {
-    for (int k = 0; k < 2; k++) {
-      bool here = false;
-      for (const auto& a : at)
-        here = here || (a.edge.IsSame(foot.edge) && !a.rim[k].IsNull());
-      if (!here) foot.rim[k].Nullify();
-    }
-    const TopoDS_Shape piece = FootPiece(sharp, foot, r);
-    if (piece.IsNull()) return {};
-    for (TopExp_Explorer e(piece, TopAbs_SOLID); e.More(); e.Next())
-      pieces.Append(e.Current());
-    most += AdaptiveVolume(piece, 1e-6);
-  }
-  for (TopExp_Explorer e(rounded, TopAbs_SOLID); e.More(); e.Next())
-    onto.Append(e.Current());
-  const TopoDS_Shape whole =
-      BalancedBoolean(BooleanKind::Union, onto, pieces, 1e-7);
-  if (whole.IsNull()) return {};
-  const double added = -VolumeLost(rounded, whole, 1e-6);
-  // Not past the body with its corners rounded and its rims sharp.
-  if (!(added > 0) || added > most || VolumeLost(base, whole, 1e-6) < 0)
-    return {};
-  try {
-    return RequireValidBevel(UnifyWithinATurn(whole).shape, "fillet", sharp);
-  } catch (const InvalidBevel&) {
-    return RequireValidBevel(whole, "fillet", sharp, true);
-  }
-}
-
-}  // namespace
-
 TopoDS_Shape FilletBySides(const TopoDS_Shape& body,
                            const std::vector<SelectedEdge>& picked, double r) {
   if (picked.size() > 100) return {};
@@ -570,19 +436,11 @@ TopoDS_Shape FilletBySides(const TopoDS_Shape& body,
   }
   // Inside corners first: the rims then run round them smoothly.  `sharp` has
   // those left where a rim stops at one, `base` has none.
-  TopTools_IndexedMapOfShape all;
-  for (const auto& e : picks) all.Add(e);
-  std::vector<Foot> feet;
-  std::vector<TopoDS_Edge> inside, first;
-  for (const auto& l : StillSharp(body, picks)) {
-    if (l.turn > 0) continue;
-    inside.push_back(l.edge);
-    Foot foot;
-    if (IsFoot(body, l, all, foot))
-      feet.push_back(foot);
-    else
-      first.push_back(l.edge);
-  }
+  std::vector<TopoDS_Edge> first;
+  const std::vector<FootRun> feet = FeetOf(body, picks, r, first);
+  std::vector<TopoDS_Edge> inside = first;
+  for (const FootRun& run : feet)
+    inside.insert(inside.end(), run.edges.begin(), run.edges.end());
   const TopoDS_Shape base = inside.empty() ? body : RoundRuns(body, inside, r);
   if (base.IsNull()) return {};
   const TopoDS_Shape sharp = feet.empty()   ? base
@@ -618,18 +476,28 @@ TopoDS_Shape FilletBySides(const TopoDS_Shape& body,
     if (known.Add(e.Current()) &&
         !BRep_Tool::Degenerated(TopoDS::Edge(e.Current())))
       others.push_back(TopoDS::Edge(e.Current()));
-  for (int c = 1; c <= n; c++)
-    for (int k = 1; k <= runs.NbEdges(c); k++) {
-      const TopoDS_Vertex at =
-          BRepBuilderAPI_MakeVertex(MiddleOf(runs.Edge(c, k))).Vertex();
-      for (const auto& o : others) {
-        BRepExtrema_DistShapeShape gap(at, o);
-        if (gap.IsDone() && gap.Value() < 1e-7) return {};
+  auto takesOthers = [&](BRepFilletAPI_MakeFillet& mk) {
+    for (int c = 1; c <= mk.NbContours(); c++)
+      for (int k = 1; k <= mk.NbEdges(c); k++) {
+        const TopoDS_Vertex at =
+            BRepBuilderAPI_MakeVertex(MiddleOf(mk.Edge(c, k))).Vertex();
+        for (const auto& o : others) {
+          BRepExtrema_DistShapeShape gap(at, o);
+          if (gap.IsDone() && gap.Value() < 1e-7) return true;
+        }
       }
-    }
+    return false;
+  };
+  if (takesOthers(runs)) return {};
   // Runs each side of a wall twice the radius thick: neither can be made on
   // the other's result, which leaves it a face exactly as wide as itself.
   std::vector<std::vector<int>> facing(n + 1);
+  // Runs that meet at a corner, and whether it is an inside one.
+  struct Meeting {
+    int one, other;
+    bool inside;
+  };
+  std::vector<Meeting> meetings;
   bool any = false;
   for (size_t i = 0; i < rims.size(); i++)
     for (size_t j = 0; j < i; j++) {
@@ -638,7 +506,18 @@ TopoDS_Shape FilletBySides(const TopoDS_Shape& body,
                         x.b.IsSame(y.a) || x.b.IsSame(y.b);
       if (!same) continue;
       TopoDS_Vertex shared;
-      if (TopExp::CommonVertex(x.edge, y.edge, shared)) continue;
+      if (TopExp::CommonVertex(x.edge, y.edge, shared)) {
+        const TopoDS_Face& on = x.a.IsSame(y.a) || x.a.IsSame(y.b) ? x.a : x.b;
+        const gp_Pnt at = BRep_Tool::Pnt(shared);
+        const gp_Vec into = WayFrom(x.edge, shared) + WayFrom(y.edge, shared);
+        meetings.push_back(
+            {runs.Contour(x.edge), runs.Contour(y.edge),
+             into.Magnitude() < 1e-3 ||
+                 BRepClass_FaceClassifier(on, at.Translated(into * (0.01 * r)),
+                                          1e-7)
+                         .State() == TopAbs_OUT});
+        continue;
+      }
       const double gap =
           std::min(Across(x.edge, y.edge), Across(y.edge, x.edge));
       if (gap > 2 * r * (1 + 1e-6)) continue;
@@ -651,21 +530,38 @@ TopoDS_Shape FilletBySides(const TopoDS_Shape& body,
       any = true;
     }
   if (!any && inside.empty()) return {};
-  std::vector<int> side(n + 1, 0);
+  // Runs that meet go together: made apart each stops at the corner, which at
+  // an inside one leaves a nub.  At an outside one they cross, and can go apart
+  // where a run would face itself.
+  std::vector<int> whole(n + 1);
+  auto gathered = [&](bool insideOnly) {
+    std::iota(whole.begin(), whole.end(), 0);
+    for (const Meeting& m : meetings)
+      if (m.inside || !insideOnly)
+        std::replace(whole.begin(), whole.end(), int(whole[m.one]),
+                     int(whole[m.other]));
+    for (int c = 1; c <= n; c++)
+      for (const int o : facing[c])
+        if (whole[c] == whole[o]) return false;
+    return true;
+  };
+  if (!gathered(false) && !gathered(true)) return {};
+  // As many sides as it takes for none to face another of its own: three for
+  // two slots side by side and the outline round them.
+  std::vector<int> side(n + 1, -1);
+  int sides = 0;
   for (int c = 1; c <= n; c++) {
-    if (side[c]) continue;
-    side[c] = 1;
-    std::vector<int> next{c};
-    while (!next.empty()) {
-      const int at = next.back();
-      next.pop_back();
-      for (const int o : facing[at]) {
-        if (side[o] == side[at]) return {};
-        if (side[o]) continue;
-        side[o] = -side[at];
-        next.push_back(o);
-      }
-    }
+    if (side[c] >= 0) continue;
+    std::vector<bool> taken(n + 1);
+    for (int k = 1; k <= n; k++)
+      if (whole[k] == whole[c])
+        for (const int o : facing[k])
+          if (side[o] >= 0) taken[side[o]] = true;
+    const int own =
+        int(std::find(taken.begin(), taken.end(), false) - taken.begin());
+    for (int k = 1; k <= n; k++)
+      if (whole[k] == whole[c]) side[k] = own;
+    sides = std::max(sides, own + 1);
   }
   // The runs to make together: those of one side that share a corner, which
   // only comes out right made at once.  `at` are the feet they stop at.
@@ -674,7 +570,7 @@ TopoDS_Shape FilletBySides(const TopoDS_Shape& body,
     std::vector<Foot> at;
   };
   std::vector<Group> onBase, onSharp;
-  for (const int s : {1, -1}) {
+  for (int s = 0; s < sides; s++) {
     std::vector<SelectedEdge> edges;
     for (const auto& e : across) edges.push_back({e, TopoDS_Face()});
     for (const auto& l : rims)
@@ -683,19 +579,32 @@ TopoDS_Shape FilletBySides(const TopoDS_Shape& body,
     for (const auto& chain : ChainsOf(edges)) {
       Group group;
       for (const auto& se : chain) group.edges.push_back(se.edge);
-      for (Foot foot : feet) {
-        bool here = false;
-        for (auto& rim : foot.rim) {
-          if (rim.IsNull()) continue;
-          bool in = false;
-          for (const auto& e : group.edges) in = in || Along(e, rim);
-          if (!in) rim.Nullify();
-          here = here || in;
+      // An edge across a wall whose rims are both on other sides.
+      if (std::none_of(rims.begin(), rims.end(), [&](const Left& l) {
+            return std::any_of(
+                chain.begin(), chain.end(),
+                [&](const SelectedEdge& se) { return se.edge.IsSame(l.edge); });
+          }))
+        continue;
+      for (const FootRun& run : feet)
+        for (Foot foot : run.feet) {
+          bool here = false;
+          for (auto& rim : foot.rim) {
+            if (rim.IsNull()) continue;
+            bool in = false;
+            for (const auto& e : group.edges) in = in || Along(e, rim);
+            if (!in) rim.Nullify();
+            here = here || in;
+          }
+          if (here) group.at.push_back(foot);
         }
-        if (here) group.at.push_back(foot);
-      }
       (group.at.empty() ? onBase : onSharp).push_back(group);
     }
+  }
+  for (const Group& group : onBase) {
+    BRepFilletAPI_MakeFillet mk(base, ChFi3d_Rational);
+    for (const Left& l : StillSharp(base, group.edges)) mk.Add(r, l.edge);
+    if (takesOthers(mk)) return {};
   }
   // As many as will go on one body, and the rest on the body as it was again:
   // rims get in each other's way where walls meet, too.

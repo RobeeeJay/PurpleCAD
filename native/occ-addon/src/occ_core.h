@@ -139,6 +139,7 @@
 #include <sstream>
 #include <string>
 #include <map>
+#include <memory>
 #include <tuple>
 #include <unordered_map>
 #include <BRepTools.hxx>
@@ -310,10 +311,28 @@ struct InvalidBevel : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 bool BevelBrokeBody(const TopoDS_Shape& result, const TopoDS_Shape& source);
+// Whether a fillet only took from the body at its outside edges, and only put
+// on at its inside ones.  MakeFillet can fill in a notch and call it done.
+bool GoesOneWay(const TopoDS_Shape& before, const TopoDS_Shape& after,
+                const std::vector<TopoDS_Edge>& picked, double r);
+// Every edge a fillet rounds: a pick's, and those it carries smoothly on along.
+std::vector<TopoDS_Edge> RoundedBy(const BRepFilletAPI_MakeFillet& mk);
+// Whether each face a round of `r` made is one a ball that size leaves rolling
+// against the body as it was, to `within` of its radius.
+bool RollsTrue(const TopoDS_Shape& before, const TopoDS_Shape& after, double r,
+               double within);
+// How far that ball goes through a face that carries smoothly on from one it
+// rolls along, where the round went straight on instead of turning with it.
+double RollsInto(const TopoDS_Shape& before, const TopoDS_Shape& after,
+                 double r);
 // Throws InvalidBevel when `result` is worse than `source`; with `repair`,
 // first tries a fixed copy.
 TopoDS_Shape RequireValidBevel(const TopoDS_Shape& result, const char* what,
                                const TopoDS_Shape& source, bool repair = false);
+// The same, with the faces of `result` that are one merged where that leaves
+// it as sound as it was.
+TopoDS_Shape RequireMergedBevel(const TopoDS_Shape& result, const char* what,
+                                const TopoDS_Shape& source, bool repair = false);
 
 // A bevel as wide as a face beside its edge, taking the whole of that face
 // (straight edges and arcs); null when it isn't one.  `angle` and `other` are
@@ -350,6 +369,22 @@ TopoDS_Shape ChamferPastCorners(const TopoDS_Shape& block,
 // for them.
 using BevelWay = std::function<TopoDS_Shape(
     const TopoDS_Shape&, const std::vector<SelectedEdge>&)>;
+// Puts a body back as it was unless something was made of it.  OCC writes into
+// the shape it is given: a fillet it goes on to refuse has by then widened the
+// body's tolerances and replaced its curves, and left a chess box's invalid for
+// every way tried after it and for the next step of its import
+// (occ_bevel_check.cc).
+class AsItWas {
+ public:
+  explicit AsItWas(const TopoDS_Shape& body);
+  ~AsItWas();
+  // What was made, null or not: the body keeps what a result shares with it.
+  TopoDS_Shape Made(const TopoDS_Shape& made);
+
+ private:
+  struct Parts;
+  std::unique_ptr<Parts> was_;
+};
 // The first of `ways` that bevels the edges, or null.
 TopoDS_Shape FirstBevel(const std::vector<BevelWay>& ways,
                         const TopoDS_Shape& body,
@@ -361,6 +396,11 @@ double LengthOf(const std::vector<SelectedEdge>& edges);
 // (occ_bevel_thin.cc).
 bool RunTogether(const TopoDS_Shape& body, const std::vector<SelectedEdge>& a,
                  const std::vector<SelectedEdge>& b, double size);
+// The angle between two edges at the vertex they share: none where the outline
+// folds back on itself, a straight angle where it runs on.  A right angle when
+// they don't meet there.
+double AngleAt(const TopoDS_Edge& a, const TopoDS_Edge& b,
+               const TopoDS_Vertex& at);
 // The picks and every edge that runs smoothly on from one round a flat face.
 std::vector<SelectedEdge> WithSmoothNeighbours(
     std::vector<SelectedEdge> picked,
@@ -389,6 +429,13 @@ TopoDS_Shape BevelPastHollows(const TopoDS_Shape& body,
                               double size, const char* what,
                               const std::vector<BevelWay>& ways,
                               bool first = false);
+// A round over notches in the side of its edge, whatever its edge and walls
+// (occ_bevel_past.cc); null when there are none.  Only those too shallow to
+// take the ball off both its faces, or with `any` the deep ones as well.
+// `fillet` rounds the body with them filled in.
+TopoDS_Shape FilletOverNotches(const TopoDS_Shape& body,
+                               const std::vector<SelectedEdge>& picked,
+                               double r, bool any, const BevelWay& fillet);
 // Rounds that run straight on past a step back in their wall, smaller than the
 // radius, where Fusion's do (occ_bevel_jog.cc); null when there is none, or it
 // can't be filled in.  `smaller` are the edges the same fillet rounds by less:
@@ -398,6 +445,14 @@ TopoDS_Shape FilletPastSteps(const TopoDS_Shape& body,
                              const std::vector<SelectedEdge>& picked, double r,
                              const std::vector<TopoDS_Edge>& smaller,
                              const BevelWay& fillet);
+// The faces the ones beside the picks (or `only` one of them) run smoothly on
+// into, nearer than `reach` along most of a pick.
+std::vector<TopoDS_Face> CarriedOn(
+    const std::vector<SelectedEdge>& picked,
+    const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces, double reach,
+    const TopoDS_Face* only = nullptr);
+// Whether a point lies over one of the faces, no further off than half `r`.
+bool OnAnyOf(const std::vector<TopoDS_Face>& faces, const gp_Pnt& p, double r);
 // Whether a face neither beside the picks nor at their ends comes nearer them
 // than the bevel reaches.
 bool InTheWayOf(const TopoDS_Shape& body,
@@ -407,6 +462,12 @@ bool InTheWayOf(const TopoDS_Shape& body,
 // (BevelThroughFace).
 bool TouchesBoth(const TopoDS_Shape& body,
                  const std::vector<SelectedEdge>& picked, double r);
+// Whether a round rests on the rim of a hole or notch, or the foot of something
+// standing, that the wall goes on past.  MakeFillet squeezes the ball in
+// between that and the edge and calls it done; Fusion's runs on as if nothing
+// were there.  A wall that goes no further is another matter (TouchesBoth).
+bool RestsOnObstacle(const TopoDS_Shape& before, const TopoDS_Shape& after,
+                     const std::vector<TopoDS_Edge>& picked, double r);
 
 // Whether the faces round these can be run on until they meet without OCC
 // taking minutes over it (occ_face_end.cc).
@@ -422,8 +483,23 @@ TopoDS_Shape BevelApart(const TopoDS_Shape& body,
 
 // A round along straight edges with a hole, a notch or a post in its way
 // (occ_bevel_along.cc); null when nothing is, or when it isn't one it can build.
+// Between faces that aren't square to each other too when asked, and then with
+// nothing in the way as well: MakeFillet has refused those.
 TopoDS_Shape FilletAlong(const TopoDS_Shape& body,
+                         const std::vector<SelectedEdge>& picked, double r,
+                         bool square = true);
+// A round past holes and notches along lines and arcs that run smoothly on into
+// each other, over a notch too, swept along them (occ_bevel_swept.cc); null
+// when nothing is in its way, when something stands on a wall there, or when
+// it isn't one that can be.
+TopoDS_Shape FilletSwept(const TopoDS_Shape& body,
                          const std::vector<SelectedEdge>& picked, double r);
+// Whether a round goes on past an end of a pick, a line or an arc, where no
+// other of `all` meets it: the ball still touches one of its two faces there,
+// under a notch or over a step shallower than it (occ_bevel_gaps.cc).
+bool GoesOnPast(const TopoDS_Shape& body,
+                const std::vector<SelectedEdge>& picked,
+                const std::vector<SelectedEdge>& all, double r);
 
 // Several bevels, each made on `body` as it was, as one (occ_bevel_sets.cc).
 // Throws when they can't be put together.
@@ -436,10 +512,25 @@ TopoDS_Shape BevelsTogether(const TopoDS_Shape& body,
 TopoDS_Shape FilletOverStrip(const TopoDS_Shape& body,
                              const std::vector<SelectedEdge>& picked, double r,
                              const std::vector<BevelWay>& ways);
+// MakeFillet and nothing else on these edges; null where it fails or breaks the
+// body.  `last` is given its last try, for what that says is at fault.
+TopoDS_Shape RoundPlain(
+    const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double r,
+    std::unique_ptr<BRepFilletAPI_MakeFillet>* last = nullptr);
+// The same with its other surfaces and starts, each result held to RollsTrue.
+TopoDS_Shape RoundOtherwise(const TopoDS_Shape& body,
+                            const std::vector<TopoDS_Edge>& edges, double r);
+// The same, or one chain of them after another where they fail together.
+TopoDS_Shape RoundRuns(const TopoDS_Shape& body,
+                       const std::vector<TopoDS_Edge>& picks, double r);
 // Rounds of half a wall's thickness on both sides of it, inside corners first;
 // null when that isn't what stops them (occ_bevel_strip.cc).
 TopoDS_Shape FilletBySides(const TopoDS_Shape& body,
                            const std::vector<SelectedEdge>& picked, double r);
+// Whether a picked inside corner ends flush with the side of a picked rim, at
+// an edge nobody picked (occ_bevel_foot.cc).
+bool HasFlushFoot(const TopoDS_Shape& body,
+                  const std::vector<SelectedEdge>& picked, double r);
 // Rounds on both edges of a straight wall's top, less than twice the radius
 // thick; null when there is no such wall (occ_bevel_thin.cc).
 TopoDS_Shape FilletThinWall(const TopoDS_Shape& body,
@@ -451,6 +542,69 @@ TopoDS_Shape FilletThinWall(const TopoDS_Shape& body,
 TopoDS_Shape FilletWithRounds(const TopoDS_Shape& body,
                               const std::vector<SelectedEdge>& picked,
                               double r);
+
+// Each smooth run of the picks rounded after another, in whichever order goes,
+// for picks whose rounds run on until they meet (occ_bevel_order.cc).
+TopoDS_Shape FilletRunsInTurn(const TopoDS_Shape& body,
+                              const std::vector<SelectedEdge>& picked, double r,
+                              const BevelWay& fillet);
+// 1 for an outside edge, -1 for an inside one, 0 for one its faces run smoothly
+// over or that hasn't got two (occ_bevel_order.cc).
+int TurnOf(const TopoDS_Edge& edge,
+           const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces);
+// The edges among `edges` along what is left of `pick`, an edge the body had
+// before.
+std::vector<SelectedEdge> LeftOf(const TopoDS_Edge& pick,
+                                 const TopTools_IndexedMapOfShape& edges);
+// Each smooth run of the picks rounded after another, in whichever order goes,
+// for picks whose rounds run on until they meet (occ_bevel_order.cc).
+TopoDS_Shape FilletRunsInTurn(const TopoDS_Shape& body,
+                              const std::vector<SelectedEdge>& picked, double r,
+                              const BevelWay& fillet);
+// A round on the rim of a flat wall, past what stands on the wall beside it
+// (occ_bevel_posts.cc); null when nothing does.
+TopoDS_Shape FilletPastPosts(const TopoDS_Shape& body,
+                             const std::vector<SelectedEdge>& picked, double r,
+                             const BevelWay& fillet);
+
+// Runs of picks one after another, each on a block of the body cut out round it
+// and put back; null when one can't be (occ_bevel_blocks.cc).
+TopoDS_Shape FilletInBlocks(const TopoDS_Shape& body,
+                            const std::vector<SelectedEdge>& picked, double r,
+                            const BevelWay& hard);
+
+// Rounds round one face, down to flat walls that meet at inside corners: each
+// wall's slab of the body rounded by itself, with nothing in front of it, and
+// put together, so that the rounds run on until they meet.
+TopoDS_Shape FilletWallsApart(const TopoDS_Shape& body,
+                              const std::vector<SelectedEdge>& picked, double r,
+                              const BevelWay& fillet);
+// What stands on a flat face over the patch with that corner and sides, its foot
+// carried down through the face the way it rises (occ_bevel_posts.cc).  Null
+// when nothing does; false when it doesn't rise the same all the way, where how
+// it goes on down isn't known.
+bool StandingOn(
+    const TopoDS_Shape& body, const gp_Pnt& corner, const gp_Vec& x,
+    const gp_Vec& y, const gp_Dir& up, double r,
+    const std::function<bool(const std::vector<TopoDS_Face>&)>& footed,
+    TopoDS_Shape& kept);
+// The odd one out first where inside and outside picks meet at a corner, then
+// the others over its round (occ_bevel_order.cc); null when no corner is so.
+TopoDS_Shape FilletOddFirst(const TopoDS_Shape& body,
+                            const std::vector<SelectedEdge>& picked,
+                            const BevelWay& fillet);
+// The picks on a post first, then the edge it stands over (occ_bevel_order.cc).
+TopoDS_Shape FilletPostsFirst(const TopoDS_Shape& body,
+                              const std::vector<SelectedEdge>& picked, double r,
+                              const BevelWay& fillet);
+// A fillet in parts: what OCC can round in one go, and each place that stops it
+// by itself, with `hard` where OCC can't (occ_bevel_parts.cc); null when one of
+// them can't be made.  Given `careful`, each hole or post within the round's
+// reach is such a place from the start, made by that way alone, and it's null
+// when there is none.
+TopoDS_Shape FilletInParts(const TopoDS_Shape& body,
+                           const std::vector<SelectedEdge>& picked, double r,
+                           const BevelWay& hard, const BevelWay& careful = {});
 
 // A round in the corner over a flat ledge narrower than it, of any outline
 // (occ_bevel_ledge.cc); null when the picks aren't all such corners.
@@ -486,6 +640,12 @@ double AdaptiveVolume(const TopoDS_Shape& shape, double eps);
 // 24 s to measure whole.
 double VolumeLost(const TopoDS_Shape& before, const TopoDS_Shape& after,
                   double eps);
+// How much material `after` has lost of `before` inside `room`, not a number
+// when that can't be cut out (occ_offset_cells.cc).  Taken over a whole body the
+// difference drowns in how well its volume can be worked out: a speaker's back
+// lost what it should to 1e-5 and measured 0.3% short.
+double LostWithin(const Bnd_Box& room, const TopoDS_Shape& before,
+                  const TopoDS_Shape& after, double want);
 
 // Whether two cylinders are the same surface.
 bool SameCylinder(const gp_Cylinder& a, const gp_Cylinder& b);

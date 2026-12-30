@@ -9,6 +9,7 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepTools.hxx>
 #include <Bnd_Box.hxx>
 
@@ -99,6 +100,70 @@ TopoDS_Shape TakenInBox(const TopoDS_Shape& body, const TopoDS_Shape& s,
   return BRepAlgoAPI_Cut(a, b, CancelRange()).Shape();
 }
 
+// What one radius took off the body and what it added.
+struct Pieces {
+  TopoDS_Shape take, fill;
+  double less = 0, more = 0;
+};
+
+double Amount(const TopoDS_Shape& s) {
+  return s.IsNull() ? 0 : std::abs(AdaptiveVolume(s, 1e-6));
+}
+
+Pieces PiecesOf(const TopoDS_Shape& body, const TopoDS_Shape& s,
+                double whole) {
+  const Bnd_Box box = Changed(body, s).box;
+  Pieces p;
+  p.take = TakenInBox(body, s, box);
+  p.fill = TakenInBox(s, body, box);
+  p.less = Amount(p.take);
+  p.more = Amount(p.fill);
+  const double off = VolumeLost(body, s, 1e-6);
+  if (std::abs(p.less - p.more - off) >
+      1e-3 * std::max(p.less, p.more) + 1e-8 * whole)
+    throw InvalidBevel("the radii don't go together");
+  return p;
+}
+
+// Radii of which one or more both cut and fill: every cut first, then every
+// fill.  Which goes first is only known where no radius's cut touches
+// another's fill.
+TopoDS_Shape MixedTogether(const TopoDS_Shape& body,
+                           const std::vector<TopoDS_Shape>& each,
+                           double whole) {
+  std::vector<Pieces> all;
+  for (const TopoDS_Shape& s : each) all.push_back(PiecesOf(body, s, whole));
+  auto solids = [](const TopoDS_Shape& s) {
+    TopTools_ListOfShape l;
+    if (s.IsNull()) return l;
+    const TopoDS_Shape own = BRepBuilderAPI_Copy(s).Shape();
+    for (TopExp_Explorer e(own, TopAbs_SOLID); e.More(); e.Next())
+      l.Append(e.Current());
+    return l;
+  };
+  TopTools_ListOfShape takes, fills;
+  for (size_t i = 0; i < all.size(); i++) {
+    for (size_t j = 0; j < all.size(); j++) {
+      if (i == j || all[i].take.IsNull() || all[j].fill.IsNull()) continue;
+      for (const TopoDS_Shape& a : solids(all[i].take))
+        for (const TopoDS_Shape& b : solids(all[j].fill)) {
+          BRepExtrema_DistShapeShape gap(a, b);
+          if (!gap.IsDone() || gap.Value() < 1e-5)
+            throw InvalidBevel("the radii don't go together");
+        }
+    }
+    for (const TopoDS_Shape& a : solids(all[i].take)) takes.Append(a);
+    for (const TopoDS_Shape& b : solids(all[i].fill)) fills.Append(b);
+  }
+  TopoDS_Shape result = BRepBuilderAPI_Copy(body).Shape();
+  if (!takes.IsEmpty())
+    result = BalancedBoolean(BooleanKind::Cut, solids(result), takes, 1e-7);
+  if (!result.IsNull() && !fills.IsEmpty())
+    result = BalancedBoolean(BooleanKind::Union, solids(result), fills, 1e-7);
+  if (result.IsNull()) throw InvalidBevel("the radii don't go together");
+  return result;
+}
+
 }  // namespace
 
 TopoDS_Shape BevelsTogether(const TopoDS_Shape& body,
@@ -124,7 +189,7 @@ TopoDS_Shape BevelsTogether(const TopoDS_Shape& body,
   std::vector<TopoDS_Shape> fills;
   std::vector<Taking> taking;
   double most = 0, sum = 0, filled = 0;
-  bool alike = false;
+  bool alike = false, mixed = false;
   for (const TopoDS_Shape& s : each) {
     const TopoDS_Shape fill =
         BalancedBoolean(BooleanKind::Cut, list(s), list(body), 1e-7);
@@ -132,8 +197,10 @@ TopoDS_Shape BevelsTogether(const TopoDS_Shape& body,
                       ? std::abs(AdaptiveVolume(fill, 1e-6))
                       : 0;
     if (more > 0.99 * std::abs(AdaptiveVolume(s, 1e-6))) {
-      if (Changed(body, s).adds)
-        throw InvalidBevel("what one radius adds can't be told");
+      if (Changed(body, s).adds) {
+        mixed = true;
+        break;
+      }
       alike = true;
       more = 0;
     }
@@ -141,7 +208,10 @@ TopoDS_Shape BevelsTogether(const TopoDS_Shape& body,
     const bool adds = more > 1e-9 * whole, takes = less > 1e-7 * whole;
     // Which of a cut and a fill goes first where one bevel does both isn't
     // known.
-    if (adds && takes) throw InvalidBevel("one radius both cuts and fills");
+    if (adds && takes) {
+      mixed = true;
+      break;
+    }
     if (adds) {
       fills.push_back(fill);
       filled += more;
@@ -150,6 +220,14 @@ TopoDS_Shape BevelsTogether(const TopoDS_Shape& body,
     most = std::max(most, less);
     sum += less;
     taking.push_back({s, less, {}});
+  }
+  if (mixed) {
+    const TopoDS_Shape one = MixedTogether(body, each, whole);
+    try {
+      return RequireMergedBevel(one, what, body);
+    } catch (const InvalidBevel&) {
+      return RequireValidBevel(one, what, body, true);
+    }
   }
   if (alike) {
     // The one that changes the most first, and the others taken off it, their
@@ -208,7 +286,7 @@ TopoDS_Shape BevelsTogether(const TopoDS_Shape& body,
       throw InvalidBevel("the radii don't go together");
   }
   try {
-    return RequireValidBevel(UnifyWithinATurn(result).shape, what, body);
+    return RequireMergedBevel(result, what, body);
   } catch (const InvalidBevel&) {
     return RequireValidBevel(result, what, body, true);
   }
